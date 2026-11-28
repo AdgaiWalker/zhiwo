@@ -130,6 +130,20 @@ function planSource(source: Source, row: Cursor | null, opts: { rerunOutdated?: 
   return { state: outdated && !opts.rerunOutdated ? 'outdated' : 'ready', start, windows };
 }
 
+/** What is left to extract from one source: closed windows and their rough input tokens. */
+export function remainingWork(source: Source, ops: OpsStore, now?: number): { windows: number; tokens: number; failed: boolean } {
+  const plan = planSource(source, ops.get(sourceKey(source)), { now });
+  if (plan.state === 'failed') return { windows: 0, tokens: 0, failed: true };
+  let tokens = 0;
+  let windows = 0;
+  for (const w of plan.windows) {
+    if (!w.closed) continue;
+    windows += 1;
+    tokens += estimateWindowTokens(renderForExtraction(source.turns.slice(w.start, w.end)).text).input;
+  }
+  return { windows, tokens, failed: false };
+}
+
 export interface PipelineStatus {
   sources: number;
   /** Sources marked not to extract (backfill without --extract). */
@@ -184,6 +198,12 @@ export interface ProcessOptions {
   rerunOutdated?: boolean;
   /** Only this source (`client:id`, or the id). */
   only?: string;
+  /**
+   * Only these sources (`client:id`), whether or not they are marked for
+   * extraction: `zhiwo internalize` reads what it chose without marking it, so
+   * the background worker never picks up the rest unbudgeted.
+   */
+  onlyKeys?: ReadonlySet<string>;
   /** Stop after this many windows. */
   limit?: number;
   /** Stop once the estimated input tokens spent reach this. No limit by default. */
@@ -214,7 +234,8 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
   const prev = { actor: vault.actor, via: vault.via };
   try {
     const envelopes = vault.sources.list().reverse() // oldest first: records keep their time order
-      .filter((e) => (e.extract || opts.includeParked) && (!opts.only || sourceKey(e) === opts.only || e.id === opts.only));
+      .filter((e) => (opts.onlyKeys ? opts.onlyKeys.has(sourceKey(e))
+        : (e.extract || opts.includeParked) && (!opts.only || sourceKey(e) === opts.only || e.id === opts.only)));
     for (const env of envelopes) {
       const source = vault.sources.get(env.client, env.id);
       if (!source) continue;
@@ -233,6 +254,9 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
         if (opts.limit !== undefined && result.windows >= opts.limit) return { ...result, stoppedBy: 'limit' };
         if (opts.maxTokens !== undefined && result.estimatedTokens >= opts.maxTokens) return { ...result, stoppedBy: 'budget' };
         const rendered = renderForExtraction(source.turns.slice(w.start, w.end));
+        // A window is dated by its LAST turn: what it says was true by then (a window that
+        // starts at 09:00 and ends with a correction at 11:00 is an 11:00 statement).
+        const windowTime = source.turns.slice(w.start, w.end).reverse().find((t) => t.at)?.at ?? w.at ?? source.occurredAt;
         const { text } = rendered;
         // A REPORTED source (a model's summary via checkpoint) holds no verbatim words of the user:
         // nothing in it can prove "the user said so", so stated claims become inferences.
@@ -247,7 +271,10 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
             space: source.space,
             sourceRef: evidenceRef(source),
             source: `capture:${source.client}`,
-            referenceDate: new Date(w.at ?? source.occurredAt),
+            referenceDate: new Date(windowTime),
+            observedAt: new Date(windowTime),
+            // Only history the user brought in can arrive older than what is already known.
+            history: source.channel === 'import' || source.channel === 'backfill',
             guide: vault.readGuide(source.space),
             ownWords,
             embedder: opts.embedder ?? null,

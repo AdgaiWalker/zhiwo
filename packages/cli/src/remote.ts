@@ -16,27 +16,37 @@ type Opts = Record<string, string | boolean | string[] | undefined>;
 export function remoteGuide(url: string): string {
   return `接入方式（把 ${url} 换成外网能访问的地址；网页端需要公网 https，可用 cloudflared / ngrok 隧道，再加 --public-url）：
 
-  Claude（claude.ai 网页 / 桌面 / 手机，含 Claude Duet）
+  Claude（claude.ai 网页 / 桌面；加好后手机 App 和 Claude Duet 也能用）
     设置 → Connectors → Add custom connector → URL 填 ${url}/mcp
-    点 Connect，在弹出的页面输入批准码。
+    点 Connect，在弹出的页面输入批准码。建议把读取工具设为「始终允许」，写入工具「需要批准」。
 
-  ChatGPT（需开启 Developer mode：设置 → Apps & Connectors → Advanced）
-    Create connector → URL 填 ${url}/mcp，认证选 OAuth。
-    只想给深度研究用：URL 填 ${url}/mcp/readonly（只有 search / fetch 两个只读工具）。
+  ChatGPT（只能在网页端添加：chatgpt.com/plugins → 添加自定义 MCP 服务器）
+    URL 填 ${url}/mcp，认证选 OAuth。写入工具只有 Business / Enterprise / Edu 能用，Pro 只能读。
+    只给深度研究用：URL 填 ${url}/mcp/readonly（只有 search / fetch）。
 
-  Grok（grok.com → Connectors → 自定义）
+  Gemini（只能在网页端添加：设置 → Connected Apps → 添加自定义应用；限美国、英语、个人账号）
+    URL 填 ${url}/mcp。写入每次都要你确认。加好后手机 App 也能用。
+
+  Grok（grok.com：+ → Connectors → Add connector；手机：设置 → Connectors）
     URL 填 ${url}/mcp，按提示完成授权。
+
+  Grok Bot（桌面 App 里添加自定义 connector）
+    远程 HTTPS：URL ${url}/mcp，Header 填 Authorization: Bearer <zhiwo token create grok-bot 生成的 token>。
 
   Codex / Claude Code / Cursor / Gemini CLI（本机）
     zhiwo connect codex|claude-code|cursor|gemini-cli —— 走本地 stdio，不需要这个服务。
     在别的机器上用：zhiwo token create <名字>，再把 ${url}/mcp 和 Bearer token 配进去。
 
   DeepSeek Harness（本机）
-    在它的 MCP 客户端插件里挂一个 stdio 服务器：command 填 zhiwo，args 填 mcp --client dsh。
-    配置文件的位置随版本变（社区资料说是 ~/.dsh/profiles/web/cordis.patch.yml），以你的 dsh 版本为准。
-    装了 Claude Code 钩子桥接的 dsh 也会执行 zhiwo connect claude-code 装的钩子，对话会被自动采集。
+    在 $DSH_HOME/cordis.patch.yml 加一行 @deepseek-ai/dsh-mcp-client：
+      serverName: zhiwo，transport: stdio，command: zhiwo，args: [mcp, --client, dsh]
+    或在 dsh 的 Web / 桌面版设置里添加。它的钩子桥接拿不到会话原文，对话不会被自动采集。
 
-  豆包·小豆 / Meta Muse / OpenAI Dots / 其他个人 agent
+  豆包「工作」（只有 Windows / Mac 客户端：插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器）
+    传输选 HTTP，URL ${url}/mcp，自定义 Headers 加 Authorization: Bearer <zhiwo token create doubao 生成的 token>。
+    也可以选 STDIO：command 填 zhiwo，args 填 mcp --client doubao。
+
+  Meta Muse / OpenAI Dots / 小豆 / 其他个人 agent
     支持远程 MCP 的：URL ${url}/mcp，Authorization: Bearer <zhiwo token create 生成的 token>。
     只能发 HTTP 的（插件、工作流、快捷指令）：
       POST ${url}/v1/ingest   {"conversation_id": "...", "messages": [{"role": "user", "content": "..."}]}
@@ -53,6 +63,10 @@ export async function serveCommand(home: string, o: Opts, out: Out, worker: () =
   const host = typeof o.host === 'string' ? o.host : '127.0.0.1';
   const publicUrl = typeof o['public-url'] === 'string' ? o['public-url'] : undefined;
   if (publicUrl && !/^https?:\/\//.test(publicUrl)) throw new Error('--public-url 要以 https:// 开头');
+  // OAuth metadata, `iss` and the consent form all carry the server's own address: it must be one clients can reach.
+  if (!publicUrl && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+    throw new Error(`监听 ${host} 时要用 --public-url 指定客户端访问的地址（例如 http://192.168.1.5:${port}）`);
+  }
   const llm = isLlmConfigured();
   let pending: NodeJS.Timeout | null = null;
   const h = await startHttpServer({
@@ -114,10 +128,10 @@ export function tokenCommand(home: string, args: string[], out: Out): void {
 }
 
 /** The profile as plain Markdown, for clients that take a file or a text box. */
-function profileText(vault: Vault, client: string, budgetTokens: number): string {
+function profileText(vault: Vault, client: string, budgetTokens: number, receipt = true): string {
   const policy = vault.policy(client);
-  const me = compileMe(vault, policy, { budgetTokens, tool: 'export' });
-  const now = compileContext(vault, policy, { budgetTokens: Math.max(300, Math.floor(budgetTokens / 3)), tool: 'export', exclude: me.ids });
+  const me = compileMe(vault, policy, { budgetTokens, tool: 'export', receipt });
+  const now = compileContext(vault, policy, { budgetTokens: Math.max(300, Math.floor(budgetTokens / 3)), tool: 'export', exclude: me.ids, receipt });
   return [me.text, now.text].filter(Boolean).join('\n\n');
 }
 
@@ -146,9 +160,13 @@ Zhiwo 保存用户的偏好、习惯、知识、决定和正在做的事。它�
 
 只提交用户和你说过的话，不要提交工具输出。用户说「这段别记」时不要提交。
 
+## 每天结束时（一直开着的 agent）
+
+如果你能定时执行任务，每天结束时把今天和用户的对话要点交回去：用户做的决定、表达的偏好、纠正过你的地方、在做的事、你观察到的习惯。conversation_id 用当天日期（例如 \`2026-11-28\`），同一天多次提交只会追加。
+
 ## 如果你能用 MCP
 
-连接 ${url}/mcp（同一个 token），用 get_me / get_context / recall / checkpoint 代替上面的 HTTP 调用。
+连接 ${url}/mcp（同一个 token），用 get_me / get_context / recall / checkpoint 代替上面的 HTTP 调用。checkpoint 交要点和用户原话摘录；每天结束时那一次，conversation_id 填当天日期。
 `;
 
 export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): void {
@@ -168,8 +186,10 @@ export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): 
     // ChatGPT's custom-instructions boxes hold 1,500 characters each.
     const limit = o.limit ? Number.parseInt(String(o.limit), 10) : 1500;
     let budget = 1000;
-    let text = profileText(vault, client, budget);
-    while (text.length > limit && budget > 100) { budget = Math.floor(budget * 0.7); text = profileText(vault, client, budget); }
+    // Find the budget without receipts, then record one read for what is actually exported.
+    let text = profileText(vault, client, budget, false);
+    while (text.length > limit && budget > 100) { budget = Math.floor(budget * 0.7); text = profileText(vault, client, budget, false); }
+    text = profileText(vault, client, budget);
     if (text.length > limit) text = `${text.slice(0, limit - 1)}…`;
     if (target) write(target, text); else out(text);
     if (!target) out(`\n（${text.length} 字。这是一份快照，记录变了要重新导出。）`);

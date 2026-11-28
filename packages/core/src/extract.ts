@@ -191,6 +191,18 @@ export interface ExtractOptions {
   /** Recorded as the writer, e.g. `agent:claude-code` or `import:chatgpt`. */
   source: string;
   referenceDate?: Date;
+  /**
+   * When the conversation happened, if in the past (imported history). Records
+   * and evidence are dated then, and an older statement never replaces a newer
+   * record: it is filed as the version the newer one replaced.
+   */
+  observedAt?: Date;
+  /**
+   * The text is history the user imported: a statement older than the record it
+   * updates is filed as that record's past version. Off for live conversations,
+   * where "older" only means a window started earlier.
+   */
+  history?: boolean;
   /** The user's extraction guidance for this space. */
   guide?: string;
   embedder?: Embedder | null;
@@ -206,7 +218,7 @@ export interface ExtractOptions {
 
 export interface ExtractOutcome {
   candidate: Candidate;
-  action: 'created' | 'held' | 'reinforced' | 'superseded' | 'conflict' | 'duplicate' | 'preview';
+  action: 'created' | 'held' | 'reinforced' | 'superseded' | 'historical' | 'conflict' | 'duplicate' | 'preview';
   /** The record written or reinforced. */
   item?: Item;
   /** The existing record it relates to. */
@@ -223,6 +235,8 @@ export interface ExtractResult {
   duplicates: number;
   /** Written but held for the user (untrusted writer or injection-shaped text). */
   held: number;
+  /** Older than the record they update: filed as its past version. */
+  historical: number;
 }
 
 export async function extract(vault: Vault, conversationText: string, opts: ExtractOptions): Promise<ExtractResult> {
@@ -231,7 +245,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   // Keep the HEAD: a transcript's opening carries the goal the rest depends on.
   const text = String(conversationText ?? '').trim().slice(0, MAX_EXTRACTION_CHARS);
   const result: ExtractResult = {
-    outcomes: [], created: 0, hypotheses: 0, reinforced: 0, superseded: 0, conflicts: 0, duplicates: 0, held: 0,
+    outcomes: [], created: 0, hypotheses: 0, reinforced: 0, superseded: 0, conflicts: 0, duplicates: 0, held: 0, historical: 0,
   };
   if (!text) return result;
 
@@ -264,13 +278,19 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   });
   const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords);
 
-  const known = new Set(vault.list({ spaces, statuses: ['active', 'hypothesis'], limit: 5000 })
-    .map((h) => fingerprint(h.item.body)));
+  // Same wording already on record → that record's id, so a repeat adds evidence instead of a copy.
+  const known = new Map(vault.list({ spaces, statuses: ['active', 'hypothesis'], limit: 5000 })
+    .map((h) => [fingerprint(h.item.body), h.item.id] as const));
   const now = new Date();
+  const observed = opts.observedAt && Number.isFinite(opts.observedAt.getTime()) && opts.observedAt.getTime() < now.getTime()
+    ? opts.observedAt : now;
+  const observedIso = observed.toISOString();
+  const timeOf = (i: { validFrom?: string; created: string }) => Date.parse(i.validFrom ?? i.created);
+  const writtenHere = new Set<string>();
 
   for (const candidate of candidates) {
     const target = candidate.linkedIndex !== undefined ? existingHits[candidate.linkedIndex]?.item : undefined;
-    const evidence = [{ ref: opts.sourceRef, quote: candidate.quote }];
+    const evidence = [{ ref: opts.sourceRef, quote: candidate.quote, at: observedIso }];
     const print = fingerprint(candidate.content);
 
     if (opts.dryRun) { result.outcomes.push({ candidate, action: 'preview', target }); continue; }
@@ -282,12 +302,26 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       result.outcomes.push({ candidate, action: 'reinforced', item: r.item, target });
       continue;
     }
-    if (known.has(print)) {
+    const sameText = known.get(print);
+    if (sameText && writtenHere.has(sameText)) {
+      // Repeated within this one conversation: one conversation is one piece of evidence.
       result.duplicates += 1;
       result.outcomes.push({ candidate, action: 'duplicate' });
       continue;
     }
-    known.add(print);
+    if (sameText) {
+      // Said again in another conversation: that is evidence, not a duplicate to drop.
+      const found = vault.get(sameText);
+      if (found && ['active', 'hypothesis'].includes(found.item.status)) {
+        const r = vault.support(sameText, evidence[0]!, now, { mayPromote: !opts.heldFor });
+        result.reinforced += 1;
+        result.outcomes.push({ candidate, action: 'reinforced', item: r.item });
+      } else {
+        result.duplicates += 1;
+        result.outcomes.push({ candidate, action: 'duplicate' });
+      }
+      continue;
+    }
 
     // The four evidence gates. All must hold for a supersede to execute.
     const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
@@ -297,6 +331,9 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       && !!candidate.quote
       && hasUpdateMarkers(candidate.quote)
       && contentJaccard(candidate.content, target.body) >= supersedeMinJaccard(candidate.content, target.body);
+    // Learned late: this conversation is OLDER than the record it updates. The newer one stands;
+    // this one is filed as the version it replaced, not as a contradiction to resolve.
+    const historical = !!opts.history && gates && timeOf(target!) > observed.getTime();
     const contradicts = candidate.relation === 'updates' && !!target && !gates;
 
     // eslint-disable-next-line no-await-in-loop
@@ -312,9 +349,18 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       space: spaceFor(candidate.facet),
       source: opts.source,
       heldFor: opts.heldFor,
-      supersedes: gates ? target!.id : undefined,
+      supersedes: gates && !historical ? target!.id : undefined,
       conflictsWith: contradicts ? [target!.id] : undefined,
+      observedAt: observed < now ? observedIso : undefined,
     }, embedder);
+    known.set(print, r.item.id);
+    writtenHere.add(r.item.id);
+    if (historical && !r.held) {
+      const past = vault.markReplaced(r.item.id, target!.id, now);
+      result.historical += 1;
+      result.outcomes.push({ candidate, action: 'historical', item: past, target });
+      continue;
+    }
 
     if (r.item.status === 'hypothesis') result.hypotheses += 1;
     if (r.held) {

@@ -1,5 +1,5 @@
 import { createReadStream, readdirSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { WINDOW_CHARS, estimateWindowTokens } from './pipeline.js';
 import { redact } from './redact.js';
 import { renderForExtraction, windowsOf, type IngestResult, type Turn } from './sources.js';
@@ -23,13 +23,20 @@ import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
  *    `role`), text in `text` (or `content[].text`); attachment text arrives as
  *    `attachments[].extracted_content`.
  *
+ *  - Gemini (Google Takeout → My Activity → Gemini Apps, JSON format): NOT
+ *    conversations but one activity entry per prompt (`title` "Prompted …",
+ *    the answer as HTML in `safeHtmlItem`). Entries are sorted by time and cut
+ *    into conversations wherever two are more than 30 minutes apart; a
+ *    conversation's id is its first entry's time, so a later Takeout of the
+ *    same account extends it instead of duplicating it.
+ *
  * Large files are streamed one conversation at a time.
  */
 
-export type ExportFormat = 'chatgpt' | 'claude';
+export type ExportFormat = 'chatgpt' | 'claude' | 'gemini';
 
 /** Source client names for imported web chats. */
-export const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai' };
+export const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini' };
 
 export interface ExportedConversation {
   format: ExportFormat;
@@ -145,28 +152,144 @@ export function parseClaudeExport(raw: unknown): ExportedConversation | null {
   };
 }
 
+// ---------------------------------------------------------------- Gemini (Takeout activity)
+
+const GEMINI_GAP_MS = 30 * 60_000;
+/** "Prompted …" in the account's language. Only the known ones are stripped; others stay in the text. */
+const GEMINI_PROMPT_PREFIX = /^(Prompted|Asked|Said|Searched for|已提示|已询问|提问了|已发送提示|已发送|询问了|プロンプト|질문)\s*[:：]?\s*/i;
+
+/** Whether one Takeout activity entry is a Gemini prompt. */
+export function isGeminiActivity(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const a = raw as Record<string, unknown>;
+  const products = Array.isArray(a.products) ? a.products.map(String) : [];
+  return typeof a.title === 'string' && typeof a.time === 'string'
+    && (products.some((p) => /gemini|bard/i.test(p)) || /gemini|bard/i.test(String(a.header ?? '')));
+}
+
+/** The text of an HTML answer: block ends become line breaks, tags go, entities are decoded. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<\/(p|div|h[1-6]|li|tr|pre|blockquote|ul|ol|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(Number.parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\n\n(?=- )/g, '\n')
+    .trim();
+}
+
+export interface GeminiPrompt { at: string; prompt: string; answer: string }
+
+/**
+ * One activity entry as a prompt and its answer, or null for anything else
+ * ("Gave feedback", "Used …"): a prompt is an entry with a known "Prompted"
+ * prefix or one that carries an answer.
+ */
+export function geminiPrompt(raw: unknown): GeminiPrompt | null {
+  if (!isGeminiActivity(raw)) return null;
+  const a = raw as Record<string, any>;
+  const title = String(a.title);
+  const prefixed = GEMINI_PROMPT_PREFIX.test(title);
+  const prompt = title.replace(GEMINI_PROMPT_PREFIX, '').trim();
+  const html = Array.isArray(a.safeHtmlItem) ? a.safeHtmlItem.map((h: any) => (typeof h?.html === 'string' ? h.html : '')).join('\n') : '';
+  const answer = html ? htmlToText(html) : '';
+  const at = iso(a.time);
+  if (!at || !prompt || (!prefixed && !answer)) return null;
+  return { at, prompt, answer };
+}
+
+/** Cut Gemini activity entries into conversations by time gaps. */
+export function parseGeminiActivity(entries: unknown[]): ExportedConversation[] {
+  return sessionizeGemini(entries.map(geminiPrompt).filter((x): x is GeminiPrompt => !!x));
+}
+
+function sessionizeGemini(prompts: GeminiPrompt[]): ExportedConversation[] {
+  const items = [...prompts].sort((x, y) => x.at.localeCompare(y.at));
+  const out: ExportedConversation[] = [];
+  let cur: ExportedConversation | null = null;
+  let lastAt = 0;
+  for (const it of items) {
+    const t = Date.parse(it.at);
+    if (!cur || t - lastAt > GEMINI_GAP_MS) {
+      cur = { format: 'gemini', id: `gemini-${it.at.replace(/[^0-9]/g, '').slice(0, 14)}`, title: it.prompt.slice(0, 60), startedAt: it.at, updatedAt: it.at, turns: [] };
+      out.push(cur);
+    }
+    for (const turn of cleanUserText(it.prompt)) push(cur.turns, { ...turn, at: it.at });
+    if (it.answer) push(cur.turns, { role: 'assistant', text: it.answer, at: it.at });
+    cur.updatedAt = it.at;
+    lastAt = t;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- files
+
+type ExportFile = { open: () => AsyncIterable<Buffer | string>; name: string; kind: 'conversations' | 'gemini' };
+
+const isConversationsFile = (n: string) => /(^|\/)conversations(-\d+)?\.json$/i.test(n);
+/**
+ * Takeout puts Gemini activity under …/My Activity/Gemini Apps/<name>.json; the
+ * folder names are localized. Both levels are required, so a source archive
+ * that merely has a `gemini-…` folder is not mistaken for one.
+ */
+const isGeminiFile = (n: string) => /(^|\/)[^/]*(activity|活动|活動|アクティビティ|활동)[^/]*\/[^/]*(gemini|bard)[^/]*\/[^/]+\.json$/i.test(n);
+const kindOf = (n: string): ExportFile['kind'] | null => (isConversationsFile(n) ? 'conversations' : isGeminiFile(n) ? 'gemini' : null);
+
+function walkFiles(dir: string, depth = 0): string[] {
+  if (depth > 6) return [];
+  const out: string[] = [];
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walkFiles(p, depth + 1));
+    else if (e.name.endsWith('.json')) out.push(p);
+  }
+  return out;
+}
+
 /** The conversation files inside an export (zip, folder or a single JSON file). */
-function conversationFiles(path: string): { open: () => AsyncIterable<Buffer | string>; name: string }[] {
+export function exportFiles(path: string): ExportFile[] {
   const st = statSync(path);
-  const isConv = (n: string) => /(^|\/)conversations(-\d+)?\.json$/i.test(n);
   if (st.isDirectory()) {
-    return readdirSync(path).filter(isConv).sort().map((n) => ({ name: n, open: () => createReadStream(join(path, n)) }));
+    return walkFiles(path).map((p) => ({ p, name: relative(path, p).split('\\').join('/') }))
+      .flatMap(({ p, name }) => { const kind = kindOf(name); return kind ? [{ name, kind, open: () => createReadStream(p) }] : []; })
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
   if (/\.zip$/i.test(path)) {
-    const entries = listZip(path).filter((e) => isConv(e.name)).sort((a, b) => a.name.localeCompare(b.name));
-    if (!entries.length) throw new Error('no conversations.json in this zip: is it a ChatGPT or Claude data export?');
-    return entries.map((e) => ({ name: e.name, open: () => openZipEntry(path, e) }));
+    return listZip(path).flatMap((e) => { const kind = kindOf(e.name); return kind ? [{ name: e.name, kind, open: () => openZipEntry(path, e) }] : []; })
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
-  return [{ name: basename(path), open: () => createReadStream(path) }];
+  return [{ name: basename(path), kind: /gemini|myactivity|activity/i.test(basename(path)) ? 'gemini' : 'conversations', open: () => createReadStream(path) }];
 }
 
 /** Every conversation in an export, one at a time. */
 export async function* readExport(path: string): AsyncGenerator<ExportedConversation> {
-  for (const file of conversationFiles(path)) {
+  const files = exportFiles(path);
+  if (!files.length) {
+    throw new Error('这里面没有聊天记录：需要 ChatGPT / Claude 导出包里的 conversations.json，或 Google Takeout「我的活动 → Gemini Apps」的 JSON（导出时把格式选为 JSON）');
+  }
+  for (const file of files) {
+    if (file.kind === 'gemini') {
+      // Activity entries are not conversations: gather the prompts (slimmed as they stream, the
+      // rest of each entry dropped at once), then cut them into sessions.
+      const prompts: GeminiPrompt[] = [];
+      for await (const raw of jsonArrayElements(file.open())) { const p = geminiPrompt(raw); if (p) prompts.push(p); }
+      yield* sessionizeGemini(prompts);
+      continue;
+    }
     for await (const raw of jsonArrayElements(file.open())) {
       const format = detectFormat(raw);
       const conv = format === 'chatgpt' ? parseChatGPT(raw) : format === 'claude' ? parseClaudeExport(raw) : null;
       if (conv) yield conv;
+      else if (isGeminiActivity(raw)) throw new Error('这是 Gemini 的活动记录：请传入 Takeout 的 zip 或解压后的文件夹');
     }
   }
 }

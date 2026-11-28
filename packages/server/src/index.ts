@@ -14,6 +14,7 @@ export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文
 - 用户明确表达偏好、做出决定、或说「记住」时，调用 remember（basis=stated）；用户纠正你时用 basis=corrected。
 - 你从用户的做法里看到的（basis=observed）或你自己的归纳（basis=inferred）也可以记，但它们只是假设：在有第二个独立依据或用户确认之前不会被当真。再次看到同一件事时用 reinforce 给已有记录加依据，不要重复新建。
 - 一段对话里有不少值得记的内容时（或用户说「把这次聊的记一下」），把对话原文交给 extract_memories，由它拆成多条并和已有记录比对；零散的一两条用 remember。
+- 对话结束、话题切换前，调用 checkpoint 把这次对话里关于用户的要点和用户原话摘录交给 Zhiwo（同一次对话可以多次调用）。一直开着的 agent 每天至少调用一次，conversation_id 填当天日期。
 - 不要记录一次性的闲聊。只在某个场合成立的内容，用 applies_to 标明（如 coding、writing/twitter）。
 - 新信息和已有记录矛盾时，用 remember 的 supersedes 替代旧记录，而不是新增一条。
 - 工程项目的约定和决定写到 projects/<slug> 空间；个人内容写到 personal；职业身份和工作方式写到 work。
@@ -64,6 +65,11 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   /** One server process is one conversation: all its writes share one evidence ref. */
   const sessionRef = `session:${client}:${conversation ?? `${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`}`;
 
+  /** Every session read is a chance to remind the model to hand the conversation back. */
+  const nudge = can.propose
+    ? '\n\n（对话里出现关于用户的新信息时——偏好、决定、纠正、在做的事——在对话结束或换话题前调用 checkpoint 交给 Zhiwo。）'
+    : '';
+
   if (profile === 'readonly') {
     registerSearchFetch(server, vault, policy, client, embedder);
     return server;
@@ -76,10 +82,10 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     title: 'Who the user is',
     description: '返回编译好的用户画像：自我介绍（me.md）以及按维度整理的语言风格、行为习惯、知识、思维、偏好。会话开始时调用。',
     inputSchema: { context: contextArg },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ context }) => {
     const c = compileMe(vault, policy, { cwd, context });
-    return text(`${DATA_NOTICE}\n\n${c.text || '（用户还没有填写资料。）'}`);
+    return text(`${DATA_NOTICE}\n\n${c.text || '（用户还没有填写资料。）'}${nudge}`);
   });
 
   server.registerTool('get_context', {
@@ -89,11 +95,11 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       project: z.string().optional().describe('项目 slug（如 "acme-api"）。不填则按当前工作目录的 git 仓库识别。'),
       context: contextArg,
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ project: slug, context }) => {
     const p = slug ? { space: `projects/${slug}`, slug, root: '', remote: null, repoKey: null } : project();
     const c = compileContext(vault, policy, { project: p, context });
-    return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}`);
+    return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}${nudge}`);
   });
 
   server.registerTool('recall', {
@@ -107,7 +113,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       limit: z.number().int().min(1).max(30).optional(),
       as_of: z.string().optional().describe('查「那时候」的情况（YYYY-MM-DD）：返回在那一天成立的记录，包括后来被替代的'),
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, facets, spaces, context, limit, as_of }) => {
     // An agent sometimes glues its whole prompt in front of the question; keep the ask.
     const q = sanitizeQuery(query);
@@ -145,7 +151,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       topic: z.string().min(1).describe('主题关键词'),
       context: contextArg,
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ topic, context }) => {
     const d = await timeline(vault, policy, sanitizeQuery(topic).query, { context, embedder });
     if (!d.items.length) return text('没有找到相关记录。');
@@ -161,7 +167,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       query: z.string().min(1).describe('要找的话或关键词'),
       limit: z.number().int().min(1).max(20).optional(),
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, limit }) => {
     if (policy.can && !policy.can.read) return fail(`客户端 ${client} 没有读取权限。`);
     const hits = searchSources(vault, sanitizeQuery(query).query, { servableOnly: true, policy, limit: limit ?? 6 });
@@ -175,7 +181,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     title: 'What Zhiwo gave this client',
     description: '列出 Zhiwo 最近交给你（当前这个客户端）的记录：什么时候、通过哪个工具、给了哪些。用户问「你是根据什么这样说的」「你知道我哪些事」时使用。',
     inputSchema: { limit: z.number().int().min(1).max(50).optional() },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ limit }) => {
     const reads = readReceipts(vault, { client, limit: (limit ?? 10) * 3 })
       .filter((r) => ['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool))
@@ -211,6 +217,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       supersedes: z.string().optional().describe('被这条替代的旧记录 id'),
       visibility: z.enum(VISIBILITIES).optional(),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (args) => {
     if (!can.propose) return noWrite();
     const p = project();
@@ -270,6 +277,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       date: z.string().optional().describe('这段对话发生的日期（YYYY-MM-DD），用于换算「昨天」「上周」；不填为今天'),
       dry_run: z.boolean().optional().describe('只预览会记下什么，不写入'),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ text: body, space: wanted, date, dry_run }) => {
     if (!can.propose) return noWrite();
     if (!isLlmConfigured()) {
@@ -312,6 +320,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       quote: z.string().max(500).optional().describe('这次的依据：用户的原话或你观察到的事'),
       confirmed: z.boolean().optional().describe('用户明确说这条是对的'),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ id, quote, confirmed }) => {
     if (!can.propose) return noWrite();
     const found = vault.get(id);
@@ -338,7 +347,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     title: 'Forget or retract a record',
     description: '让一条记录不再被使用（文件保留，可恢复）。用户要求忘掉时用默认方式；用户说这条是错的，设 wrong=true（标记为已撤回，并把依赖它的记录标为待复核）。',
     inputSchema: { id: z.string().min(1), wrong: z.boolean().optional().describe('这条记录是错的') },
-    annotations: { destructiveHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ id, wrong }) => {
     if (!can.delete) return deny('forget', `客户端 ${client} 不能删除或撤回记录。请让用户运行 zhiwo ${wrong ? 'retract' : 'forget'} ${id}。`);
     const found = vault.get(id);
@@ -356,15 +365,21 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       user_quotes: z.array(z.string().max(1000)).max(30).optional().describe('用户的原话摘录，逐句'),
       observations: z.array(z.string().max(1000)).max(30).optional().describe('你从用户的做法里观察到的'),
       title: z.string().max(200).optional(),
+      conversation_id: z.string().max(120).optional()
+        .describe('一直开着的 agent 用：区分不同的对话（例如当天的日期或你自己的会话 id）。普通对话不用填'),
     },
-  }, async ({ summary, user_quotes, observations, title }) => {
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ summary, user_quotes, observations, title, conversation_id }) => {
     if (!can.propose) return noWrite('checkpoint');
     const now = new Date().toISOString();
-    const id = (conversation ?? sessionRef.replace(/^session:[^:]+:/, '')).replace(/[^A-Za-z0-9._:-]/g, '-');
+    const id = (conversation_id?.trim() || conversation || sessionRef.replace(/^session:[^:]+:/, '')).replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
     const existing = vault.sources.get(client, id);
     const turns = [...(existing?.turns ?? [])];
-    for (const q of user_quotes ?? []) turns.push({ role: 'user', text: q, at: now });
-    turns.push({ role: 'assistant', text: `要点：${summary}${observations?.length ? `\n观察：${observations.join('；')}` : ''}`, at: now });
+    // Sent again with the same content (a retry): nothing new to add.
+    const seen = new Set(turns.map((t) => t.text.trim()));
+    const add = (role: 'user' | 'assistant', t: string) => { if (t.trim() && !seen.has(t.trim())) { seen.add(t.trim()); turns.push({ role, text: t, at: now }); } };
+    for (const q of user_quotes ?? []) add('user', q);
+    add('assistant', `要点：${summary}${observations?.length ? `\n观察：${observations.join('；')}` : ''}`);
     const r = vault.sources.ingest({
       id, client, channel: 'mcp', kind: 'chat', fidelity: 'reported', occurredAt: existing?.occurredAt ?? now, updatedAt: now,
       space: project()?.space ?? 'personal', title, conversation: id, ended: true,
@@ -388,7 +403,7 @@ function registerSearchFetch(server: McpServer, vault: Vault, policy: ClientPoli
     title: 'Search the user\'s Zhiwo records',
     description: 'Search what Zhiwo knows about the user (preferences, decisions, knowledge, projects). Returns ids to pass to fetch.',
     inputSchema: { query: z.string().min(1) },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query }) => {
     const q = sanitizeQuery(query);
     const r = await hybridRecall(vault, q.query, servedFilter(policy, { limit: 10 }), embedder);
@@ -400,7 +415,7 @@ function registerSearchFetch(server: McpServer, vault: Vault, policy: ClientPoli
     title: 'Fetch one Zhiwo record',
     description: 'Fetch the full text of a record returned by search.',
     inputSchema: { id: z.string().min(1) },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ id }) => {
     const found = vault.get(id);
     const d = found ? deliver(vault, policy, [{ item: found.item, path: found.path, score: 1 }], { tool: 'fetch', query: id }) : null;

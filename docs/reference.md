@@ -28,6 +28,8 @@
     ├── activity.jsonl         活动日志。只追加，**不能**从别处重建
     ├── receipts.jsonl         读取回执。只追加，**不能**从别处重建
     ├── auth.sqlite            HTTP 服务的 token 和 OAuth 客户端（只存哈希）。删掉等于吊销全部
+    ├── consolidate.json       每个维度上次归纳特征时的记录指纹（没变化就不重跑）。可删
+    ├── watch.json             zhiwo watch 处理过的导出包。可删，代价是重新导入（不会重复）
     ├── write.lock             写锁，只在写入的瞬间存在。进程崩溃留下的会被自动接管
     └── process.lock           抽取进程的锁，同一时间只跑一个
 ```
@@ -360,7 +362,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | 命令 | 作用 |
 | --- | --- |
 | `zhiwo init` | 创建资料库。不覆盖已有文件 |
-| `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|all> [--dry-run]` | 写入 MCP 配置和会话开始钩子（Gemini CLI 只有 MCP）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行。`all` 只在有 `~/.gemini` 时包括 Gemini CLI |
+| `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Gemini CLI：SessionStart 注入，AfterAgent / PreCompress / SessionEnd 采集）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行。`all` 只在有 `~/.gemini` 时包括 Gemini CLI |
 | `zhiwo connect --remote [--url 地址]` | 打印每个网页端和个人 agent 的接入步骤 |
 | `zhiwo context [--client c] [--cwd 目录] [--context 场合]` | 预览会话开始时 AI 会看到什么。不写回执 |
 | `zhiwo me` / `zhiwo now` | 分别预览「你是谁」和「当下」两部分 |
@@ -368,7 +370,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]` | 查找；`--as-of` 查那一天成立的记录（包括后来被替代的） |
 | `zhiwo timeline <主题>` | 一个主题随时间的变化：所有曾经成立过的记录，从早到晚，顺着替代关系把新旧版本连起来 |
 | `zhiwo reads [--client c] [--since 日期] [--id id] [--limit n]` | AI 读了你的什么。不带参数时按客户端汇总；`--client` 看某一个的明细（含当时给出的版本）；`--id` 看某条记录被谁读过 |
-| `zhiwo import-chats <导出 zip \| 文件夹 \| conversations.json> [--since 日期] [--dry-run] [--extract]` | 导入 ChatGPT / Claude 官方数据导出的全部聊天记录到来源层，默认只存不抽取 |
+| `zhiwo import-chats <导出 zip \| 文件夹 \| JSON 文件> [--since 日期] [--dry-run] [--extract]` | 导入 ChatGPT / Claude 官方数据导出、Google Takeout 的 Gemini 活动记录（JSON 格式）到来源层，默认只存不抽取 |
+| `zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from 客户端,…] [--consolidate-only] [--force]` | 消化导入的对话，见 [internalize.md](internalize.md)：按分数挑出值得读的、在预算内按时间顺序抽取、再跨对话归纳特征。需要 LLM |
+| `zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]` | 发现新的导出包（zip 或解压后的文件夹）就导入，默认看 `~/Downloads`。只读 zip 的目录，不解压；还在下载的文件跳过；处理过的记在 `.zhiwo/watch.json` |
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
 | `zhiwo inbox` | 待你处理的：待放行（被扣住的）、假设、冲突、待复核 |
 | `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突、待复核和扣住状态 |
@@ -406,7 +410,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `recall` | `query` `facets?` `spaces?` `context?` `limit?` `as_of?` | 关键词 + 语义查找；`as_of` 查那一天成立的记录 |
 | `timeline` | `topic` `context?` | 一个主题随时间的变化，包括被替代的旧说法 |
 | `lookup_source` | `query` `limit?` | 在你分享出来的原始对话里找原文片段（见下方「查原文」） |
-| `checkpoint` | `summary` `user_quotes?` `observations?` `title?` | 把这次对话的要点交给 Zhiwo，存成一份**转述**来源（`fidelity: reported`），之后由抽取流水线整理。同一次对话多次调用只追加。转述来源里没有用户的原话可作「说过」的依据，抽出的 `stated` 一律降为推断 |
+| `checkpoint` | `summary` `user_quotes?` `observations?` `title?` `conversation_id?` | 把这次对话的要点交给 Zhiwo，存成一份**转述**来源（`fidelity: reported`），之后由抽取流水线整理。同一次对话多次调用只追加，内容相同的重复调用不增加任何东西。一直开着的 agent 用 `conversation_id`（如当天日期）把不同的对话分开。转述来源里没有用户的原话可作「说过」的依据，抽出的 `stated` 一律降为推断 |
 | `explain_usage` | `limit?` | Zhiwo 最近交给这个客户端的记录：时间、工具、给了哪些 |
 | `remember` | `content` `facet` `basis?` `kind?` `quote?` `applies_to?` `event_date?` `space?` `title?` `tags?` `supersedes?` `visibility?` | 记一条。返回相似记录和冲突提示 |
 | `extract_memories` | `text` `space?` `date?` `dry_run?` | 把一段对话拆成多条并与已有记录比对。需要 LLM |
@@ -414,12 +418,14 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `forget` | `id` `wrong?` | 忘掉；`wrong=true` 表示这条是错的。需要删除权限 |
 
 - HTTP 服务的 `/mcp/readonly` 只有两个只读工具：`search`（`query` → `{results: [{id, title, url}]}`）和 `fetch`（`id` → `{id, title, text, url, metadata}`），是 ChatGPT 深度研究要求的格式。两者同样走统一出口、写回执。
+- 每个工具都标了 `readOnlyHint` 和 `destructiveHint`：读取类为只读；`remember` / `extract_memories` / `reinforce` / `checkpoint` 是写入但不删除；`forget` 是删除。客户端据此把它们分组授权（Claude 可以让读取「始终允许」、写入「需要批准」）。
+- `get_me` / `get_context` 的结尾提醒模型在对话结束前调用 `checkpoint`（只对有写入权限的客户端）。
 - 一个 MCP 服务进程（HTTP 下是一个 MCP 会话）算一次对话：它写入的所有记录共用一个 `session:` 依据，所以同一次对话里反复提到同一件事只算一份依据。
 - 不在 `context` 里指定场合时：在 git 仓库里启动的按 `coding` 处理，否则不按场合过滤。
 
 ## HTTP 服务
 
-`zhiwo serve` 用 Streamable HTTP 提供同一套 MCP 工具，并带 OAuth 和一个普通 HTTP 入口。默认只监听本机；网页端要从外网访问，用隧道（cloudflared、ngrok 等）转发端口，并用 `--public-url` 告诉它外部地址（OAuth 的地址都从它生成）。
+`zhiwo serve` 用 Streamable HTTP 提供同一套 MCP 工具，并带 OAuth 和一个普通 HTTP 入口。默认只监听本机；用 `--host` 监听其他地址时必须同时给 `--public-url`；网页端要从外网访问，用隧道（cloudflared、ngrok 等）转发端口，并用 `--public-url` 告诉它外部地址（OAuth 的地址都从它生成）。
 
 | 路径 | 作用 |
 | --- | --- |
@@ -431,9 +437,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `/.well-known/oauth-authorization-server` | 授权服务器元数据（RFC 8414） |
 | `/oauth/register` `/oauth/authorize` `/oauth/token` `/oauth/revoke` | 动态客户端注册、授权页、换取和刷新 token、吊销 |
 
-**谁能拿到 token。** 两种：`zhiwo token create <客户端名>` 手动创建（不过期，给个人 agent、脚本、别的机器）；或者网页端走 OAuth。授权页要输入 `zhiwo serve` 启动时打印的批准码，10 分钟内错 5 次就暂停。知道地址的人可以注册客户端，但拿不到 token。
+**谁能拿到 token。** 两种：`zhiwo token create <客户端名>` 手动创建（不过期，给个人 agent、脚本、别的机器）；或者网页端走 OAuth。授权页要输入 `zhiwo serve` 启动时打印的批准码，同一个客户端 10 分钟内错 5 次就暂停这个客户端（所有客户端合计 100 次时全部暂停），暂停会记进活动日志。知道地址的人可以注册客户端，但拿不到 token。
 
-**OAuth 的细节。** 只支持授权码 + PKCE（S256），公开客户端（无密钥）；支持动态注册和客户端 ID 元数据文档（client_id 是一个 https 地址）；授权响应带 `iss`；`resource` 参数必须指向这个服务。访问 token 一小时，刷新 token 30 天且每次使用都轮换，同一个刷新 token 用第二次会吊销这次授权的全部 token。只存哈希。
+**OAuth 的细节。** 只支持授权码 + PKCE（S256），公开客户端（无密钥）；支持动态注册和客户端 ID 元数据文档（client_id 是一个 https 地址）；授权响应带 `iss`；`resource` 参数必须指向这个服务，并记在 token 上：为 `/mcp/readonly` 授权的 token 只能用于 `/mcp/readonly`。换取 token 时必须带 `client_id`。吊销接口接受访问 token 和刷新 token，吊销的是这次授权的全部 token。访问 token 一小时，刷新 token 30 天且每次使用都轮换，同一个刷新 token 用第二次会吊销这次授权的全部 token。只存哈希。
 
 **客户端名。** 每个 token 对应一个客户端名，权限和信任等级就按 `config.json` 里这个名字算，和本地客户端一样。OAuth 授权时按回调地址认出：claude.ai / claude.com → `claude-ai`，chatgpt.com / openai.com → `chatgpt`，grok.com / x.ai → `grok`；其他用客户端自报的名字，授权页上可以改。这些客户端默认**不受信任**，写入要你确认。远程客户端不能用本机工具的名字（`cli`、`claude-code`、`codex`、`cursor` 默认受信任）：自报或在授权页填了这些名字的，会改成 `web-<名字>`。
 

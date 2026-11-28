@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -136,6 +136,50 @@ describe('OAuth', () => {
     expect(h.auth.verify(tok.access_token)!.label).toBe('web-codex');
   });
 
+  it('a token for /mcp/readonly reaches nothing else, and revoking its refresh token ends the grant', async () => {
+    const reg = await (await fetch(`${h.url}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT] }),
+    })).json() as { client_id: string };
+    const { verifier, challenge } = pkce();
+    const resource = `${h.url}/mcp/readonly`;
+    const ok = await fetch(`${h.url}/oauth/authorize`, {
+      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', resource, approval_code: CODE }),
+    });
+    const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
+    const form = (b: Record<string, string>) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(b) });
+    expect((await fetch(`${h.url}/oauth/token`, form({ grant_type: 'authorization_code', code, code_verifier: verifier }))).status).toBe(400); // client_id required
+    const ok2 = await fetch(`${h.url}/oauth/authorize`, {
+      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: 'S256', resource, approval_code: CODE }),
+    });
+    const code2 = new URL(ok2.headers.get('location')!).searchParams.get('code')!;
+    const tok = await (await fetch(`${h.url}/oauth/token`, form({ grant_type: 'authorization_code', code: code2, client_id: reg.client_id, code_verifier: verifier }))).json() as { access_token: string; refresh_token: string };
+    const auth = { authorization: `Bearer ${tok.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    const init = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+    expect((await fetch(`${h.url}/mcp`, { method: 'POST', headers: auth, body: init })).status).toBe(403);
+    expect((await fetch(`${h.url}/v1/ingest`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(403);
+    expect((await fetch(`${h.url}/mcp/readonly`, { method: 'POST', headers: auth, body: init })).status).toBe(200);
+    // RFC 7009 with the REFRESH token: the whole grant ends.
+    expect((await fetch(`${h.url}/oauth/revoke`, form({ token: tok.refresh_token }))).status).toBe(200);
+    expect(h.auth.verify(tok.access_token)).toBeNull();
+    expect((await fetch(`${h.url}/oauth/token`, form({ grant_type: 'refresh_token', refresh_token: tok.refresh_token, client_id: reg.client_id }))).status).toBe(400);
+  });
+
+  it('wrong codes for one client do not lock out another', async () => {
+    const register = async () => (await (await fetch(`${h.url}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT] }),
+    })).json() as { client_id: string }).client_id;
+    const attacker = await register();
+    const owner = await register();
+    const post = (client_id: string, code: string) => fetch(`${h.url}/oauth/authorize`, {
+      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ response_type: 'code', client_id, redirect_uri: REDIRECT, code_challenge: pkce().challenge, code_challenge_method: 'S256', approval_code: code }),
+    });
+    for (let i = 0; i < 6; i += 1) await post(attacker, 'wrong'); // eslint-disable-line no-await-in-loop
+    expect((await post(owner, CODE)).status).toBe(302);
+  });
+
   it('locks the consent page after repeated wrong approval codes', async () => {
     const reg = await (await fetch(`${h.url}/oauth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT] }),
@@ -211,6 +255,40 @@ describe('MCP over HTTP', () => {
     } finally { v.close(); }
   });
 
+  it('labels every tool read-only or not, and destructive or not (Claude groups, OpenAI requires it)', async () => {
+    const { token } = h.auth.createPersonal('claude-ai');
+    const client = await connect(token);
+    try {
+      const tools = (await client.listTools()).tools;
+      for (const t of tools) {
+        expect(typeof t.annotations?.readOnlyHint, t.name).toBe('boolean');
+        expect(typeof t.annotations?.destructiveHint, t.name).toBe('boolean');
+      }
+      const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations!]));
+      expect(by.recall).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+      expect(by.checkpoint).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+      expect(by.forget).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+      expect(JSON.stringify((await client.callTool({ name: 'get_me', arguments: {} })).content)).toContain('调用 checkpoint');
+    } finally { await client.close(); }
+    const meta = await (await fetch(`${h.url}/.well-known/oauth-authorization-server`)).json() as { scopes_supported: string[] };
+    expect(meta.scopes_supported).toContain('offline_access');
+  });
+
+  it('checkpoint with a conversation_id keeps an always-on agent’s days apart', async () => {
+    const { token } = h.auth.createPersonal('grok-bot');
+    const client = await connect(token);
+    try {
+      for (const day of ['2026-11-27', '2026-11-28', '2026-11-28']) {
+        await client.callTool({ name: 'checkpoint', arguments: { summary: `${day} 的要点`, conversation_id: day } }); // eslint-disable-line no-await-in-loop
+      }
+    } finally { await client.close(); }
+    const v = Vault.open(root);
+    try {
+      expect(v.sources.list({ client: 'grok-bot' }).map((x) => x.id).sort()).toEqual(['2026-11-27', '2026-11-28']);
+      expect(v.sources.get('grok-bot', '2026-11-28')!.turns).toHaveLength(1); // the retry added nothing
+    } finally { v.close(); }
+  });
+
   it('the readonly profile exposes only search and fetch', async () => {
     const { token } = h.auth.createPersonal('chatgpt');
     const client = await connect(token, '/mcp/readonly');
@@ -262,6 +340,23 @@ describe('plain HTTP API', () => {
     const ctx = await (await fetch(`${h.url}/v1/context`, { headers: { authorization: `Bearer ${token}` } })).json() as { text: string; ids: string[] };
     expect(ctx.text).toContain('先给结论');
     expect(ctx.ids).toHaveLength(1);
+  });
+
+  it('refuses invalid project slugs and spaces the client may not see', async () => {
+    const cfgFile = join(root, '.zhiwo', 'config.json');
+    const cfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+    cfg.clients = { ...cfg.clients, doubao: { spaces: ['personal'] } };
+    writeFileSync(cfgFile, JSON.stringify(cfg));
+    const { token } = h.auth.createPersonal('doubao');
+    const post = (project: string) => fetch(`${h.url}/v1/ingest`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ conversation_id: 'p1', project, messages: [{ role: 'user', content: '你好' }] }),
+    });
+    expect((await post('..')).status).toBe(400);
+    expect((await post('---')).status).toBe(400);
+    expect((await post('acme-api')).status).toBe(403);
+    expect((await post('My Project')).status).toBe(403); // normalised to my-project, then refused by policy
+    expect((await post('')).status).toBe(200); // personal
   });
 
   it('rejects malformed ingest bodies', async () => {

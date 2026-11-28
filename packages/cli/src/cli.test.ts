@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +99,10 @@ describe('connect', () => {
     expect(doc.theme).toBe('Dracula');
     expect(Object.keys(doc.mcpServers).sort()).toEqual(['other', 'zhiwo']);
     expect(doc.mcpServers.zhiwo.args).toEqual(expect.arrayContaining(['mcp', '--client', 'gemini-cli']));
+    expect(Object.keys(doc.hooks).sort()).toEqual(['AfterAgent', 'PreCompress', 'SessionEnd', 'SessionStart']);
+    expect(doc.hooks.AfterAgent[0].hooks[0].command).toContain('hook capture --client gemini-cli');
+    connect('gemini-cli', launch()); // idempotent: still one zhiwo entry per event
+    expect(JSON.parse(readFileSync(file, 'utf8')).hooks.SessionEnd).toHaveLength(1);
   });
 
   it('refuses to touch invalid JSON', () => {
@@ -331,6 +335,30 @@ describe('session capture end to end', () => {
     expect(existsSync(join(vault, '.zhiwo', 'process.lock'))).toBe(false);
   }, 30_000);
 
+  it('Gemini CLI: AfterAgent hook → queue → sources, with thoughts and tool calls left out', () => {
+    const dir = join(home, '.gemini', 'tmp', 'abc123', 'chats');
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, 'session-2026-11-28T10-00-g1.json');
+    writeFileSync(f, JSON.stringify({
+      sessionId: 'g-inner-1', startTime: '2026-11-28T10:00:00Z', lastUpdated: '2026-11-28T10:01:00Z',
+      messages: [
+        { id: '1', timestamp: '2026-11-28T10:00:00Z', type: 'user', content: '我习惯用 Go 写后端' },
+        { id: '2', timestamp: '2026-11-28T10:00:30Z', type: 'gemini', content: [{ text: '想想', thought: true }, { text: '好的，用 Go。' }], toolCalls: [{ name: 'x' }] },
+        { id: '3', timestamp: '2026-11-28T10:00:40Z', type: 'info', content: 'tool ran' },
+      ],
+    }));
+    execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'gemini-cli', '--home', vault], {
+      encoding: 'utf8', env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' }, cwd: tmp,
+      input: JSON.stringify({ session_id: 'g-inner-1', transcript_path: f, cwd: tmp, hook_event_name: 'AfterAgent', timestamp: '2026-11-28T10:01:00Z' }),
+    });
+    run(['process']);
+    const shown = run(['sources', 'show', 'gemini-cli:session-2026-11-28T10-00-g1']);
+    expect(shown).toContain('[你] 我习惯用 Go 写后端');
+    expect(shown).toContain('好的，用 Go。');
+    expect(shown).not.toContain('想想');
+    expect(shown).not.toContain('tool ran');
+  });
+
   it('capture can be switched off', () => {
     expect(run(['capture', 'off'])).toContain('已关闭');
     const f = session('E2E-3');
@@ -358,6 +386,30 @@ describe('history and audit commands', () => {
   });
 });
 
+describe('watching for exports', () => {
+  it('imports a new export zip once, ignores unrelated zips and downloads in progress', () => {
+    const dl = join(tmp, 'Downloads');
+    mkdirSync(join(dl, 'some-project', 'node_modules', 'x'), { recursive: true });
+    writeFileSync(join(dl, 'some-project', 'node_modules', 'x', 'conversations.json'), '[]'); // never walked into
+    const conv = { uuid: 'w-1', name: '周末', created_at: '2025-05-01T08:00:00Z', updated_at: '2025-05-01T08:05:00Z',
+      chat_messages: [{ sender: 'human', text: '我周末喜欢爬山' }, { sender: 'assistant', text: '好' }] };
+    const exportDir = join(dl, 'claude-export');
+    mkdirSync(exportDir);
+    writeFileSync(join(exportDir, 'conversations.json'), JSON.stringify([conv]));
+    writeFileSync(join(dl, 'photos.zip'), 'not really a zip');
+    writeFileSync(join(dl, 'big.zip.crdownload'), 'partial');
+    // Old enough to be settled.
+    const past = new Date(Date.now() - 60_000);
+    for (const p of [exportDir, join(dl, 'photos.zip'), join(dl, 'some-project')]) utimesSync(p, past, past);
+    const first = run(['watch', dl, '--once']);
+    expect(first).toContain('claude-export');
+    expect(first).toContain('新增 1');
+    expect(first).not.toContain('photos.zip');
+    expect(run(['watch', dl, '--once'])).not.toContain('发现导出包');
+    expect(run(['sources'])).toContain('claude-ai:w-1');
+  });
+});
+
 describe('remote clients', () => {
   it('creates, lists and revokes tokens; the token is shown once and stored hashed', () => {
     const made = run(['token', 'create', 'DeepSeek Harness']);
@@ -382,6 +434,10 @@ describe('remote clients', () => {
     expect(skill).toMatch(/^---\nname: zhiwo\n/);
     expect(skill).toContain('https://zw.example.com/v1/ingest');
     expect(run(['connect', '--remote', '--url', 'https://zw.example.com'])).toContain('https://zw.example.com/mcp/readonly');
+  });
+
+  it('zhiwo serve refuses a non-local host without --public-url', () => {
+    expect(() => run(['serve', '--host', '0.0.0.0', '--port', '0'])).toThrow(/--public-url/);
   });
 
   it('zhiwo serve answers MCP and the ingest API with a CLI-made token', async () => {

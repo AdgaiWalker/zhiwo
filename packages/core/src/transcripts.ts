@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -174,10 +174,63 @@ export async function parseCodex(path: string): Promise<ParsedSession> {
   return { sessionId, innerId: innerId || undefined, remote, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
 }
 
-export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex'] as const;
+/**
+ * Gemini CLI: `~/.gemini/tmp/<project hash>/chats/<session>.json`. The docs say
+ * only "session transcript JSON": no schema. Read tolerantly — one JSON
+ * document with `messages`, or JSON lines — keeping `user` and `gemini`
+ * messages whose content is a string or a list of text parts.
+ */
+export function parseGemini(path: string): ParsedSession {
+  const raw = readFileSync(path, 'utf8');
+  let doc: Record<string, any> = {};
+  let messages: Record<string, any>[] = [];
+  try {
+    doc = JSON.parse(raw) as Record<string, any>;
+    messages = Array.isArray(doc.messages) ? doc.messages : Array.isArray(doc) ? doc as Record<string, any>[] : [];
+  } catch {
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      let o: Record<string, any>;
+      try { o = JSON.parse(line) as Record<string, any>; } catch { continue; }
+      if (Array.isArray(o.messages)) { doc = { ...doc, ...o }; messages.push(...o.messages); } else if (o.type || o.role) messages.push(o);
+      else doc = { ...doc, ...o };
+    }
+  }
+  const textOf = (c: unknown): string => {
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) return c.map(textOf).filter(Boolean).join('\n');
+    if (c && typeof c === 'object') {
+      const o = c as Record<string, unknown>;
+      if (o.thought === true) return '';
+      if (typeof o.text === 'string') return o.text;
+      if (Array.isArray(o.parts)) return textOf(o.parts);
+    }
+    return '';
+  };
+  const turns: Turn[] = [];
+  let startedAt = typeof doc.startTime === 'string' ? doc.startTime : '';
+  let updatedAt = typeof doc.lastUpdated === 'string' ? doc.lastUpdated : '';
+  for (const m of messages) {
+    const kind = String(m.type ?? m.role ?? '').toLowerCase();
+    const at = typeof m.timestamp === 'string' ? m.timestamp : undefined;
+    const text = textOf(m.content ?? m.parts ?? m.text).trim();
+    if (!text) continue;
+    if (at) { if (!startedAt) startedAt = at; if (at > updatedAt) updatedAt = at; }
+    if (kind === 'user') for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+    else if (kind === 'gemini' || kind === 'model' || kind === 'assistant') push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });
+  }
+  const mtime = new Date(statSync(path).mtimeMs).toISOString();
+  return {
+    sessionId: basename(path).replace(/\.jsonl?$/, ''), innerId: typeof doc.sessionId === 'string' ? doc.sessionId : undefined,
+    startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns,
+  };
+}
+
+export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'gemini-cli'] as const;
 export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
 
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
+  if (client === 'gemini-cli') return Promise.resolve(parseGemini(path));
   return client === 'codex' ? parseCodex(path) : parseClaudeCode(path);
 }
 
@@ -202,6 +255,15 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       let files: string[] = [];
       try { files = readdirSync(join(base, d)); } catch { continue; }
       for (const f of files) if (f.endsWith('.jsonl')) add(join(base, d, f));
+    }
+  } else if (client === 'gemini-cli') {
+    const base = join(home, '.gemini', 'tmp');
+    let dirs: string[] = [];
+    try { dirs = readdirSync(base); } catch { return []; }
+    for (const d of dirs) {
+      let files: string[] = [];
+      try { files = readdirSync(join(base, d, 'chats')); } catch { continue; }
+      for (const f of files) if (/\.jsonl?$/.test(f)) add(join(base, d, 'chats', f));
     }
   } else {
     const walk = (dir: string, depth: number) => {

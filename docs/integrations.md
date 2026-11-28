@@ -87,6 +87,56 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | 文件：把导出文件丢进 `inbox/drop/`，或 `zhiwo ingest <文件>` | 一切能导出文件的东西 |
 | 导出：`zhiwo export user-md` / `instructions`（`SOUL.md` 未做） | 只接受静态文本的地方 |
 
+## 3b. 对照各家官方文档：能不能接、能不能写、能不能拿到聊天（2026-11-28 核对）
+
+逐项按官方文档核对；官方没写的标「官方未写」，只有第三方说法的标「（第三方）」。读我们的记忆各家都没有障碍，问题在**能否调用写入工具（`checkpoint` / `remember` / `extract_memories`）**和**我们能否拿到它的聊天原文**。
+
+### 网页端和 App
+
+| 客户端 | 在哪添加自定义 MCP | 在哪能用 | 套餐 | 写入工具 | 认证 | 聊天原文 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Claude**（claude.ai / 桌面 / 手机） | 网页、桌面（手机添加 connector 为 beta，是否含自定义的未写）；团队版只有 Owner 能加 | 网页、桌面、iOS、Android，以及登录同一账号的 Claude Code | 所有套餐；免费版限 1 个 | 能。每组或每个工具设「始终允许 / 需要批准 / 禁用」；按 `readOnlyHint` / `destructiveHint` 分组 | OAuth（MCP 授权规范 2025-03-26 / 06-18 / 11-25），PKCE S256，支持 DCR 和 CIMD（推荐），回调 `https://claude.ai/api/mcp/auth_callback` | 官方导出：网页或桌面端申请，邮件链接 24 小时有效、需登录；不含上传的原文件 |
+| **Claude Duet** | 不能单独加，用 Claude 账号里已连的 connector；**能否用自定义 connector 官方未写** | 独立的 iOS / Android App，电脑上走 claude.ai | Pro、Max、Ultra，限美国、印度、印尼、巴西、日本；团队和企业版暂无 | 发消息、付款、签署、删除前会先问；部分操作批准了也不做；没有逐个工具的权限设置 | 同 Claude | 和 Claude 共用记忆；**是否进 Claude 导出官方未写** |
+| **ChatGPT** | **只能网页端**（chatgpt.com/plugins → 添加自定义 MCP 服务器） | 只写了网页；插件总体说明称网页、桌面、手机都可用，自定义 MCP 未单独说明 | **完整读写只有 Business、Enterprise / Edu；Pro 只能读和取**；Plus、Free 官方未写 | 写入默认每次确认，可在一段对话里记住批准；没标 `readOnlyHint` 的都算写入；高风险的可能直接拦下 | OAuth：RFC 9728 元数据、PKCE S256、优先 CIMD（也支持 DCR）、`resource` 参数在授权和换 token 时都带；要刷新 token 需支持 `offline_access`；回调 `https://chatgpt.com/connector_platform_oauth_redirect`（授权服务器支持 `iss` 时） | 官方导出：ZIP 内含聊天 JSON；邮件链接 24 小时、需登录、最长 7 天才到；商业 / 企业版要工作区所有者导出 |
+| ChatGPT 深度研究 / 公司知识 | 同上 | — | — | 只读 | 同上 | API 文档要求 `search` + `fetch`（帮助中心说普通连接已不再需要）——我们的 `/mcp/readonly` 正是这两个 |
+| **OpenAI Dots** | **官方未写**：只说能用账号里「已安装并启用的受支持插件」 | — | Pro、部分 Plus、Business、Enterprise / Edu；18 岁以上，不含欧洲经济区、英国、瑞士 | 后台调研只读；动作按插件权限、自动审核和自定义规则 | — | 和 ChatGPT 记忆双向同步，但 Dot 的记忆看不到也改不了；**导出官方未写**（只有企业版合规接口） |
+| **Gemini**（gemini.google.com / App） | **只能网页**：设置 → Connected Apps → 添加自定义应用，填 MCP 服务器地址 | 网页添加后手机 App 也能用 | 个人 Google 账号、18 岁以上、**限美国、限英语**、需开启 Gemini 应用活动记录；**工作或学校账号不能用** | **写入一律要手动确认** | DCR，或手动填 Client ID / 密钥 | Google Takeout → 我的活动 → Gemini Apps；可一次或定期导出，可直接存到 Drive / Dropbox / OneDrive / Box；里面的文件格式官方未写 |
+| Gemini Enterprise | 团队管理员添加 | — | 企业版 | 官方未写 | 只支持 Streamable HTTP；无认证或 OAuth 2.0，回调 `https://vertexaisearch.cloud.google.com/oauth-redirect` | — |
+| **Grok**（grok.com / App） | 网页（+ → Connectors → Add connector）、iOS、Android（设置 → Connectors） | 同左 | 「所有 Grok 用户」；商业版由管理员在控制台开通 | **确认机制官方未写** | 官方只写「完成所需认证」，OAuth 或 API key 在 Grok 里走；SSE 或 Streamable HTTP，必须公网可达 | 官方 FAQ 称可在设置 → Data Controls 下载数据（页面无法直接打开，只见摘要）；**是否含全部对话、格式官方未写** |
+| **Grok Bot** | 桌面 App 里「添加自定义 connector」：远程 HTTPS（URL、可选 Headers、OAuth Client ID）或本地命令；Bot 也能自己添加 | 云电脑上常驻 | X Premium、Super、Ultra | 「自动审核」逐个检查，需要时弹卡片：允许一次 / 始终允许 / 拒绝 | Headers 或 OAuth | 每个 Bot 有自己的记忆，没有记忆页面；**导出官方未写** |
+| **Meta Muse** | 让 Muse 建「自定义连接器」，它会去取接口信息；凭据放在它的安全凭据库；Meta 不审核。**消费者帮助页没提 MCP**（开发者博客提到连接器可用 API 或 MCP 服务器） | iOS、Android、muse.ai、Mac | 美国 | 默认重要操作（如发邮件）要批准；连接器可设为只读；可按次、按任务、按连接器批准 | 走它自己的流程 | **有官方导出**：设置 → Data controls → 下载 Muse 数据（聊天、文件等）；记忆是可编辑的 `Memory.md`、`Soul.md`、`Identity.md` |
+| **豆包「工作」** | 豆包工作客户端：插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器 | 豆包工作客户端只有 Windows / Mac；网页和手机能否用自定义连接器官方未写 | 官方未写 | 本地电脑模式可设「按需确认 / 始终询问 / 全部允许」；涉及钱、身份、安全设置强制确认 | **只有自定义 Headers**（没写 OAuth）；传输 HTTP 或 STDIO | **没有批量导出**，只能单个查看、复制、删除 |
+| **小豆** | 官方文档没有 | 独立 App（iOS、Android），2026-11-24 邀请制公测（第三方报道） | — | — | — | 官方未写；第三方称能连抖音、短信、飞书、位置，有记忆中心 |
+
+### 本地工具
+
+| 客户端 | MCP 配置 | 写入 | 聊天原文 |
+| --- | --- | --- | --- |
+| Claude Code | `zhiwo connect claude-code` | 能，本机受信任 | 钩子带 `transcript_path`（已做） |
+| Codex（CLI、IDE、ChatGPT 桌面 App 共用 `~/.codex/config.toml`） | `zhiwo connect codex` | 能 | Stop / SessionEnd 钩子带 `transcript_path`（已做）。官方提醒会话文件格式不是稳定接口；SessionEnd 钩子最多 3 秒；**Codex 云端不跑本地钩子** |
+| Gemini CLI | `zhiwo connect gemini-cli`（`~/.gemini/settings.json` 的 `mcpServers`；`trust: true` 才跳过确认） | 能，每次确认 | **所有钩子都带 `transcript_path`**（会话 JSON），有 SessionEnd、PreCompress、AfterAgent——**我们还没接** |
+| DeepSeek Harness | `cordis.patch.yml` 里加一行 `@deepseek-ai/dsh-mcp-client`（`transport: stdio`，`command` / `args`），放在 `$DSH_HOME/profiles/<名字>/` 或 `$DSH_HOME/`；Web / 桌面版也能在设置里加 | 能 | **钩子桥接拿不到原文**：Claude Code 桥接（实验性，默认不加载）不支持 SessionEnd / PreCompact，`transcript_path` 永远为空。要原文只能写原生插件 |
+
+### 结论
+
+1. **能稳定拿到原文的**：本地的 Claude Code、Codex、Gemini CLI（待接）；官方导出的 ChatGPT、Claude、Gemini（Takeout，可定期）、Meta Muse（待支持）。
+2. **拿不到原文的**：Duet、Dots、Grok Bot、豆包、小豆，以及 Grok（导出内容未确认）。这些只能靠模型调用 `checkpoint`。
+3. **写入**：Claude 最好用（可设始终允许）；ChatGPT 的写入只有商业 / 企业 / 教育版，Pro 只读；Gemini 网页每次确认，且只限美国英语；豆包只认 Headers，用 `zhiwo token create` 发的 token。
+4. **我们的服务端已满足的**：Streamable HTTP、RFC 9728、PKCE S256、DCR、CIMD、`resource`、`iss`、Bearer Headers、`search` / `fetch`。**还差的**：授权服务器元数据里没列 `offline_access`（Claude 和 ChatGPT 都靠它决定要不要刷新 token；我们总是发刷新 token，但最好列上）；写入工具没标 `destructiveHint`（Claude 的分组和 OpenAI 的应用规范都要求）。
+
+### 因此要补的
+
+2026-11-28 已补：Gemini CLI 钩子采集、工具标注和 `offline_access`、Gemini Takeout 导入、导出文件夹自动导入（`zhiwo watch`）、技能模板里的每日 `checkpoint`。剩下 Meta Muse 导出（要先拿到真实导出包看格式）和 DeepSeek Harness 原生插件。
+
+| 项 | 说明 |
+| --- | --- |
+| Gemini CLI 钩子采集 | SessionEnd / PreCompress 钩子读 `transcript_path`，加 Gemini 会话 JSON 的解析器 |
+| 工具标注 | 每个工具都标 `readOnlyHint` 或 `destructiveHint`；元数据加 `offline_access` |
+| Gemini Takeout、Meta Muse 导出的导入 | 两家格式都要拿真实导出包核对 |
+| 导出文件夹自动导入 | 监视下载文件夹 / Drive 同步文件夹，认出导出包就导入 |
+| 个人 agent 技能里的定时 `checkpoint` | 给 Duet、Dots、Grok Bot、Muse、豆包（豆包支持上传 SKILL.md） |
+| DeepSeek Harness 原生插件 | 钩子桥接拿不到原文，要原文只能写插件 |
+
 ## 4. 统一入口
 
 所有通道都把内容变成同一种东西再交给流水线（对应 backlog A1 的来源信封）：

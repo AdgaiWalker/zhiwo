@@ -216,13 +216,24 @@ describe('hypotheses', () => {
 
   it('is promoted by a second independent piece of evidence, not by the same one again', () => {
     const r = vault.remember({
-      body: '习惯深夜工作', facet: 'behavior', kind: 'trait', basis: 'observed', space: 'personal',
+      body: '习惯深夜工作', facet: 'behavior', basis: 'observed', space: 'personal',
       source: 'agent:t', evidence: [{ ref: 'session:1' }],
     });
     expect(vault.support(r.item.id, { ref: 'session:1' }).promoted).toBe(false);
     const second = vault.support(r.item.id, { ref: 'session:2', quote: '凌晨两点的提交' });
     expect(second.promoted).toBe(true);
     expect(compileMe(vault, all).text).toContain('习惯深夜工作〔观察到〕');
+  });
+
+  it('a guessed TRAIT stands on spread: 3 conversations over 2 months, not 2 pieces of evidence', () => {
+    const t = vault.remember({
+      body: '深夜写代码', facet: 'behavior', kind: 'trait', basis: 'observed', space: 'personal',
+      source: 'agent:t', evidence: [{ ref: 'session:1', at: '2026-01-05T00:00:00Z' }],
+    });
+    expect(vault.support(t.item.id, { ref: 'session:2', at: '2026-01-20T00:00:00Z' }).promoted).toBe(false);
+    expect(vault.support(t.item.id, { ref: 'session:3', at: '2026-01-25T00:00:00Z' }).promoted).toBe(false); // one month
+    expect(vault.support(t.item.id, { ref: `item:x`, at: '2026-03-01T00:00:00Z' }).promoted).toBe(false); // a link is not a conversation
+    expect(vault.support(t.item.id, { ref: 'session:4', at: '2026-03-02T00:00:00Z' }).promoted).toBe(true);
   });
 
   it('is promoted by the user confirming it', () => {
@@ -248,7 +259,8 @@ describe('evidence dependencies', () => {
     const fact = vault.remember({ body: '每周三固定不开会', facet: 'fact', space: 'work', source: 'user' });
     const trait = vault.remember({
       body: '会保护整块的专注时间', facet: 'behavior', kind: 'trait', basis: 'inferred', space: 'work', source: 'agent:t',
-      evidence: [{ ref: `item:${fact.item.id}` }, { ref: 'session:9' }],
+      evidence: [{ ref: `item:${fact.item.id}` }, { ref: 'session:7', at: '2026-01-05T00:00:00Z' },
+        { ref: 'session:8', at: '2026-02-05T00:00:00Z' }, { ref: 'session:9', at: '2026-03-05T00:00:00Z' }],
     });
     expect(trait.item.status).toBe('active');
     const r = vault.retract(fact.item.id);

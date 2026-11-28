@@ -27,3 +27,5 @@ export * from './lib/llmClient.js';
 export * as serving from './lib/serving.js';
 export * as skillMd from './lib/skillMd.js';
 export * as repoKey from './lib/repoKey.js';
+export * from './internalize.js';
+export * from './watch.js';

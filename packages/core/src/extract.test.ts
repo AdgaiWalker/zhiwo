@@ -94,7 +94,7 @@ describe('extract', () => {
 
   it('reinforces an existing record on same:<i> and promotes a hypothesis', async () => {
     const guess = vault.remember({
-      body: '说话直接，不喜欢客套', facet: 'voice', kind: 'trait', basis: 'observed', space: 'personal',
+      body: '说话直接，不喜欢客套', facet: 'voice', basis: 'observed', space: 'personal',
       source: 'agent:x', evidence: [{ ref: 'session:old' }],
     });
     const seen: { prompt?: string } = {};
@@ -118,6 +118,31 @@ describe('extract', () => {
     const r = await extract(vault, text, { ...base, llm });
     expect(r).toMatchObject({ created: 1, superseded: 1, conflicts: 0 });
     expect(vault.get(old.item.id)!.item).toMatchObject({ status: 'superseded', supersededBy: r.outcomes[0]!.item!.id });
+  });
+
+  it('history learned late: an OLDER correction is filed as the past version, never replacing the newer record', async () => {
+    // Today the project uses pnpm. An imported 2024 conversation says it switched (back then) to yarn.
+    const current = vault.remember({ body: '项目的包管理器用 pnpm', facet: 'decision', space: 'personal', source: 'user' });
+    const text = '用户：纠正一下，项目的包管理器改成 yarn 了，不再用 npm。';
+    const llm: LlmCall = async (prompt) => ({ memories: [{
+      content: '项目的包管理器用 yarn', facet: 'decision', basis: 'corrected',
+      relation: `updates:${indexIn(prompt, '包管理器')}`, source_excerpt: '纠正一下，项目的包管理器改成 yarn 了，不再用 npm',
+    }] });
+    const observedAt = new Date('2024-03-01T10:00:00Z');
+    const r = await extract(vault, text, { ...base, llm, observedAt, referenceDate: observedAt, history: true });
+    expect(r).toMatchObject({ created: 0, superseded: 0, conflicts: 0, historical: 1 });
+    const past = r.outcomes[0]!.item!;
+    expect(past).toMatchObject({ status: 'superseded', supersededBy: current.item.id, created: '2024-03-01T10:00:00.000Z' });
+    expect(past.evidence[0]!.at).toBe('2024-03-01T10:00:00.000Z');
+    expect(vault.get(current.item.id)!.item).toMatchObject({ status: 'active', supersedes: past.id, conflicts: [] });
+  });
+
+  it('records from an old conversation are dated then, so they age from then', async () => {
+    const observedAt = new Date('2024-06-01T08:00:00Z');
+    const r = await extract(vault, convo, { ...base, observedAt, llm: llmReturning([
+      { content: '回答先给结论，不要铺垫', facet: 'preference', basis: 'stated', relation: 'new', source_excerpt: '以后回答都先给结论，别铺垫' },
+    ]) });
+    expect(r.outcomes[0]!.item).toMatchObject({ created: '2024-06-01T08:00:00.000Z' });
   });
 
   it('records a conflict instead when the quote carries no correction wording', async () => {
@@ -146,12 +171,13 @@ describe('extract', () => {
     expect(r.outcomes[0]!.item).toMatchObject({ status: 'hypothesis', conflicts: [old.item.id] });
   });
 
-  it('skips exact duplicates, in the batch and against the vault', async () => {
-    vault.remember({ body: '回答先给结论', facet: 'preference', space: 'personal', source: 'user' });
+  it('the same words again: evidence for the existing record; twice in one conversation: one piece', async () => {
+    const old = vault.remember({ body: '回答先给结论', facet: 'preference', space: 'personal', source: 'user' });
     const r = await extract(vault, convo, { ...base, llm: llmReturning([
       { content: '回答先给结论', relation: 'new' }, { content: '默认用 pnpm', relation: 'new' }, { content: '默认用  PNPM', relation: 'new' },
     ]) });
-    expect(r).toMatchObject({ created: 1, duplicates: 2 });
+    expect(r).toMatchObject({ created: 1, reinforced: 1, duplicates: 1 });
+    expect(vault.get(old.item.id)!.item.evidence.map((e) => e.ref)).toContain(base.sourceRef);
   });
 
   it('dry run writes nothing', async () => {

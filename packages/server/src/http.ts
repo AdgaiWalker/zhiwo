@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, compileContext, compileMe, permissionsOf, type Embedder, type Turn } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, cleanLabel, pkceMatches, sameSecret, type OAuthClient, type TokenInfo } from './auth.js';
 import { createServer } from './index.js';
 
@@ -134,7 +134,9 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   const approvalCode = opts.approvalCode ?? randomBytes(5).toString('hex').slice(0, 8);
   const sessions = new Map<string, Session>();
   const cimd = new Map<string, { client: OAuthClient; at: number }>();
-  let failures: number[] = [];
+  /** Wrong approval codes, per client id, plus a global ceiling: one client cannot lock out the others. */
+  const failures = new Map<string, number[]>();
+  let allFailures: number[] = [];
   let base = (opts.publicUrl ?? '').replace(/\/+$/, '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
 
@@ -144,6 +146,9 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       'www-authenticate': `Bearer realm="zhiwo", resource_metadata="${resourceMeta(path)}", error="invalid_token"`,
     });
   };
+  /** A token issued for the read-only resource reaches nothing else. */
+  const readonlyOnly = (t: TokenInfo) => Boolean(t.resource && t.resource.replace(/\/+$/, '').endsWith('/mcp/readonly'));
+  const forbidden = (res: ServerResponse, why: string) => json(res, 403, { error: 'insufficient_scope', error_description: why });
   const bearer = (req: IncomingMessage): TokenInfo | null => {
     const h = String(req.headers.authorization ?? '');
     const m = /^Bearer\s+(\S+)$/i.exec(h);
@@ -283,7 +288,11 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       turns.push({ role, text, ...(at ? { at } : {}) });
     }
     if (!turns.length) throw new HttpError(400, 'invalid_request', 'no user or assistant messages with text');
-    const project = typeof b.project === 'string' ? b.project.replace(/[^a-z0-9._-]/gi, '-').toLowerCase() : '';
+    // Normalised the way it always was ("My Project" → my-project); refused only if nothing valid is left.
+    const slug = typeof b.project === 'string' ? b.project.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '') : '';
+    if (typeof b.project === 'string' && b.project.trim() && !slug) throw new HttpError(400, 'invalid_request', 'project must contain letters or digits');
+    const space = slug ? `projects/${slug}` : 'personal';
+    if (!isValidSpace(space)) throw new HttpError(400, 'invalid_request', 'project must be a slug: lowercase letters, digits, . _ - (not starting with . or -)');
     const vault = Vault.open(opts.root);
     try {
       vault.via = 'api';
@@ -293,12 +302,18 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         vault.activity({ action: 'denied', detail: `ingest：客户端 ${token.label} 没有写入权限` });
         throw new HttpError(403, 'forbidden', `client ${token.label} may not write`);
       }
+      // A client may only file conversations into spaces it is allowed to see.
+      const spaceAllowed = policy.spaces.includes('*') || policy.spaces.some((x) => (x.endsWith('/*') ? space.startsWith(x.slice(0, -1)) : space === x));
+      if (!spaceAllowed) {
+        vault.activity({ action: 'denied', detail: `ingest：客户端 ${token.label} 不能写入空间 ${space}` });
+        throw new HttpError(403, 'forbidden', `client ${token.label} may not write to ${space}`);
+      }
       const now = new Date().toISOString();
       const existing = vault.sources.get(token.label, id);
       const r = vault.sources.ingest({
         id, client: token.label, channel: 'api', kind: 'chat', fidelity: 'verbatim',
         occurredAt: existing?.occurredAt ?? turns[0]!.at ?? now, updatedAt: turns.at(-1)!.at ?? now,
-        space: project ? `projects/${project}` : 'personal', title: typeof b.title === 'string' ? b.title.slice(0, 200) : undefined,
+        space, title: typeof b.title === 'string' ? b.title.slice(0, 200) : undefined,
         conversation: id, ended: b.ended !== false,
       }, turns);
       vault.activity({ action: 'ingest', detail: `${token.label}:${id} +${r.added} 轮${r.replaced ? '（重写）' : ''}` });
@@ -361,7 +376,8 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
-        scopes_supported: ['zhiwo'],
+        // Claude and ChatGPT ask for offline_access to get a refresh token when it is listed.
+        scopes_supported: ['zhiwo', 'offline_access'],
         client_id_metadata_document_supported: true,
         authorization_response_iss_parameter_supported: true,
       }, corsHeaders());
@@ -405,10 +421,17 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       if (req.method !== 'POST') { consentPage(res, p, client, redirectUri); return; }
 
       const now = Date.now();
-      failures = failures.filter((t) => now - t < 10 * 60_000);
-      if (failures.length >= 5) { consentPage(res, p, client, redirectUri, '尝试太多次，请 10 分钟后再试。'); return; }
+      const recent = (failures.get(client.clientId) ?? []).filter((t) => now - t < 10 * 60_000);
+      allFailures = allFailures.filter((t) => now - t < 10 * 60_000);
+      if (recent.length >= 5 || allFailures.length >= 100) { consentPage(res, p, client, redirectUri, '尝试太多次，请 10 分钟后再试。'); return; }
       if (!sameSecret((p.approval_code ?? '').trim(), approvalCode)) {
-        failures.push(now);
+        recent.push(now);
+        failures.set(client.clientId, recent);
+        allFailures.push(now);
+        if (recent.length === 5 || allFailures.length === 100) {
+          const v = Vault.open(opts.root);
+          try { v.activity({ action: 'denied', detail: `授权页批准码连续输错，已暂停 10 分钟（${client.name ?? client.clientId}）` }); } finally { v.close(); }
+        }
         consentPage(res, p, client, redirectUri, '批准码不对。');
         return;
       }
@@ -431,10 +454,13 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       if (p.grant_type === 'authorization_code') {
         const code = p.code ? auth.takeCode(p.code) : null;
         if (!code) { err('invalid_grant', 'code is invalid, used or expired'); return; }
-        if (p.client_id && p.client_id !== code.clientId) { err('invalid_grant', 'code was issued to another client'); return; }
+        if (!p.client_id) { err('invalid_request', 'client_id is required'); return; }
+        if (p.client_id !== code.clientId) { err('invalid_grant', 'code was issued to another client'); return; }
         if (p.redirect_uri && p.redirect_uri !== code.redirectUri) { err('invalid_grant', 'redirect_uri mismatch'); return; }
+        if (p.resource && code.resource && p.resource !== code.resource) { err('invalid_target', 'resource differs from the authorization request'); return; }
         if (!p.code_verifier || !pkceMatches(p.code_verifier, code.challenge)) { err('invalid_grant', 'PKCE verification failed'); return; }
-        json(res, 200, { ...auth.issuePair(code.label, code.clientId), scope: code.scope ?? 'zhiwo' }, corsHeaders());
+        const resource = p.resource ?? code.resource;
+        json(res, 200, { ...auth.issuePair(code.label, code.clientId, undefined, resource), scope: code.scope ?? 'zhiwo' }, corsHeaders());
         return;
       }
       if (p.grant_type === 'refresh_token') {
@@ -450,10 +476,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     if (path === '/oauth/revoke' && req.method === 'POST') {
       // RFC 7009: always 200; revoke only a token presented in full.
       const p = await readParams(req);
-      if (p.token) {
-        const t = auth.verify(p.token);
-        if (t) auth.revoke(t.id);
-      }
+      if (p.token) auth.revokeToken(p.token);
       json(res, 200, {});
       return;
     }
@@ -461,6 +484,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     if (path === '/mcp' || path === '/mcp/readonly') {
       const token = bearer(req);
       if (!token) { unauthorized(res, path); return; }
+      if (readonlyOnly(token) && path !== '/mcp/readonly') { forbidden(res, 'this token was issued for /mcp/readonly'); return; }
       await handleMcp(req, res, path, token);
       return;
     }
@@ -468,6 +492,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     if (path === '/v1/ingest' && req.method === 'POST') {
       const token = bearer(req);
       if (!token) { unauthorized(res, '/mcp'); return; }
+      if (readonlyOnly(token)) { forbidden(res, 'this token was issued for /mcp/readonly'); return; }
       await handleIngest(req, res, token);
       return;
     }
@@ -485,7 +510,9 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     route(req, res).catch((e: unknown) => {
       if (res.headersSent) { res.end(); return; }
       if (e instanceof HttpError) { json(res, e.status, { error: e.code, error_description: e.message }); return; }
-      json(res, 500, { error: 'server_error', error_description: e instanceof Error ? e.message : String(e) });
+      // Details stay on this machine: messages can carry vault paths.
+      console.error('zhiwo serve:', e);
+      json(res, 500, { error: 'server_error', error_description: 'internal error (see the zhiwo serve output)' });
     });
   });
 

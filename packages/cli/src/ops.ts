@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
-  planChatImport, readReceipts, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
+  internalize, planInternalize, planChatImport, readReceipts, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient,
 } from '@zhiwo/core';
 
@@ -297,10 +297,10 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   if (since !== undefined && !Number.isFinite(since)) throw new Error('--since 需要日期，例如 2026-01-01');
   const plan = await planChatImport(path, { since });
   if (!plan.conversations && !plan.empty && !plan.skipped) {
-    out('没有找到对话。支持 ChatGPT 和 Claude 的官方数据导出（zip、解压后的文件夹或 conversations.json）。');
+    out('没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。');
     return;
   }
-  const names = { chatgpt: 'ChatGPT', claude: 'Claude' } as const;
+  const names = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' } as const;
   out(`${plan.formats.map((f) => names[f]).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
     `${plan.range.from ? `（${plan.range.from.slice(0, 10)} ～ ${plan.range.to!.slice(0, 10)}）` : ''}`);
   if (plan.empty) out(`另有 ${plan.empty} 段没有可保留的文字（例如只有图片）。`);
@@ -313,10 +313,114 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
   out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);
   if (o.extract) { out('开始抽取……'); await processCommand(vault, { 'include-backfill': true }, out); }
-  else out('这些对话只存不抽取。要抽取：zhiwo process --include-backfill（或逐个 zhiwo sources extract <来源>）。');
+  else out('这些对话只存不抽取。下一步：zhiwo internalize --dry-run 看看会挑哪些对话、要花多少 token。');
 }
 
 export function readStdinSync(): string {
   if (process.stdin.isTTY) return '';
   try { return readFileSync(0, 'utf8'); } catch { return ''; }
+}
+
+const TIER_NAME = { self: '关于你', work: '工作', task: '任务' } as const;
+const FACET_NAME: Record<string, string> = { voice: '语言风格', behavior: '行为习惯', knowledge: '知识', thinking: '思维', preference: '偏好' };
+
+/** `zhiwo internalize`: choose, read and consolidate an imported history (docs/internalize.md). */
+export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promise<void> {
+  const budget = num(o.budget);
+  const minScore = num(o['min-score']);
+  const clients = typeof o.from === 'string' ? o.from.split(',').map((c) => c.trim()).filter(Boolean) : undefined;
+  const consolidateOnly = o['consolidate-only'] === true;
+  if (!consolidateOnly) {
+    const plan = planInternalize(vault, { budgetTokens: budget, minScore, clients });
+    const total = plan.selected.length + plan.later.length + plan.skipped.length;
+    if (!total) {
+      out('没有待消化的导入对话。先用 zhiwo import-chats 导入 ChatGPT / Claude / Gemini 的导出包。');
+      if (!o['dry-run']) out('（下面只重新归纳已有记录里的特征。）');
+    } else {
+      out(`待消化的导入对话 ${total} 段：`);
+      out(`  选中 ${plan.selected.length} 段（关于你 ${plan.byTier.self}，工作 ${plan.byTier.work}，任务 ${plan.byTier.task}），输入约 ${wan(plan.tokens)} token`);
+      if (plan.later.length) out(`  超出预算、留到下次 ${plan.later.length} 段（约 ${wan(plan.later.reduce((n, t) => n + t.tokens, 0))} token）`);
+      if (plan.skipped.length) out(`  分数太低、不读 ${plan.skipped.length} 段（原文仍保留；--min-score 0 可以全读）`);
+      const top = plan.selected.slice(0, o['dry-run'] ? 15 : 5);
+      if (top.length) {
+        out('  分数最高的：');
+        for (const t of top) out(`    ${t.score.toFixed(1).padStart(5)}  ${TIER_NAME[t.tier]}  ${t.occurredAt.slice(0, 10)}  ${t.title ?? t.source}`);
+      }
+    }
+    if (o['dry-run']) { out('\n预览，没有读取任何对话。去掉 --dry-run 执行；--budget <token 数> 限制花费。'); return; }
+  }
+  if (!isLlmConfigured()) { out('没有配置 LLM，无法消化。见 zhiwo status。'); return; }
+  const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
+  if (!release) { out('另一个整理进程正在运行，稍后再试。'); return; }
+  try {
+    let windows = 0;
+    const r = await internalize(vault, {
+      budgetTokens: budget, minScore, clients, consolidateOnly, force: o.force === true, embedder: embedderFromEnv(),
+      onWindow: ({ error }) => {
+        windows += 1;
+        if (error) out(`  一个窗口失败：${error.slice(0, 120)}`);
+        else if (windows % 10 === 0) out(`  已读 ${windows} 个窗口……`);
+      },
+    });
+    if (r.extraction) {
+      const e = r.extraction;
+      out(`\n读完 ${e.windows} 个窗口（约 ${wan(e.estimatedTokens)} token）：新记录 ${e.created}，给已有记录加依据 ${e.reinforced}${e.held ? `，扣住 ${e.held}` : ''}${e.failed ? `，失败 ${e.failed}` : ''}`);
+      if (e.stoppedBy === 'budget') out('到了预算上限，剩下的下次继续（再运行 zhiwo internalize）。');
+    }
+    const made = r.traits.filter((t) => !t.skipped);
+    if (made.length) {
+      out('归纳出的特征：');
+      for (const t of made) {
+        out(`  ${FACET_NAME[t.facet] ?? t.facet}：新 ${t.created}（成立 ${t.established}，待确认 ${t.created - t.established}），加强 ${t.reinforced}${t.flagged ? `，可能已不成立 ${t.flagged}` : ''}`);
+      }
+    } else if (r.traits.length) out('特征：记录没有变化，没有重新归纳（--force 强制）。');
+    const inbox = vault.inbox();
+    const waiting = inbox.hypotheses.length + inbox.conflicts.length + inbox.review.length + inbox.held.length;
+    if (waiting) out(`\nzhiwo inbox 里有 ${waiting} 条等你看：假设 ${inbox.hypotheses.length}，冲突 ${inbox.conflicts.length}，待复核 ${inbox.review.length}，待放行 ${inbox.held.length}。`);
+  } finally { release(); }
+}
+
+/**
+ * `zhiwo watch [目录…]`: import new data exports as they appear (default
+ * ~/Downloads). `--once` scans one time (for cron / a scheduled task).
+ * `--internalize` digests what was imported, within `--budget`.
+ */
+export async function watchCommand(home: string, dirs: string[], o: Opts, out: Out, open: () => Vault): Promise<void> {
+  const interval = (num(o.interval) ?? 60) * 1000;
+  if (o.internalize && num(o.budget) === undefined) throw new Error('--internalize 要配 --budget <token 数>：自动运行时必须有花费上限');
+  const scan = async (): Promise<number> => {
+    const vault = open();
+    try {
+      const state = WatchState.for(vault.root);
+      let imported = 0;
+      for (const dir of dirs) {
+        for (const e of findExports(dir, { seen: (path, stamp) => !state.isNew({ path, stamp }) })) {
+          if (!e.kinds.length) { state.mark(e); continue; } // not an export: never open it again
+          out(`发现导出包：${e.path}`);
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            const r = await runChatImport(vault, e.path);
+            const created = r.results.filter((x) => x.created).length;
+            const grown = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
+            out(`  存入 ${r.results.length} 段对话（新增 ${created}，有新内容 ${grown}）`);
+            imported += created + grown;
+          } catch (err) {
+            out(`  导入失败：${(err as Error).message.slice(0, 200)}`);
+          }
+          state.mark(e); // a broken file is not retried until it changes
+        }
+      }
+      if (imported && o.internalize) await internalizeCommand(vault, { budget: o.budget }, out);
+      else if (imported) out('  下一步：zhiwo internalize --dry-run');
+      return imported;
+    } finally { vault.close(); }
+  };
+  if (o.once) { await scan(); return; }
+  out(`监视 ${dirs.join('、')}，每 ${interval / 1000} 秒看一次新的 ChatGPT / Claude / Gemini 导出包。Ctrl+C 停止。`);
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    await scan();
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => { setTimeout(r, interval); });
+  }
 }

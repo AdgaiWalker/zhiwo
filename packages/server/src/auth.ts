@@ -33,6 +33,8 @@ export interface TokenInfo {
   expires?: string;
   lastUsed?: string;
   revoked: boolean;
+  /** The resource an OAuth token was issued for (e.g. `…/mcp/readonly`). */
+  resource?: string;
 }
 
 export interface OAuthClient {
@@ -77,20 +79,22 @@ export class AuthStore {
         hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires INTEGER NOT NULL
       );
     `);
+    const cols = (this.db.prepare('PRAGMA table_info(tokens)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('resource')) this.db.exec('ALTER TABLE tokens ADD COLUMN resource TEXT');
   }
 
   close(): void { this.db.close(); }
 
   // ------------------------------------------------------------ tokens
 
-  private insert(kind: TokenInfo['kind'], label: string, ttlS: number | null, clientId?: string, family?: string): { token: string; id: string } {
+  private insert(kind: TokenInfo['kind'], label: string, ttlS: number | null, clientId?: string, family?: string, resource?: string): { token: string; id: string } {
     const prefix = kind === 'personal' ? 'zwp_' : kind === 'access' ? 'zwa_' : 'zwr_';
     const token = newToken(prefix);
     const id = randomBytes(4).toString('hex');
     const now = new Date();
-    this.db.prepare('INSERT INTO tokens (hash, id, kind, label, client_id, created, expires, family) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    this.db.prepare('INSERT INTO tokens (hash, id, kind, label, client_id, created, expires, family, resource) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
       hashToken(token), id, kind, label, clientId ?? null, now.toISOString(),
-      ttlS === null ? null : new Date(now.getTime() + ttlS * 1000).toISOString(), family ?? null,
+      ttlS === null ? null : new Date(now.getTime() + ttlS * 1000).toISOString(), family ?? null, resource ?? null,
     );
     return { token, id };
   }
@@ -102,9 +106,9 @@ export class AuthStore {
   }
 
   /** Access + refresh pair for an OAuth client. `family` ties rotated refresh tokens together. */
-  issuePair(label: string, clientId: string, family = randomBytes(6).toString('hex')) {
-    const access = this.insert('access', label, ACCESS_TTL_S, clientId, family);
-    const refresh = this.insert('refresh', label, REFRESH_TTL_S, clientId, family);
+  issuePair(label: string, clientId: string, family = randomBytes(6).toString('hex'), resource?: string) {
+    const access = this.insert('access', label, ACCESS_TTL_S, clientId, family, resource);
+    const refresh = this.insert('refresh', label, REFRESH_TTL_S, clientId, family, resource);
     return { access_token: access.token, refresh_token: refresh.token, expires_in: ACCESS_TTL_S, token_type: 'Bearer' as const };
   }
 
@@ -114,6 +118,7 @@ export class AuthStore {
     return {
       id: r.id, kind: r.kind, label: r.label, clientId: r.client_id ?? undefined, created: r.created,
       expires: r.expires ?? undefined, lastUsed: r.last_used ?? undefined, revoked: r.revoked === 1, family: r.family ?? undefined,
+      resource: r.resource ?? undefined,
     };
   }
 
@@ -142,7 +147,7 @@ export class AuthStore {
     }
     if (t.expires && Date.parse(t.expires) < Date.now()) return null;
     this.db.prepare('UPDATE tokens SET revoked = 1 WHERE id = ?').run(t.id);
-    return this.issuePair(t.label, clientId, t.family);
+    return this.issuePair(t.label, clientId, t.family, t.resource);
   }
 
   /** Every live credential, newest first. Refresh tokens are listed as the grant they keep alive. */
@@ -154,6 +159,14 @@ export class AuthStore {
         id: r.id, kind: r.kind, label: r.label, clientId: r.client_id ?? undefined, created: r.created,
         expires: r.expires ?? undefined, lastUsed: r.last_used ?? undefined, revoked: false,
       }));
+  }
+
+  /** Revoke a token presented in full (RFC 7009): any kind, with every token of its authorization. */
+  revokeToken(token: string): void {
+    const t = this.row(token);
+    if (!t) return;
+    if (t.family) this.db.prepare('UPDATE tokens SET revoked = 1 WHERE family = ?').run(t.family);
+    else this.db.prepare('UPDATE tokens SET revoked = 1 WHERE id = ?').run(t.id);
   }
 
   /** Revoke by token id or by label (every token of that client). Returns how many. */

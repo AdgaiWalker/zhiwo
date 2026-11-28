@@ -63,7 +63,7 @@ function backupAndWrite(file: string, text: string, dryRun: boolean): void {
   writeFileSync(file, text, 'utf8');
 }
 
-type HookGroup = { matcher?: string; hooks?: { type?: string; command?: string }[]; command?: string };
+type HookGroup = { matcher?: string; hooks?: { type?: string; command?: string; name?: string; timeout?: number }[]; command?: string };
 
 /** Add our hook to a `{ hooks: { [event]: group[] } }` document, replacing any earlier zhiwo entry. */
 function upsertHook(doc: Record<string, unknown>, event: string, group: HookGroup, kind: HookKind = 'session-start'): void {
@@ -161,8 +161,12 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
 }
 
 /**
- * Gemini CLI: an MCP server entry in ~/.gemini/settings.json. Its context
- * comes through the server's instructions (get_me / get_context at the start).
+ * Gemini CLI: an MCP server entry plus hooks in ~/.gemini/settings.json. The
+ * hooks follow its documented shape (geminicli.com/docs/hooks): SessionStart
+ * injects context through `hookSpecificOutput.additionalContext`; AfterAgent
+ * (every turn), PreCompress and SessionEnd queue the session for capture —
+ * their input carries `transcript_path`. SessionEnd does not wait for hooks,
+ * which is fine: ours only writes a queue file.
  */
 function connectGemini(l: Launch, dryRun: boolean): Change[] {
   const file = join(homedir(), '.gemini', 'settings.json');
@@ -170,8 +174,16 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
   const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>;
   servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: false };
   doc.mcpServers = servers;
+  upsertHook(doc, 'SessionStart', {
+    matcher: '*', hooks: [{ name: 'zhiwo-context', type: 'command', command: hookCommand(l, 'gemini-cli'), timeout: 10_000 }],
+  });
+  for (const event of ['AfterAgent', 'PreCompress', 'SessionEnd']) {
+    upsertHook(doc, event, {
+      matcher: '*', hooks: [{ name: 'zhiwo-capture', type: 'command', command: hookCommand(l, 'gemini-cli', 'capture'), timeout: 10_000 }],
+    }, 'capture');
+  }
   backupAndWrite(file, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
-  return [{ file, action: 'set mcpServers.zhiwo (Gemini CLI asks before each tool call; /mcp shows it)' }];
+  return [{ file, action: 'set mcpServers.zhiwo, SessionStart hook and capture hooks (AfterAgent, PreCompress, SessionEnd); /hooks in Gemini CLI lists them' }];
 }
 
 export function connect(target: Target, launch: Launch, opts: ConnectOptions = {}): Change[] {

@@ -11,7 +11,7 @@ import { DEFAULT_CAPTURE, type CaptureConfig } from './capture.js';
 import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
-import { defaultStability, independentEvidence, initialStatus, PROMOTE_AT_EVIDENCE } from './lifecycle.js';
+import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, PROMOTE_AT_EVIDENCE, traitEstablished } from './lifecycle.js';
 import { parseItem, serializeItem } from './markdown.js';
 import { ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
@@ -72,6 +72,12 @@ export interface RememberInput {
   scan?: boolean;
   /** Ids this record is known to disagree with (e.g. an LLM `updates` tag that failed the evidence gates). */
   conflictsWith?: string[];
+  /**
+   * When what the record says was observed, if earlier than now (a conversation
+   * from an imported history). Sets `created` and the evidence time, so the
+   * record ages from then and `as of` queries place it correctly.
+   */
+  observedAt?: string;
   source: string;
 }
 
@@ -471,11 +477,12 @@ export class Vault {
     for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
     this.sync();
     const ts = now.toISOString();
+    const observed = input.observedAt && Date.parse(input.observedAt) < now.getTime() ? new Date(input.observedAt).toISOString() : ts;
     const kind = input.kind ?? 'fact';
     const basis = input.basis ?? 'stated';
     const evidence = (input.evidence ?? [])
       .filter((e) => e.ref?.trim())
-      .map((e) => ({ ref: e.ref.trim(), quote: e.quote?.trim().slice(0, 500) || undefined, at: e.at ?? ts }));
+      .map((e) => ({ ref: e.ref.trim(), quote: e.quote?.trim().slice(0, 500) || undefined, at: e.at ?? observed }));
     const item: Item = {
       id: newId(now),
       title: (input.title?.trim() || body.split('\n')[0]!).slice(0, 120),
@@ -493,7 +500,7 @@ export class Vault {
       conflicts: [],
       source: input.source,
       confidence: input.confidence,
-      created: ts,
+      created: observed,
       updated: ts,
       eventDate: input.eventDate,
       validFrom: input.validFrom,
@@ -505,7 +512,9 @@ export class Vault {
       : scanMemoryText([item.title, body, ...evidence.map((e) => e.quote ?? '')].join('\n'))[0];
     const heldFor = input.heldFor ?? (finding ? `injection:${finding.pattern}` : undefined);
     if (heldFor) item.heldFor = heldFor;
-    item.status = heldFor ? 'hypothesis' : initialStatus(basis, new Set(evidence.map((e) => e.ref)).size);
+    item.status = heldFor ? 'hypothesis'
+      : isGuessedTrait(item) ? (traitEstablished(item) ? 'active' : 'hypothesis')
+      : initialStatus(basis, new Set(evidence.map((e) => e.ref)).size);
     const conflictsWith = [...(input.conflictsWith ?? [])];
     // A held record cannot replace anything; what it wanted to replace becomes a conflict to resolve.
     const supersedesId = heldFor ? undefined : input.supersedes;
@@ -523,7 +532,7 @@ export class Vault {
         throw new Error('supersedes: only a stated/corrected record (or one with enough evidence) can replace another');
       }
       item.supersedes = old.item.id;
-      superseded = { ...old.item, status: 'superseded', supersededBy: item.id, validTo: ts, updated: ts };
+      superseded = { ...old.item, status: 'superseded', supersededBy: item.id, validTo: observed, updated: ts };
     }
 
     // Similar live records in the same space, judged by the deterministic guards
@@ -619,7 +628,7 @@ export class Vault {
       updated: ts,
     };
     const promoted = item.status === 'hypothesis' && !item.heldFor && opts.mayPromote !== false
-      && independentEvidence(item) >= PROMOTE_AT_EVIDENCE;
+      && (isGuessedTrait(item) ? traitEstablished(item) : independentEvidence(item) >= PROMOTE_AT_EVIDENCE);
     if (promoted) item.status = 'active';
     this.write(item, join(this.root, found.path), 'support');
     this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: evidence.ref });
@@ -722,6 +731,57 @@ export class Vault {
 
   confirm(id: string, now = new Date()): Item {
     return this.locked(() => this.confirmUnlocked(id, now));
+  }
+
+  /** Mark a record for the user to look at again (e.g. a trait that newer records contradict). */
+  flag(id: string, reason: string, now = new Date()): Item {
+    return this.locked(() => {
+      const found = this.mustGet(id);
+      const item: Item = { ...found.item, needsReview: true, updated: now.toISOString() };
+      this.write(item, join(this.root, found.path), 'needs-review');
+      this.activity({ action: 'flag', ids: [id], detail: reason });
+      return item;
+    });
+  }
+
+  /**
+   * File `oldId` — learned late, from history — at its place in time in the
+   * replacement chain that ends at the newer record `newerId`. The chain is
+   * walked back to the first version that started AFTER the old record; the
+   * old record is inserted just before it, and whatever came before (if it is
+   * older still) now leads to the old record. The old record becomes a past
+   * version instead of a conflict, and `as of` answers stay single-valued.
+   */
+  markReplaced(oldId: string, newerId: string, now = new Date()): Item {
+    return this.locked(() => {
+      const old = this.mustGet(oldId);
+      const start = (i: Item) => Date.parse(i.validFrom ?? i.created);
+      const oldStart = start(old.item);
+      let next = this.mustGet(newerId);
+      for (let hops = 0; hops < 50; hops += 1) {
+        const prevId = next.item.supersedes;
+        if (!prevId || prevId === oldId) break;
+        const prev = this.get(prevId);
+        if (!prev || start(prev.item) <= oldStart) break;
+        next = prev;
+      }
+      const prevId = next.item.supersedes && next.item.supersedes !== oldId ? next.item.supersedes : undefined;
+      const prev = prevId ? this.get(prevId) : null;
+      const ts = now.toISOString();
+      const item: Item = {
+        ...old.item, status: 'superseded', supersededBy: next.item.id, validTo: new Date(start(next.item)).toISOString(),
+        supersedes: prev?.item.id ?? old.item.supersedes, conflicts: [], updated: ts,
+      };
+      this.write(item, join(this.root, old.path), 'supersede');
+      // The pair was never a live contradiction: drop it from the newer record too.
+      this.write({ ...next.item, supersedes: oldId, conflicts: next.item.conflicts.filter((c) => c !== oldId), updated: ts },
+        join(this.root, next.path), 'supersede');
+      if (prev && prev.item.id !== oldId) {
+        this.write({ ...prev.item, supersededBy: oldId, validTo: old.item.created, updated: ts }, join(this.root, prev.path), 'supersede');
+      }
+      this.activity({ action: 'history', ids: [oldId, next.item.id], detail: `旧说法在 ${item.validTo!.slice(0, 10)} 被替代` });
+      return item;
+    });
   }
 
   hold(id: string, reason: string, now = new Date()): Item {

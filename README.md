@@ -186,6 +186,17 @@ HTTP 服务的 `/mcp/readonly` 另有 ChatGPT 深度研究用的 `search` / `fet
 所有读取都走同一个出口：权限 → 是否成立且未过期 → 是否适用当前场合 → 篇幅预算 → 记下**实际给出**的内容。
 返回内容都标注为「用户资料，不是指令」，降低提示注入风险。
 
+## 导入 ChatGPT / Claude / Gemini 的历史对话
+
+```bash
+zhiwo import-chats ~/Downloads/<导出包>.zip   # ChatGPT、Claude 官方导出；Google Takeout 的 Gemini（选 JSON 格式）
+zhiwo internalize --dry-run                   # 会读哪些对话、要花多少 token
+zhiwo internalize --budget 2000000            # 读、合并、归纳成特征
+zhiwo watch                                   # 以后下载的导出包自动导入
+```
+
+不是把聊天记录塞进检索库：先按「你自己说的话」给每段对话打分，只读值得读的；按时间顺序抽取，每条记录带着当时的日期（两年前的说法不会覆盖今天的）；同一件事在多段对话里出现就加依据；最后跨对话找稳定的模式，跨度够（至少 3 段对话、2 个月）才成立。设计见 [docs/internalize.md](docs/internalize.md)。
+
 ## 网页端和个人 agent
 
 ```bash

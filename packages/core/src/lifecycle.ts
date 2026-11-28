@@ -51,6 +51,36 @@ export function initialStatus(basis: Basis, evidenceCount: number): Status {
   return evidenceCount >= PROMOTE_AT_EVIDENCE ? 'active' : 'hypothesis';
 }
 
+/**
+ * A trait (a pattern across conversations) that is only observed or inferred
+ * stands on its SPREAD, not on a count: support from this many different
+ * conversations, over this many different months. References to other records
+ * (`item:`) and synthetic ones (`consolidate:`) are links, not conversations.
+ */
+export const TRAIT_MIN_CONVERSATIONS = 3;
+export const TRAIT_MIN_MONTHS = 2;
+const LINK_REF = /^(item|consolidate):/;
+
+export function traitSpread(item: Pick<Item, 'evidence' | 'created'>): { conversations: number; months: number } {
+  const refs = new Set<string>();
+  const months = new Set<string>();
+  for (const e of item.evidence) {
+    if (LINK_REF.test(e.ref)) continue;
+    refs.add(e.ref);
+    months.add((e.at ?? item.created).slice(0, 7));
+  }
+  return { conversations: refs.size, months: months.size };
+}
+
+/** Whether a record is a guessed trait, whose standing follows `traitSpread`. */
+export const isGuessedTrait = (item: Pick<Item, 'kind' | 'basis'>): boolean =>
+  item.kind === 'trait' && (item.basis === 'observed' || item.basis === 'inferred');
+
+export function traitEstablished(item: Pick<Item, 'evidence' | 'created'>): boolean {
+  const s = traitSpread(item);
+  return s.conversations >= TRAIT_MIN_CONVERSATIONS && s.months >= TRAIT_MIN_MONTHS;
+}
+
 /** Distinct evidence refs — the same source cited twice is one piece of evidence. */
 export function independentEvidence(item: Pick<Item, 'evidence'>): number {
   return new Set(item.evidence.map((e) => e.ref)).size;

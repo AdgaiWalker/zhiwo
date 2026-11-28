@@ -59,7 +59,7 @@ export function isCaptureClient(v: unknown): v is TranscriptClient {
 export function captureEvent(name: unknown): CaptureRequest['event'] {
   const n = String(name ?? '').toLowerCase();
   if (n.includes('end')) return 'end';
-  if (n.includes('compact')) return 'compact';
+  if (n.includes('compact') || n.includes('compress')) return 'compact';
   return 'stop';
 }
 

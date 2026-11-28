@@ -11,7 +11,7 @@ import {
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 import {
-  backfillCommand, captureCommand, historyCommand, hookCapture, importChatsCommand, logCommand, processCommand, readsCommand,
+  backfillCommand, captureCommand, historyCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, logCommand, processCommand, readsCommand,
   sourcesCommand,
   spawnWorker,
 } from './ops.js';
@@ -58,7 +58,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
   zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract]
-                                     导入 ChatGPT / Claude 官方数据导出的全部聊天记录（默认只存不抽取）
+                                     导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）
+  zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from chatgpt,gemini] [--consolidate-only] [--force]
+                                     消化导入的对话：挑出值得读的、按时间抽取、跨对话归纳特征
+  zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]
+                                     发现新的导出包就自动导入（默认 ~/Downloads）
   zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun]
                                      从来源层抽取记录（需要 LLM）
   zhiwo sources [list|show|search|rm|extract|park|share|unshare] [来源|关键词]   查看和管理来源层
@@ -133,6 +137,13 @@ async function main(argv: string[]): Promise<void> {
       hold: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       port: { type: 'string' },
+      budget: { type: 'string' },
+      'min-score': { type: 'string' },
+      'consolidate-only': { type: 'boolean' },
+      once: { type: 'boolean' },
+      interval: { type: 'string' },
+      internalize: { type: 'boolean' },
+      force: { type: 'boolean' },
       host: { type: 'string' },
       'public-url': { type: 'string' },
       out: { type: 'string' },
@@ -272,6 +283,18 @@ async function main(argv: string[]): Promise<void> {
       const vault = openVault(home);
       vault.via = 'import';
       await importChatsCommand(vault, resolve(src), o, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'watch': {
+      if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
+      const dirs = rest.length ? rest.map((d) => resolve(d)) : [join(homedir(), 'Downloads')];
+      await watchCommand(home, dirs, o, (l = '') => console.log(l), () => openVault(home));
+      return;
+    }
+
+    case 'internalize': {
+      await internalizeCommand(openVault(home), o, (l = '') => console.log(l));
       return;
     }
 
