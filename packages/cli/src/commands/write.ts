@@ -1,0 +1,113 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { BASES, FACETS, extract, importDrafts, isLlmConfigured, parseImport, defaultSpaceFor, embedderFromEnv, isBasis, isFacet, isKind, rememberSemantic, renderItem, resolveProject } from '@zhiwo/core';
+import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
+
+async function rememberCmd({ o, rest, home }: Ctx): Promise<void> {
+  const body = rest.join(' ').trim();
+  if (!body) fail('要记住什么？zhiwo remember "内容" --facet preference');
+  if (!o.facet || !isFacet(o.facet)) fail(`--facet 必填，可选：${FACETS.join(', ')}`);
+  if (o.basis && !isBasis(o.basis)) fail(`--basis 可选：${BASES.join(', ')}`);
+  if (o.kind && !isKind(o.kind)) fail('--kind 可选：fact, episode, trait');
+  const vault = openVault(home);
+  const space = o.space ?? defaultSpaceFor(o.facet, resolveProject(resolve(o.cwd ?? process.cwd())));
+  const r = await rememberSemantic(vault, {
+    body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
+    basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
+    scan: false, // typed by the user themselves
+  }, embedderFromEnv());
+  if (r.degraded) console.error(`（语义检索不可用，已按关键词比对：${r.degraded}）`);
+  console.log(`${r.item.status === 'hypothesis' ? '已作为假设记下' : '已记住'} ${r.item.id}（${space} · ${r.item.facet}）`);
+  if (r.superseded) console.log(`已替代 ${r.superseded.id}`);
+  if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
+  if (r.similar.length) {
+    console.log('相似的已有记录：');
+    for (const h of r.similar) {
+      console.log(`  ${renderItem(h.item, { max: 120 })}${h.verdict === 'none' ? '' : `  ← ${h.verdict === 'conflict' ? '冲突' : '像是被新记录更正'}`}`);
+    }
+  }
+}
+
+function confirmCmd({ rest, home }: Ctx): void {
+  const id = rest[0];
+  if (!id) fail('zhiwo confirm <id>');
+  const item = openVault(home).confirm(id);
+  console.log(`已确认 ${item.id}：${item.title}`);
+}
+
+function retractCmd({ rest, home }: Ctx): void {
+  const id = rest[0];
+  if (!id) fail('zhiwo retract <id>');
+  const r = openVault(home).retract(id);
+  console.log(`已撤回 ${r.item.id}：${r.item.title}`);
+  if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
+}
+
+function forgetCmd({ o, rest, home }: Ctx): void {
+  const id = rest[0];
+  if (!id) fail('zhiwo forget <id>');
+  const item = openVault(home).forget(id, { hard: Boolean(o.hard) });
+  console.log(`${o.hard ? '已删除' : '已忘记'} ${item.id}：${item.title}`);
+}
+
+async function extractCmd({ o, rest, home }: Ctx): Promise<void> {
+  const src = rest[0];
+  if (!src) fail('zhiwo extract <文件|-> ，- 表示从标准输入读');
+  const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
+  const vault = openVault(home);
+  if (!isLlmConfigured()) fail('抽取需要 LLM。运行 zhiwo status 查看怎么配置。');
+  const p = resolveProject(resolve(o.cwd ?? process.cwd()));
+  const space = o.space ?? p?.space ?? 'personal';
+  const referenceDate = o.date ? new Date(o.date) : new Date();
+  if (Number.isNaN(referenceDate.getTime())) fail('--date 需要 YYYY-MM-DD');
+  const r = await extract(vault, body, {
+    space, source: 'user', sourceRef: `file:${src === '-' ? 'stdin' : src}:${new Date().toISOString().slice(0, 10)}`,
+    referenceDate, guide: vault.readGuide(space), embedder: embedderFromEnv(), dryRun: Boolean(o['dry-run']),
+  });
+  const label: Record<string, string> = {
+    created: '新增', held: '待放行', reinforced: '加依据', superseded: '替代', conflict: '冲突', duplicate: '重复', preview: '预览',
+  };
+  for (const x of r.outcomes) {
+    console.log(`[${label[x.action]}${x.item?.status === 'hypothesis' ? '·假设' : ''}] ${x.candidate.content}  〔${x.candidate.facet} · ${x.candidate.basis}〕${x.item ? ` ${x.item.id} [${x.item.space}]` : ''}${x.target && x.target.id !== x.item?.id ? ` → ${x.target.id}` : ''}`);
+  }
+  console.log(o['dry-run'] ? `\n预览 ${r.outcomes.length} 条，未写入（${space}）。`
+    : `\n写入 ${r.created} 条（${r.hypotheses} 条假设${r.held ? `，${r.held} 条待放行` : ''}；项目类进 ${space}，关于你本人的进 personal），加依据 ${r.reinforced}，替代 ${r.superseded}，冲突 ${r.conflicts}，重复 ${r.duplicates}。${r.hypotheses || r.conflicts ? ' 用 zhiwo inbox 查看待处理的。' : ''}`);
+}
+
+async function importCmd({ o, rest, home }: Ctx): Promise<void> {
+  const src = rest[0];
+  const from = o.from ?? 'text';
+  if (!src) fail('zhiwo import <文件|-> --from chatgpt|claude|text');
+  if (!['chatgpt', 'claude', 'text'].includes(from)) fail('--from 可选：chatgpt, claude, text');
+  const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
+  const vault = openVault(home);
+  const space = o.space ?? 'personal';
+  const parsed = await parseImport(from as never, body);
+  console.log(`${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行 / 段落拆分（未配置 LLM）'}：${parsed.drafts.length} 条`);
+  if (o['dry-run']) {
+    for (const d of parsed.drafts) console.log(`  - 〔${d.facet}〕${d.content.replace(/\s+/g, ' ').slice(0, 120)}`);
+    console.log('预览，未写入。');
+    return;
+  }
+  const r = await importDrafts(vault, parsed.drafts, { source: from as never, space, embedder: embedderFromEnv() });
+  console.log(`已导入 ${r.created.length} 条到 ${space}，跳过重复 ${r.duplicates} 条。${r.held ? `其中 ${r.held} 条内容像指令，已扣住，用 zhiwo inbox 查看。` : ''}`);
+}
+
+function undoCmd({ o, rest, home }: Ctx): void {
+  const id = rest[0];
+  if (!id) fail('zhiwo undo <id>');
+  const to = o.to === undefined ? undefined : Number(o.to);
+  if (to !== undefined && !(Number.isInteger(to) && to > 0)) fail('--to 需要版本号，见 zhiwo history <id>');
+  const item = openVault(home).undo(id, new Date(), { toRev: to });
+  console.log(`已回到${to ? `第 ${to} 版` : '上一版'}的内容：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；撤销本身也记在历史里）`);
+}
+
+export const commands: Record<string, Command> = {
+  remember: rememberCmd,
+  confirm: confirmCmd,
+  retract: retractCmd,
+  forget: forgetCmd,
+  extract: extractCmd,
+  import: importCmd,
+  undo: undoCmd,
+};

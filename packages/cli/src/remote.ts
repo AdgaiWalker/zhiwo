@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
+import type { Opts, Out } from './command.js';
 
 /**
  * Clients that do not run on this machine (plan step 2): the HTTP server,
@@ -9,8 +10,6 @@ import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault
  * HTTP (a custom-instructions box, an agent's skill folder).
  */
 
-type Out = (line?: string) => void;
-type Opts = Record<string, string | boolean | string[] | undefined>;
 
 /** Per-client connection steps, printed by `zhiwo serve` and `zhiwo connect --remote`. */
 export function remoteGuide(url: string): string {

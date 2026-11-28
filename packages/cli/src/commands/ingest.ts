@@ -1,0 +1,90 @@
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Vault, pipelineStatus, extract, isLlmConfigured, compileSession } from '@zhiwo/core';
+import { backfillCommand, captureCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
+import { fail, openVault, readStdin, selfLaunch, print, type Command, type Ctx } from '../command.js';
+
+async function importchatsCmd({ o, rest, home }: Ctx): Promise<void> {
+  const src = rest[0];
+  if (!src) fail('zhiwo import-chats <导出的 zip | 文件夹 | conversations.json> [--since 日期] [--dry-run] [--extract]');
+  const vault = openVault(home);
+  vault.via = 'import';
+  await importChatsCommand(vault, resolve(src), o, print);
+}
+
+async function watchCmd({ o, rest, home }: Ctx): Promise<void> {
+  if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
+  const dirs = rest.length ? rest.map((d) => resolve(d)) : [join(homedir(), 'Downloads')];
+  await watchCommand(home, dirs, o, print, () => openVault(home));
+}
+
+async function internalizeCmd({ o, home }: Ctx): Promise<void> {
+  await internalizeCommand(openVault(home), o, print);
+}
+
+function sourcesCmd({ o, rest, home }: Ctx): void {
+  const out = print;
+  sourcesCommand(openVault(home), rest, o, out);
+}
+
+function captureCmd({ o, rest, home }: Ctx): void {
+  captureCommand(openVault(home), rest, o, print);
+}
+
+async function processCmd({ o, home }: Ctx): Promise<void> {
+  const vault = openVault(home);
+  vault.via = 'process';
+  await processCommand(vault, o, print);
+}
+
+async function backfillCmd({ o, home }: Ctx): Promise<void> {
+  const vault = openVault(home);
+  vault.via = 'backfill';
+  await backfillCommand(vault, o, print);
+}
+
+function hookCmd({ rest, home, client }: Ctx): void {
+  if (rest[0] === 'capture') {
+    // Never fail or slow the host tool: any error is swallowed.
+    try {
+      if (Vault.exists(home)) {
+        hookCapture(home, client, readStdin(), selfLaunch());
+      }
+    } catch (err) {
+      if (process.env.ZHIWO_DEBUG) console.error(err);
+    }
+    return;
+  }
+  if (rest[0] !== 'session-start') fail('未知的 hook：session-start 或 capture');
+  // A hook must never break the host tool: on any error, print nothing and exit 0.
+  try {
+    if (process.env.ZHIWO_OFF) return;
+    const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
+    const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
+    const vault = openVault(home);
+    const s = compileSession(vault, vault.policy(client), { cwd });
+    // Work left over from earlier sessions (a Codex session's last part closes only after 30
+    // idle minutes, with no hook firing then): give the worker a chance now. Cheap: it exits
+    // at once if another worker runs or there is nothing to do.
+    if (isLlmConfigured() && pipelineStatus(vault).pending > 0) {
+      spawnWorker(home, selfLaunch());
+    }
+    const out = client === 'cursor'
+      ? { additional_context: s.text }
+      : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
+    process.stdout.write(JSON.stringify(out));
+  } catch (err) {
+    if (process.env.ZHIWO_DEBUG) console.error(err);
+  }
+}
+
+export const commands: Record<string, Command> = {
+  'import-chats': importchatsCmd,
+  watch: watchCmd,
+  internalize: internalizeCmd,
+  sources: sourcesCmd,
+  capture: captureCmd,
+  process: processCmd,
+  backfill: backfillCmd,
+  hook: hookCmd,
+};

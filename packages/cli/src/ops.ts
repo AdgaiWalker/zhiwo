@@ -7,19 +7,15 @@ import {
   internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient,
 } from '@zhiwo/core';
+import type { Opts, Out } from './command.js';
 import { syncExports } from './remote.js';
 
 /**
  * Commands for the sources layer, history, the pipeline, capture and
- * backfill (plan step 1, M1–M5). Kept out of bin.ts to keep that file a
- * dispatcher.
+ * backfill: the bodies behind the commands registered in `commands/*.ts`,
+ * written against (vault, options, out) so tests can call them directly.
  */
 
-export interface Opts {
-  [k: string]: string | boolean | string[] | undefined;
-}
-
-type Out = (line?: string) => void;
 
 const num = (v: unknown): number | undefined => {
   const n = Number(v);
