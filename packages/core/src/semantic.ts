@@ -36,7 +36,7 @@ export class VectorCache {
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;
+    this.db.exec(`PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL);`);
   }
 

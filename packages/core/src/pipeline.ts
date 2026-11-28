@@ -12,20 +12,26 @@ import type { Vault } from './vault.js';
 /**
  * The processing pipeline (plan step 1, M3).
  *
- * Each source is cut into windows (sources.ts); each closed window is one
- * unit of work for the extractor. Progress lives in `.zhiwo/ops.sqlite`, one
- * row per (source, window): killing the process loses at most the window in
- * flight, and re-running it is harmless because extraction de-duplicates
- * (identical records are skipped, identical evidence is not added twice).
+ * Each source has a CURSOR in `.zhiwo/ops.sqlite`: the turns before it have
+ * been extracted. Work is the closed windows after the cursor; each success
+ * moves the cursor to the window's end. So:
  *
- * Every row carries the STAGE VERSION it was produced with — a hash of the
- * extraction prompt and window size — so a prompt change shows up as
- * "outdated" work instead of silently mixing old and new extractions.
+ *  - a conversation that continues later is extracted from where it stopped,
+ *    never again from the start;
+ *  - a resumed or forked session file starts after the turns it copied from
+ *    the earlier file (`copiedTurns`), which were extracted there;
+ *  - if the turn just before the cursor grew (one role's messages merge into
+ *    one turn), that turn is read once more;
+ *  - killing the process loses at most the window in flight, and re-running a
+ *    window is harmless (extraction skips identical records and evidence).
+ *
+ * The cursor also stores the STAGE VERSION — a hash of the extraction prompt
+ * and window size — so a prompt change shows up as outdated work.
  */
 
 /** Characters per extraction window. */
 export const WINDOW_CHARS = 24_000;
-/** After this many failures a window waits for `--retry`. */
+/** After this many failures in a row a source waits for `--retry`. */
 export const MAX_ATTEMPTS = 3;
 
 /** Changes whenever the extraction prompt or windowing changes. */
@@ -48,11 +54,18 @@ export function estimateWindowTokens(text: string): { input: number; low: number
   return { input, low: input + OUTPUT_TOKENS_LOW, high: input + OUTPUT_TOKENS_HIGH };
 }
 
-export type WindowStatus = 'done' | 'failed' | 'pending';
-
-interface Row {
-  source: string; window: string; version: string; status: WindowStatus; attempts: number;
-  error: string | null; tokens: number; created: number; updated: string;
+export interface Cursor {
+  source: string;
+  /** Turns before this index have been extracted. */
+  cursor: number;
+  /** Extraction version the turns before the cursor were processed with. */
+  version: string;
+  /** Hash of the turn just before the cursor, to notice it growing. */
+  lastHash: string | null;
+  /** Failures in a row at the cursor. */
+  attempts: number;
+  error: string | null;
+  updated: string;
 }
 
 export class OpsStore {
@@ -61,12 +74,10 @@ export class OpsStore {
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS windows (
-        source TEXT NOT NULL, window TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0, error TEXT, tokens INTEGER NOT NULL DEFAULT 0,
-        created INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL,
-        PRIMARY KEY (source, window)
+    this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS cursors (
+        source TEXT PRIMARY KEY, cursor INTEGER NOT NULL, version TEXT NOT NULL, last_hash TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, error TEXT, updated TEXT NOT NULL
       );`);
   }
 
@@ -74,43 +85,65 @@ export class OpsStore {
 
   close(): void { this.db.close(); }
 
-  get(source: string, window: string): Row | null {
-    return (this.db.prepare('SELECT * FROM windows WHERE source = ? AND window = ?').get(source, window) as Row | undefined) ?? null;
+  get(source: string): Cursor | null {
+    const r = this.db.prepare('SELECT * FROM cursors WHERE source = ?').get(source) as
+      { source: string; cursor: number; version: string; last_hash: string | null; attempts: number; error: string | null; updated: string } | undefined;
+    return r ? { source: r.source, cursor: r.cursor, version: r.version, lastHash: r.last_hash, attempts: r.attempts, error: r.error, updated: r.updated } : null;
   }
 
-  put(row: Omit<Row, 'updated'>): void {
-    this.db.prepare(`INSERT INTO windows (source, window, version, status, attempts, error, tokens, created, updated)
-      VALUES (?,?,?,?,?,?,?,?,?)
-      ON CONFLICT (source, window) DO UPDATE SET version=excluded.version, status=excluded.status,
-        attempts=excluded.attempts, error=excluded.error, tokens=excluded.tokens, created=excluded.created, updated=excluded.updated`)
-      .run(row.source, row.window, row.version, row.status, row.attempts, row.error, row.tokens, row.created, new Date().toISOString());
-  }
-
-  forSource(source: string): Row[] {
-    return this.db.prepare('SELECT * FROM windows WHERE source = ?').all(source) as unknown as Row[];
+  put(c: Omit<Cursor, 'updated'>): void {
+    this.db.prepare(`INSERT INTO cursors (source, cursor, version, last_hash, attempts, error, updated) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT (source) DO UPDATE SET cursor=excluded.cursor, version=excluded.version, last_hash=excluded.last_hash,
+        attempts=excluded.attempts, error=excluded.error, updated=excluded.updated`)
+      .run(c.source, c.cursor, c.version, c.lastHash, c.attempts, c.error, new Date().toISOString());
   }
 
   resetFailed(): number {
-    return Number(this.db.prepare("UPDATE windows SET status = 'pending', attempts = 0 WHERE status = 'failed'").run().changes);
+    return Number(this.db.prepare('UPDATE cursors SET attempts = 0 WHERE attempts >= ?').run(MAX_ATTEMPTS).changes);
   }
 }
 
 export const sourceKey = (s: Pick<Source, 'client' | 'id'>): string => `${s.client}:${s.id}`;
 
-/** What a window needs, given its row. */
-function needs(w: Window, row: Row | null): 'run' | 'skip-done' | 'skip-failed' | 'outdated' | 'open' {
-  if (!w.closed) return 'open';
-  if (!row) return 'run';
-  if (row.status === 'done') return row.version === EXTRACT_VERSION ? 'skip-done' : 'outdated';
-  if (row.status === 'failed' && row.attempts >= MAX_ATTEMPTS) return 'skip-failed';
-  return 'run';
+/** Evidence ref for records extracted from a source: one per CONVERSATION, not per file. */
+export const evidenceRef = (s: Pick<Source, 'client' | 'id' | 'conversation'>): string => `source:${s.client}:${s.conversation ?? s.id}`;
+
+const turnHash = (s: Source, i: number): string | null => (i > 0 && s.turns[i - 1] ? contentHash(s.turns[i - 1]!.text) : null);
+
+type Plan =
+  | { state: 'failed'; cursor: Cursor }
+  | { state: 'outdated'; start: number; windows: Window[] }
+  | { state: 'ready'; start: number; windows: Window[] };
+
+/** Where extraction of a source starts, and which windows follow. */
+function planSource(source: Source, row: Cursor | null, opts: { rerunOutdated?: boolean; now?: number }): Plan {
+  if (row && row.attempts >= MAX_ATTEMPTS) return { state: 'failed', cursor: row };
+  const floor = source.copiedTurns;
+  let start = Math.max(row?.cursor ?? 0, floor);
+  // The last extracted turn grew after it was read: read it again.
+  if (row && row.cursor > floor && row.lastHash && turnHash(source, row.cursor) !== row.lastHash) start = row.cursor - 1;
+  // A rewritten file can be shorter than the cursor.
+  start = Math.min(start, source.turns.length);
+  const outdated = !!row && row.cursor > floor && row.version !== EXTRACT_VERSION;
+  if (outdated && opts.rerunOutdated) start = floor;
+  const windows = windowsOf(source, WINDOW_CHARS, opts.now, start);
+  return { state: outdated && !opts.rerunOutdated ? 'outdated' : 'ready', start, windows };
 }
 
 export interface PipelineStatus {
   sources: number;
   /** Sources marked not to extract (backfill without --extract). */
   parked: number;
-  windows: { done: number; pending: number; open: number; failed: number; outdated: number };
+  /** Sources with nothing left to extract. */
+  caughtUp: number;
+  /** Closed windows waiting for extraction. */
+  pending: number;
+  /** Sources whose last part is still open (the conversation goes on). */
+  open: number;
+  /** Sources stopped after repeated failures. */
+  failed: number;
+  /** Sources extracted with an older prompt. */
+  outdated: number;
   /** Rough input tokens of the pending work. */
   pendingTokens: number;
   version: string;
@@ -119,7 +152,7 @@ export interface PipelineStatus {
 export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; now?: number } = {}): PipelineStatus {
   const ops = OpsStore.for(vault);
   const st: PipelineStatus = {
-    sources: 0, parked: 0, windows: { done: 0, pending: 0, open: 0, failed: 0, outdated: 0 }, pendingTokens: 0, version: EXTRACT_VERSION,
+    sources: 0, parked: 0, caughtUp: 0, pending: 0, open: 0, failed: 0, outdated: 0, pendingTokens: 0, version: EXTRACT_VERSION,
   };
   try {
     for (const env of vault.sources.list()) {
@@ -127,17 +160,14 @@ export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; no
       if (!env.extract && !opts.includeParked) { st.parked += 1; continue; }
       const s = vault.sources.get(env.client, env.id);
       if (!s) continue;
-      for (const w of windowsOf(s, WINDOW_CHARS, opts.now)) {
-        const n = needs(w, ops.get(sourceKey(s), w.key));
-        if (n === 'skip-done') st.windows.done += 1;
-        else if (n === 'open') st.windows.open += 1;
-        else if (n === 'skip-failed') st.windows.failed += 1;
-        else if (n === 'outdated') st.windows.outdated += 1;
-        else {
-          st.windows.pending += 1;
-          st.pendingTokens += estimateWindowTokens(renderForExtraction(s.turns.slice(w.start, w.end)).text).input;
-        }
-      }
+      const plan = planSource(s, ops.get(sourceKey(s)), { now: opts.now });
+      if (plan.state === 'failed') { st.failed += 1; continue; }
+      if (plan.state === 'outdated') st.outdated += 1;
+      const closed = plan.windows.filter((w) => w.closed);
+      if (plan.windows.some((w) => !w.closed)) st.open += 1;
+      if (!plan.windows.length) st.caughtUp += 1;
+      st.pending += closed.length;
+      for (const w of closed) st.pendingTokens += estimateWindowTokens(renderForExtraction(s.turns.slice(w.start, w.end)).text).input;
     }
   } finally {
     ops.close();
@@ -150,9 +180,9 @@ export interface ProcessOptions {
   embedder?: Embedder | null;
   /** Also process sources parked by backfill. */
   includeParked?: boolean;
-  /** Re-run windows done with an older prompt version. */
+  /** Re-extract sources done with an older prompt version, from their start. */
   rerunOutdated?: boolean;
-  /** Only this source (`client:id`). */
+  /** Only this source (`client:id`, or the id). */
   only?: string;
   /** Stop after this many windows. */
   limit?: number;
@@ -173,8 +203,8 @@ export interface ProcessResult {
 }
 
 /**
- * Extract from every closed, not-yet-done window, oldest source first. Needs a
- * configured LLM (or `opts.llm`); without one it does nothing and says so.
+ * Extract every closed window after each source's cursor, oldest source first.
+ * Needs a configured LLM (or `opts.llm`); without one it does nothing and says so.
  */
 export async function processSources(vault: Vault, opts: ProcessOptions = {}): Promise<ProcessResult> {
   const result: ProcessResult = { windows: 0, failed: 0, created: 0, reinforced: 0, held: 0, estimatedTokens: 0 };
@@ -189,23 +219,26 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
       const source = vault.sources.get(env.client, env.id);
       if (!source) continue;
       const key = sourceKey(source);
+      const row = ops.get(key);
+      const plan = planSource(source, row, opts);
+      if (plan.state !== 'ready') continue;
       const policy = vault.policy(source.client);
       const heldFor = policy.can?.write === false ? `untrusted-client:${source.client}` : undefined;
-      for (const w of windowsOf(source, WINDOW_CHARS, opts.now)) {
+      let attempts = row?.attempts ?? 0;
+      for (const w of plan.windows) {
+        if (!w.closed) break;
         if (opts.limit !== undefined && result.windows >= opts.limit) return { ...result, stoppedBy: 'limit' };
         if (opts.maxTokens !== undefined && result.estimatedTokens >= opts.maxTokens) return { ...result, stoppedBy: 'budget' };
-        const row = ops.get(key, w.key);
-        const need = needs(w, row);
-        if (need !== 'run' && !(need === 'outdated' && opts.rerunOutdated)) continue;
         const { text, ownWords } = renderForExtraction(source.turns.slice(w.start, w.end));
         const tokens = estimateWindowTokens(text).input;
         vault.actor = `capture:${source.client}`;
         vault.via = 'process';
+        let ok = false;
         try {
           // eslint-disable-next-line no-await-in-loop
           const r = await extract(vault, text, {
             space: source.space,
-            sourceRef: `source:${key}`,
+            sourceRef: evidenceRef(source),
             source: `capture:${source.client}`,
             referenceDate: new Date(w.at ?? source.occurredAt),
             guide: vault.readGuide(source.space),
@@ -214,17 +247,19 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
             llm,
             heldFor,
           });
-          ops.put({ source: key, window: w.key, version: EXTRACT_VERSION, status: 'done', attempts: (row?.attempts ?? 0) + 1, error: null, tokens, created: r.created });
+          ops.put({ source: key, cursor: w.end, version: EXTRACT_VERSION, lastHash: turnHash(source, w.end), attempts: 0, error: null });
+          attempts = 0;
+          ok = true;
           result.created += r.created;
           result.reinforced += r.reinforced;
           result.held += r.held;
-          vault.activity({ action: 'extract', detail: `${key} 窗口 ${w.key}：新增 ${r.created}，加依据 ${r.reinforced}${r.held ? `，扣住 ${r.held}` : ''}` });
+          vault.activity({ action: 'extract', detail: `${key} 第 ${w.start + 1}～${w.end} 轮：新增 ${r.created}，加依据 ${r.reinforced}${r.held ? `，扣住 ${r.held}` : ''}` });
           opts.onWindow?.({ source, window: w, created: r.created });
         } catch (err) {
           if (err instanceof LlmNotConfiguredError) return { ...result, stoppedBy: 'no-llm' };
-          const attempts = (row?.attempts ?? 0) + 1;
+          attempts += 1;
           const message = (err as Error).message.slice(0, 300);
-          ops.put({ source: key, window: w.key, version: EXTRACT_VERSION, status: attempts >= MAX_ATTEMPTS ? 'failed' : 'pending', attempts, error: message, tokens, created: 0 });
+          ops.put({ source: key, cursor: w.start, version: row?.version ?? EXTRACT_VERSION, lastHash: turnHash(source, w.start), attempts, error: message });
           result.failed += 1;
           opts.onWindow?.({ source, window: w, created: 0, error: message });
         } finally {
@@ -233,6 +268,7 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
         }
         result.windows += 1;
         result.estimatedTokens += tokens;
+        if (!ok) break; // never skip past a failed window: the cursor must stay before it
       }
     }
     return result;

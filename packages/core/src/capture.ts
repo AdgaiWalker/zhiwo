@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { resolveProject, slugify } from './project.js';
+import { resolveProject, slugFromRemote } from './project.js';
 import { safeSourceName, type IngestResult } from './sources.js';
 import {
   TRANSCRIPT_CLIENTS, findCodexSession, parseTranscript, type TranscriptClient,
@@ -26,6 +26,19 @@ export interface CaptureRequest {
   /** `stop` (a turn finished), `compact` (before context compaction), `end` (session over). */
   event: 'stop' | 'compact' | 'end';
   at: string;
+  /** Failed processing attempts so far (set by the worker, not the hook). */
+  attempts?: number;
+}
+
+/** After this many failures a request moves to `queue/failed/` and is logged. */
+export const MAX_CAPTURE_ATTEMPTS = 3;
+
+export function failedCaptures(root: string): string[] {
+  try {
+    return readdirSync(join(queueDir(root), 'failed')).filter((f) => f.endsWith('.json'));
+  } catch {
+    return [];
+  }
 }
 
 export interface CaptureConfig {
@@ -57,12 +70,15 @@ export function enqueueCapture(root: string, req: CaptureRequest): string {
   const file = join(dir, `${req.client}-${safeSourceName(req.sessionId)}.json`);
   // Once a session has ended, a late `stop` must not reopen it.
   let event = req.event;
+  let attempts: number | undefined;
   try {
     const prev = JSON.parse(readFileSync(file, 'utf8')) as CaptureRequest;
     if (prev.event === 'end') event = 'end';
+    // Keep the failure count: a session that cannot be read stays unreadable however often its hook fires.
+    attempts = prev.attempts;
   } catch { /* first request for this session */ }
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...req, event }), 'utf8');
+  writeFileSync(tmp, JSON.stringify({ ...req, event, ...(attempts ? { attempts } : {}) }), 'utf8');
   renameSync(tmp, file);
   return file;
 }
@@ -75,16 +91,18 @@ export function pendingCaptures(root: string): string[] {
   }
 }
 
-/** The space a session's records go to: its git project, else personal. */
-export function spaceForCwd(cwd: string | undefined): string {
-  if (!cwd) return 'personal';
-  if (existsSync(cwd)) {
+/**
+ * The space a session's records go to: its git project, else personal. When
+ * the directory no longer exists, only a git remote the tool recorded can tell
+ * that it was a project; a folder name alone is not evidence of one.
+ */
+export function spaceForCwd(cwd: string | undefined, remote?: string): string {
+  if (cwd && existsSync(cwd)) {
     const p = resolveProject(cwd);
-    return p ? p.space : 'personal';
+    if (p) return p.space;
   }
-  // The directory is gone (an old session): fall back to its name, as a project only if it looks like one.
-  const slug = slugify(basename(cwd));
-  return slug && slug !== slugify(basename(process.env.HOME ?? '')) ? `projects/${slug}` : 'personal';
+  const slug = remote ? slugFromRemote(remote) : null;
+  return slug ? `projects/${slug}` : 'personal';
 }
 
 export interface DrainResult {
@@ -130,7 +148,8 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
         occurredAt: s.startedAt,
         updatedAt: s.updatedAt,
         cwd: s.cwd ?? req.cwd,
-        space,
+        space: space === 'personal' ? spaceForCwd(s.cwd ?? req.cwd, s.remote) : space,
+        conversation: s.innerId,
         ended: req.event === 'end',
       }, s.turns);
       if (r.created || r.added || r.replaced) {
@@ -142,7 +161,20 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
       out.ingested.push(r);
       done();
     } catch (err) {
-      out.skipped.push({ request: file, reason: (err as Error).message.slice(0, 200) });
+      const reason = (err as Error).message.slice(0, 200);
+      out.skipped.push({ request: file, reason });
+      // Count the failure; after a few, park the request where it no longer blocks the queue.
+      try {
+        if (readFileSync(file, 'utf8') !== raw) continue; // a newer request arrived: try that one next time
+        const attempts = (req.attempts ?? 0) + 1;
+        if (attempts >= MAX_CAPTURE_ATTEMPTS) {
+          mkdirSync(join(queueDir(vault.root), 'failed'), { recursive: true });
+          renameSync(file, join(queueDir(vault.root), 'failed', basename(file)));
+          vault.activity({ action: 'capture-failed', actor: `capture:${req.client}`, via: 'hook', detail: `${req.client}:${req.sessionId}：${reason}` });
+        } else {
+          writeFileSync(file, JSON.stringify({ ...req, attempts }), 'utf8');
+        }
+      } catch { /* the request vanished meanwhile */ }
     }
   }
   return out;

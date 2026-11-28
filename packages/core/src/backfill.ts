@@ -71,7 +71,7 @@ export async function planBackfill(opts: BackfillOptions): Promise<BackfillPlan>
         tokens.input += t.input; tokens.low += t.low; tokens.high += t.high;
       }
       const chars = session.turns.reduce((n, t) => n + t.text.length, 0);
-      plan.sessions.push({ client, path: f.path, session, space: spaceForCwd(session.cwd), windows: ws.length, chars, redactions, tokens });
+      plan.sessions.push({ client, path: f.path, session, space: spaceForCwd(session.cwd, session.remote), windows: ws.length, chars, redactions, tokens });
       plan.totals.sessions += 1;
       plan.totals.turns += session.turns.length;
       plan.totals.chars += chars;
@@ -106,6 +106,7 @@ export function runBackfill(vault: Vault, plan: BackfillPlan, opts: { extract?: 
         updatedAt: p.session.updatedAt,
         cwd: p.session.cwd,
         space: p.space,
+        conversation: p.session.innerId,
         ended: now - Date.parse(p.session.updatedAt) > IDLE_CLOSE_MS,
         extract: opts.extract === true,
       }, p.session.turns));

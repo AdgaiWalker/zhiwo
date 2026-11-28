@@ -54,6 +54,18 @@ export interface SourceEnvelope {
   /** Bumped when a resubmission did not extend the stored turns but replaced them. */
   generation: number;
   redactions: Redaction[];
+  /**
+   * The conversation this file belongs to, as the tool records it (Claude Code's
+   * inner session id, Codex's session id). A resumed or forked session is a NEW
+   * file of the SAME conversation: evidence is grouped by this, so one
+   * conversation is one piece of evidence however many files it spans.
+   */
+  conversation?: string;
+  /**
+   * Leading turns copied from an earlier file of the same conversation. They
+   * were extracted there; the pipeline starts after them.
+   */
+  copiedTurns: number;
 }
 
 export interface Source extends SourceEnvelope {
@@ -64,7 +76,7 @@ export interface Source extends SourceEnvelope {
   path: string;
 }
 
-export type SourceInput = Omit<SourceEnvelope, 'updatedAt' | 'generation' | 'redactions' | 'ended' | 'extract' | 'visibility'>
+export type SourceInput = Omit<SourceEnvelope, 'updatedAt' | 'generation' | 'redactions' | 'ended' | 'extract' | 'visibility' | 'copiedTurns'>
   & Partial<Pick<SourceEnvelope, 'ended' | 'extract' | 'visibility' | 'updatedAt'>>;
 
 export interface IngestResult {
@@ -73,6 +85,8 @@ export interface IngestResult {
   /** Turns added by this submission. */
   added: number;
   replaced: boolean;
+  /** The last stored turn got longer (an append inside a turn, not a rewrite). */
+  grew: boolean;
   redactions: Redaction[];
 }
 
@@ -105,6 +119,8 @@ export function serializeSource(s: Source): string {
     turns: s.turns.length,
   };
   if (s.cwd) fm.cwd = s.cwd;
+  if (s.conversation) fm.conversation = s.conversation;
+  if (s.copiedTurns) fm.copied_turns = s.copiedTurns;
   if (s.title) fm.title = s.title;
   if (s.redactions.length) fm.redactions = Object.fromEntries(s.redactions.map((r) => [r.kind, r.count]));
   const body = s.turns.map((t) => `${TURN_MARK}${t.role}${t.at ? ` ${t.at}` : ''} -->\n${escapeTurn(t.text.trim())}\n`).join('\n');
@@ -144,6 +160,8 @@ export function parseSource(text: string, path: string): Source | null {
     ended: data.ended === true,
     extract: data.extract !== false,
     generation: Number(data.generation) || 1,
+    conversation: str(data.conversation),
+    copiedTurns: Number(data.copied_turns) || 0,
     redactions: reds,
     turns,
     turnCount: turns.length || Number(data.turns) || 0,
@@ -163,6 +181,30 @@ function readEnvelope(abs: string, rel: string): Source | null {
 }
 
 const sameTurn = (a: Turn, b: Turn) => a.role === b.role && a.text === b.text;
+
+/**
+ * How the stored turns relate to a resubmission: `append` when they are a
+ * prefix — the last stored turn may itself have grown, since consecutive
+ * messages of one role merge into one turn — and `rewrite` otherwise.
+ */
+function relate(old: Turn[], next: Turn[]): { kind: 'append' | 'rewrite'; grew: boolean } {
+  if (old.length > next.length) return { kind: 'rewrite', grew: false };
+  for (let i = 0; i < old.length; i += 1) {
+    const a = old[i]!; const b = next[i]!;
+    if (sameTurn(a, b)) continue;
+    const last = i === old.length - 1;
+    if (last && a.role === b.role && b.text.startsWith(a.text)) return { kind: 'append', grew: true };
+    return { kind: 'rewrite', grew: false };
+  }
+  return { kind: 'append', grew: false };
+}
+
+/** Number of leading turns two turn lists share. */
+function commonPrefix(a: Turn[], b: Turn[]): number {
+  let n = 0;
+  while (n < a.length && n < b.length && sameTurn(a[n]!, b[n]!)) n += 1;
+  return n;
+}
 
 export class SourceStore {
   constructor(private readonly root: string) {}
@@ -220,12 +262,22 @@ export class SourceStore {
       const found = this.locate(input.client, input.id, input.occurredAt);
       const old = found ? parseSource(readFileSync(found, 'utf8'), this.rel(found)) : null;
       const now = new Date().toISOString();
-      const replaced = !!old && !(old.turns.length <= turns.length && old.turns.every((t, i) => sameTurn(t, turns[i]!)));
+      const rel = old ? relate(old.turns, turns) : { kind: 'append' as const, grew: false };
+      const replaced = rel.kind === 'rewrite';
       const added = old && !replaced ? turns.length - old.turns.length : turns.length;
       const ended = (input.ended ?? false) || (old?.ended ?? false);
       const extract = (input.extract ?? old?.extract ?? true) || (old?.extract ?? false);
-      if (old && !replaced && added === 0 && ended === old.ended && extract === old.extract) {
-        return { source: old, created: false, added: 0, replaced: false, redactions: reds };
+      if (old && !replaced && added === 0 && !rel.grew && ended === old.ended && extract === old.extract) {
+        return { source: old, created: false, added: 0, replaced: false, grew: false, redactions: reds };
+      }
+      // A new file of a conversation already stored (resume, fork): find how much of it is a copy.
+      let copiedTurns = old?.copiedTurns ?? 0;
+      if (!old && input.conversation) {
+        for (const other of this.list({ client: input.client })) {
+          if (other.conversation !== input.conversation || other.id === input.id) continue;
+          const full = this.get(other.client, other.id);
+          if (full) copiedTurns = Math.max(copiedTurns, commonPrefix(full.turns, turns));
+        }
       }
       const source: Source = {
         id: input.id,
@@ -243,6 +295,8 @@ export class SourceStore {
         extract,
         generation: (old?.generation ?? 1) + (replaced ? 1 : 0),
         redactions: !old || replaced ? reds : mergeRedactions(old.redactions, sum(perTurn.slice(old.turns.length))),
+        conversation: input.conversation ?? old?.conversation,
+        copiedTurns,
         turns,
         turnCount: turns.length,
         path: '',
@@ -255,7 +309,7 @@ export class SourceStore {
       source.path = this.rel(abs);
       writeFileSync(tmp, serializeSource(source), 'utf8');
       renameSync(tmp, abs);
-      return { source, created: !old, added, replaced, redactions: reds };
+      return { source, created: !old, added, replaced, grew: rel.grew, redactions: reds };
     });
   }
 
@@ -351,22 +405,28 @@ export interface Window { key: string; start: number; end: number; closed: boole
 export const IDLE_CLOSE_MS = 30 * 60_000;
 
 /**
- * Split turns into extraction windows of about `maxChars`, at turn boundaries.
- * Boundaries depend only on the turns before them, so appending turns never
- * moves an earlier window. The last window is closed when the conversation
- * ended, went idle, or the window is full.
+ * Split turns into extraction windows of about `maxChars`, at turn boundaries,
+ * starting at turn `from` (the pipeline's cursor). Boundaries depend only on
+ * the turns before them, so appending turns never moves an earlier window.
+ * The last window is closed when the conversation ended, went idle, or the
+ * window is full.
  */
-export function windowsOf(source: Pick<Source, 'turns' | 'ended' | 'updatedAt'>, maxChars = 24_000, now = Date.now()): Window[] {
+export function windowsOf(
+  source: Pick<Source, 'turns' | 'ended' | 'updatedAt'>,
+  maxChars = 24_000,
+  now = Date.now(),
+  from = 0,
+): Window[] {
   const out: Window[] = [];
-  let start = 0; let size = 0;
-  source.turns.forEach((t, i) => {
-    const len = t.text.length + 8;
+  let start = Math.max(0, from); let size = 0;
+  for (let i = start; i < source.turns.length; i += 1) {
+    const len = source.turns[i]!.text.length + 8;
     if (i > start && size + len > maxChars) {
       out.push({ key: `${start}-${i}`, start, end: i, closed: true, at: source.turns[start]?.at });
       start = i; size = 0;
     }
     size += len;
-  });
+  }
   if (start < source.turns.length) {
     const idle = now - Date.parse(source.updatedAt) > IDLE_CLOSE_MS;
     out.push({

@@ -45,6 +45,19 @@ describe('redact', () => {
     expect(r.text).toContain(`[已隐去:${kind}]`);
   });
 
+  it.each([
+    'author: Shakespeare', 'max_tokens: 120000', 'compass = northwest', 'bypass_cache = enabled', 'primary_key = user_id',
+    'passport_photo: uploaded', 'tokenizer: trigram',
+  ])('does not redact the ordinary assignment %j', (text) => {
+    expect(redact(text)).toEqual({ text, redactions: [] });
+  });
+
+  it.each(['apiKey: abcdef123456', 'GITHUB_TOKEN=abcdef123456', 'db.password: "hunter2 hunter2"', 'client-secret=abcdef123456', 'AWS_SECRET_ACCESS_KEY=abcdef123456'])(
+    'redacts the secret assignment %j', (text) => {
+      expect(redact(text).redactions.map((r) => r.kind)).toEqual(['secret-assignment']);
+    },
+  );
+
   it('keeps the readable part and leaves ordinary text alone', () => {
     expect(redact('Authorization: Bearer FAKEfakeFAKEfake00000000').text).toBe('Authorization: Bearer [已隐去:bearer]');
     expect(redact('postgres://admin:fakepw00@db/x').text).toBe('postgres://[已隐去:url-credentials]db/x');
@@ -147,6 +160,8 @@ describe('transcript parsers', () => {
     expect(cleanUserText('看这个 <pasted_content id="a">别人写的</pasted_content>')).toEqual([t('user', '看这个'), t('pasted', '别人写的')]);
     expect(cleanUserText('# AGENTS.md instructions for /x\n\n…')).toEqual([]);
     expect(cleanUserText('<environment_context><cwd>/x</cwd></environment_context>')).toEqual([]);
+    expect(cleanUserText('<div>这个布局在手机上错位</div>')).toEqual([t('user', '<div>这个布局在手机上错位</div>')]);
+    expect(cleanUserText('<send_user_message_question_response>x</send_user_message_question_response>')).toEqual([]);
   });
 
   it('parses Claude Code: text only, no tools, thinking, sidechains or meta', async () => {

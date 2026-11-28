@@ -13,7 +13,23 @@
 
 export interface Redaction { kind: string; count: number }
 
-const RULES: { kind: string; re: RegExp; keep?: (m: string, ...g: string[]) => string }[] = [
+const SECRET_WORDS = new Set([
+  'secret', 'secrets', 'token', 'password', 'passwd', 'pwd', 'pass', 'passphrase', 'credential', 'credentials',
+  'apikey', 'accesskey', 'privatekey', 'secretkey', 'clientsecret', 'authtoken', 'auth', 'sessionkey', 'signingkey',
+]);
+const KEY_PREFIXES = new Set(['api', 'access', 'private', 'secret', 'signing', 'encryption', 'session', 'master', 'client']);
+
+/** Whether an identifier names a secret, judged by its segments (snake, kebab, dotted, camel). */
+export function secretName(name: string): boolean {
+  const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]+/).filter(Boolean);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (SECRET_WORDS.has(parts[i]!)) return true;
+    if (parts[i] === 'key' && i > 0 && KEY_PREFIXES.has(parts[i - 1]!)) return true;
+  }
+  return false;
+}
+
+const RULES: { kind: string; re: RegExp; keep?: (m: string, ...g: string[]) => string; when?: (m: string, ...g: string[]) => boolean }[] = [
   { kind: 'private-key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g },
   { kind: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{16,}/g },
   { kind: 'openai-key', re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g },
@@ -28,12 +44,15 @@ const RULES: { kind: string; re: RegExp; keep?: (m: string, ...g: string[]) => s
   { kind: 'bearer', re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, keep: (_m, p) => `${p}` },
   { kind: 'url-credentials', re: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, keep: (_m, p) => `${p}` },
   {
-    // KEY=value / "key": "value" where the name says it is secret. A quoted
-    // value may contain spaces; an unquoted one runs to whitespace. Auth
-    // scheme words are left alone (the bearer rule handles the token itself).
+    // KEY=value / "key": "value" where the NAME says it is secret. The name is
+    // checked by whole segments (see secretName), so `author`, `compass`,
+    // `bypass_cache` and `max_tokens` are left alone. A quoted value may contain
+    // spaces; an unquoted one runs to whitespace. Auth scheme words are left to
+    // the bearer rule.
     kind: 'secret-assignment',
-    re: /\b([A-Za-z0-9_.-]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|AUTH)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)(?!(?:Bearer|Basic|Token)\b|\[已隐去)(?:"[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{6,})/gi,
+    re: /\b([A-Za-z][A-Za-z0-9_.-]*["']?\s*[:=]\s*)(?!(?:Bearer|Basic|Token)\b|\[已隐去)("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{6,})/g,
     keep: (_m, p) => `${p}`,
+    when: (_m, p) => secretName(p.replace(/["']?\s*[:=]\s*$/, '')),
   },
   { kind: 'cn-id-card', re: /(?<![0-9])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9])/g },
   { kind: 'cn-mobile', re: /(?<![0-9])(?:\+?86[- ]?)?1[3-9]\d{9}(?![0-9])/g },
@@ -46,9 +65,10 @@ const mark = (kind: string) => `[已隐去:${kind}]`;
 export function redact(text: string): { text: string; redactions: Redaction[] } {
   let out = String(text ?? '');
   const counts = new Map<string, number>();
-  for (const { kind, re, keep } of RULES) {
+  for (const { kind, re, keep, when } of RULES) {
     out = out.replace(re, (m: string, ...g: string[]) => {
       if (m.includes('[已隐去:')) return m;
+      if (when && !when(m, ...g)) return m;
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
       return keep ? `${keep(m, ...g)}${mark(kind)}` : mark(kind);
     });

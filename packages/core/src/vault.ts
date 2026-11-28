@@ -548,8 +548,12 @@ export class Vault {
         return { ...h, verdict };
       });
     // A contradiction pairs one record with one other. A new record that "clashes" with several
-    // look-alikes at once is one more item of a series (runs, expenses, numbered notes).
-    if (similar.filter((n) => n.verdict === 'conflict').length >= SERIES_CLASH) {
+    // look-alikes at once is one more item of a series (runs, expenses, numbered notes) — but only
+    // if those look-alikes also differ from EACH OTHER. Several copies of one old value ("port
+    // 8080" recorded three times) are still one fact, and a new value still contradicts it.
+    const clashing = similar.filter((n) => n.verdict === 'conflict');
+    const distinctValues = new Set(clashing.map((n) => numbersInOrder(n.item.body).join(','))).size;
+    if (clashing.length >= SERIES_CLASH && distinctValues >= 2) {
       for (const n of similar) if (n.verdict === 'conflict') { n.verdict = 'none'; if (this.batchIds) this.lastBatchSuppressed += 1; }
     }
     item.conflicts = [...new Set([
@@ -689,19 +693,24 @@ export class Vault {
    * Only this record changes: links such as a supersede it took part in are
    * not unwound.
    */
-  private undoUnlocked(id: string, now = new Date()): Item {
+  private undoUnlocked(id: string, now = new Date(), opts: { toRev?: number } = {}): Item {
     const cur = this.get(id);
     const curText = cur ? readFileSync(join(this.root, cur.path), 'utf8') : null;
     const curHash = curText === null ? null : contentHash(curText);
-    const prev = [...this.history.list(id)].reverse().find((r) => r.hash !== curHash);
-    if (!prev) throw new Error(`no earlier version of ${id}`);
+    const versions = [...this.history.list(id)].reverse();
+    const prev = opts.toRev !== undefined
+      ? versions.find((r) => r.rev === opts.toRev)
+      : versions.find((r) => r.hash !== curHash);
+    if (!prev) {
+      throw new Error(opts.toRev !== undefined ? `${id} has no stored version ${opts.toRev} (see zhiwo history ${id})` : `no earlier version of ${id}`);
+    }
     const relPath = cur?.path ?? prev.path;
     const space = /^spaces\/(personal|work|projects\/[^/]+)\//.exec(relPath)?.[1] ?? 'personal';
     const restored = parseItem(prev.text, space);
     if (!restored) throw new Error(`stored version of ${id} is unreadable`);
     restored.updated = now.toISOString();
     this.write(restored, join(this.root, relPath), 'undo');
-    this.activity({ action: 'undo', ids: [id], detail: `回到第 ${prev.rev} 版` });
+    this.activity({ action: 'undo', ids: [id], detail: `回到第 ${prev.rev} 版的内容` });
     return restored;
   }
 
@@ -727,8 +736,9 @@ export class Vault {
     return this.locked(() => this.forgetUnlocked(id, opts, now));
   }
 
-  undo(id: string, now = new Date()): Item {
-    return this.locked(() => this.undoUnlocked(id, now));
+  /** Back to the previous version, or to stored version `toRev` (`zhiwo history` lists them). */
+  undo(id: string, now = new Date(), opts: { toRev?: number } = {}): Item {
+    return this.locked(() => this.undoUnlocked(id, now, opts));
   }
 
   support(

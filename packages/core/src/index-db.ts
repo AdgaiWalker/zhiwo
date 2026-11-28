@@ -84,7 +84,7 @@ export class VaultIndex {
   ) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
+    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;');
     // Creating or rebuilding the schema is a write: do it under the vault lock, and re-check inside it.
     const versionOf = () => (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     if (versionOf() !== SCHEMA_VERSION) {

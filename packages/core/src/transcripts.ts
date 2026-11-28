@@ -24,6 +24,8 @@ export interface ParsedSession {
   sessionId: string;
   /** The id the tool recorded inside the file, when there is one. */
   innerId?: string;
+  /** Git remote of the working directory, when the tool recorded one (Codex does). */
+  remote?: string;
   cwd?: string;
   startedAt: string;
   updatedAt: string;
@@ -46,7 +48,9 @@ export function cleanUserText(raw: string): Turn[] {
   let own = String(raw ?? '').replace(PASTED, (_m, inner: string) => { pasted.push(inner.trim()); return ' '; });
   own = own.replace(TAG_BLOCK, ' ').replace(/\n{3,}/g, '\n\n').trim();
   // Instruction files some tools paste in as a user message.
-  if (/^#\s*AGENTS\.md instructions/i.test(own) || /^<[a-z_-]+>[\s\S]*<\/[a-z_-]+>$/i.test(own)) own = '';
+  // Instruction files some tools paste in, and whole-message blocks in a machine tag (snake_case
+  // names, which HTML and JSX never use). A user's own `<div>…</div>` is kept.
+  if (/^#\s*AGENTS\.md instructions/i.test(own) || /^<([a-z]+_[a-z_]+)\b[^>]*>[\s\S]*<\/\1>$/i.test(own)) own = '';
   const out: Turn[] = [];
   if (own) out.push({ role: 'user', text: own });
   for (const p of pasted) if (p) out.push({ role: 'pasted', text: p });
@@ -137,6 +141,7 @@ export async function parseClaudeCode(path: string): Promise<ParsedSession> {
 export async function parseCodex(path: string): Promise<ParsedSession> {
   const turns: Turn[] = [];
   let innerId = '';
+  let remote: string | undefined;
   let cwd: string | undefined;
   let startedAt = '';
   let updatedAt = '';
@@ -147,6 +152,8 @@ export async function parseCodex(path: string): Promise<ParsedSession> {
     if (d.type === 'session_meta') {
       innerId = p.session_id ?? p.id ?? innerId;
       cwd = p.cwd ?? cwd;
+      const url = p.git?.repository_url ?? p.git?.remote_url ?? p.git?.origin_url;
+      if (typeof url === 'string' && url) remote = url;
       if (typeof p.timestamp === 'string' && !startedAt) startedAt = p.timestamp;
       continue;
     }
@@ -164,7 +171,7 @@ export async function parseCodex(path: string): Promise<ParsedSession> {
   }
   const sessionId = basename(path, '.jsonl');
   const mtime = new Date(statSync(path).mtimeMs).toISOString();
-  return { sessionId, innerId: innerId || undefined, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
+  return { sessionId, innerId: innerId || undefined, remote, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
 }
 
 export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex'] as const;

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, embedderFromEnv, enqueueCapture,
+  DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
   renderItem, runBackfill, tryLock, type TranscriptClient,
 } from '@zhiwo/core';
@@ -130,6 +130,14 @@ export function hookCapture(home: string, client: string, stdin: string, launch:
     event: captureEvent(payload.hook_event_name ?? payload.event),
     at: new Date().toISOString(),
   });
+  spawnWorker(home, launch);
+}
+
+/**
+ * Start `zhiwo process` in the background, detached from the calling hook.
+ * `ZHIWO_NO_SPAWN=1` turns this off (tests, or running the worker by hand).
+ */
+export function spawnWorker(home: string, launch: { node: string; bin: string }): void {
   if (process.env.ZHIWO_NO_SPAWN === '1') return;
   const child = spawn(launch.node, [launch.bin, 'process', '--quiet', '--home', home], {
     detached: true, stdio: 'ignore', windowsHide: true, env: process.env,
@@ -140,12 +148,13 @@ export function hookCapture(home: string, client: string, stdin: string, launch:
 export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<void> {
   if (o.status) {
     const st = pipelineStatus(vault, { includeParked: o['include-backfill'] === true });
-    const w = st.windows;
     out(`来源 ${st.sources} 份（其中 ${st.parked} 份只存不抽取）`);
-    out(`抽取窗口：已完成 ${w.done} · 待处理 ${w.pending} · 会话还在进行 ${w.open} · 失败 ${w.failed} · 提示词已更新待重跑 ${w.outdated}`);
-    if (w.pending) out(`待处理部分约 ${wan(st.pendingTokens)} 输入 token（不含模型输出）。`);
-    if (w.failed) out('失败的窗口：zhiwo process --retry 重新尝试。');
-    if (w.outdated) out('提示词版本变了：zhiwo process --rerun 用新版本重跑已完成的窗口。');
+    out(`已抽取完 ${st.caughtUp} 份 · 待处理 ${st.pending} 个窗口 · 会话还在进行 ${st.open} 份 · 失败 ${st.failed} 份 · 提示词已更新待重跑 ${st.outdated} 份`);
+    if (st.pending) out(`待处理部分约 ${wan(st.pendingTokens)} 输入 token（不含模型输出）。`);
+    if (st.failed) out('失败的来源：zhiwo process --retry 重新尝试。');
+    if (st.outdated) out('提示词版本变了：zhiwo process --rerun 用新版本从头重抽这些来源。');
+    const failedReq = failedCaptures(vault.root).length;
+    if (failedReq) out(`${failedReq} 个会话采集请求反复失败，已移到 .zhiwo/queue/failed/（原因见 zhiwo log）。`);
     out(`当前抽取版本：${st.version}`);
     const q = pendingCaptures(vault.root).length;
     if (q) out(`队列里还有 ${q} 个会话没进来源层。`);
@@ -153,13 +162,27 @@ export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<v
   }
   const quiet = o.quiet === true;
   const say: Out = quiet ? () => {} : out;
-  // One worker at a time; a second one just leaves (the running one re-checks the queue before it exits).
-  const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
-  if (!release) { say('另一个 zhiwo process 正在运行。'); return; }
-  try {
-    if (o.retry) {
+  // One worker at a time; a second one just leaves. A request can land after the running worker
+  // last looked at the queue but before it let go of the lock, so after releasing, look again
+  // and take another turn if something is waiting and nobody else picked it up.
+  for (let turn = 0; turn < 5; turn += 1) {
+    const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
+    if (!release) { if (turn === 0) say('另一个 zhiwo process 正在运行。'); return; }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await processTurn(vault, o, say, turn === 0);
+    } finally {
+      release();
+    }
+    if (!pendingCaptures(vault.root).length) return;
+  }
+}
+
+async function processTurn(vault: Vault, o: Opts, say: Out, first: boolean): Promise<void> {
+  {
+    if (o.retry && first) {
       const ops = OpsStore.for(vault);
-      try { say(`已把 ${ops.resetFailed()} 个失败的窗口改回待处理。`); } finally { ops.close(); }
+      try { say(`已把 ${ops.resetFailed()} 个失败的来源改回待处理。`); } finally { ops.close(); }
     }
     for (let pass = 0; pass < 20; pass += 1) {
       // eslint-disable-next-line no-await-in-loop
@@ -179,16 +202,14 @@ export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<v
         limit: num(o.limit),
         maxTokens: num(o['max-tokens']),
         onWindow: ({ source, window, created, error }) => say(error
-          ? `  ✗ ${source.client}:${source.id} [${window.key}] ${error}`
-          : `  ✓ ${source.client}:${source.id} [${window.key}] 新增 ${created}`),
+          ? `  ✗ ${source.client}:${source.id} 第 ${window.start + 1}～${window.end} 轮：${error}`
+          : `  ✓ ${source.client}:${source.id} 第 ${window.start + 1}～${window.end} 轮：新增 ${created}`),
       });
       if (r.windows) say(`处理了 ${r.windows} 个窗口：新增 ${r.created} 条，加依据 ${r.reinforced}，扣住 ${r.held}，失败 ${r.failed}；约 ${wan(r.estimatedTokens)} 输入 token。`);
       if (r.stoppedBy === 'limit') say('达到 --limit，剩下的下次再处理。');
       if (r.stoppedBy === 'budget') say('达到 --max-tokens，剩下的下次再处理。');
       if (r.stoppedBy || !pendingCaptures(vault.root).length) break;
     }
-  } finally {
-    release();
   }
 }
 

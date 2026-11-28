@@ -358,3 +358,24 @@ describe('series are not contradictions (review: 2,000 one-at-a-time writes)', (
     expect(r.item.conflicts).toEqual([]);
   });
 });
+
+describe('review fixes', () => {
+  it('still flags a new value when the old one was recorded several times', () => {
+    const olds = ['API 服务监听 8080 端口', 'API 服务监听在 8080 端口', '我们的 API 服务监听 8080 端口']
+      .map((body) => vault.remember({ body, facet: 'fact', space: 'work', source: 'user' }).item.id);
+    const r = vault.remember({ body: 'API 服务监听 9090 端口', facet: 'fact', space: 'work', source: 'user' });
+    expect(r.item.conflicts.length).toBeGreaterThan(0);
+    expect(r.item.conflicts.every((id) => olds.includes(id))).toBe(true);
+  });
+
+  it('undo --to reaches any stored version', () => {
+    const r = vault.remember({ body: '用 npm', facet: 'preference', space: 'work', source: 'user' });
+    vault.support(r.item.id, { ref: 's:1' });
+    vault.forget(r.item.id);
+    expect(vault.get(r.item.id)!.item.rev).toBe(3);
+    const back = vault.undo(r.item.id, new Date(), { toRev: 1 });
+    expect(back.evidence).toHaveLength(0);
+    expect(back.status).toBe('active');
+    expect(() => vault.undo(r.item.id, new Date(), { toRev: 99 })).toThrow(/no stored version 99/);
+  });
+});

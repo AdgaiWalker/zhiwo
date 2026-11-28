@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  EXTRACT_VERSION, OpsStore, Vault, drainCaptureQueue, enqueueCapture, pendingCaptures, pipelineStatus, planBackfill,
+  EXTRACT_VERSION, OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, pendingCaptures, pipelineStatus, planBackfill,
+  spaceForCwd,
   processSources, runBackfill, servedFilter, type ClientPolicy, type LlmCall, type Turn,
 } from './index.js';
 
@@ -50,14 +52,58 @@ describe('processing pipeline', () => {
     expect(item.evidence[0]!.ref).toBe('source:claude-code:s1');
     expect((await processSources(vault, { llm: echoLlm(calls) })).windows).toBe(0);
     expect(calls).toHaveLength(1);
-    expect(pipelineStatus(vault).windows).toMatchObject({ done: 1, pending: 0 });
+    expect(pipelineStatus(vault)).toMatchObject({ caughtUp: 1, pending: 0 });
   });
 
   it('leaves an ongoing conversation alone until it ends or goes idle', async () => {
     ingest('live', [t('user', '还在聊')], { ended: false, updatedAt: new Date().toISOString() });
     expect((await processSources(vault, { llm: echoLlm() })).windows).toBe(0);
-    expect(pipelineStatus(vault).windows.open).toBe(1);
+    expect(pipelineStatus(vault).open).toBe(1);
     expect((await processSources(vault, { llm: echoLlm(), now: Date.now() + 31 * 60_000 })).windows).toBe(1);
+  });
+
+  it('extracts only the new turns when a processed conversation continues', async () => {
+    ingest('cont', [t('user', '第一句话'), t('assistant', '好')]);
+    const calls: string[] = [];
+    await processSources(vault, { llm: echoLlm(calls) });
+    ingest('cont', [t('user', '第一句话'), t('assistant', '好'), t('user', '第二句话'), t('assistant', '嗯')]);
+    await processSources(vault, { llm: echoLlm(calls) });
+    expect(calls).toHaveLength(2);
+    const second = calls[1]!.slice(calls[1]!.indexOf('--- BEGIN CONVERSATION'));
+    expect(second).toContain('第二句话');
+    expect(second).not.toContain('第一句话');
+  });
+
+  it('reads a turn again when it grew after extraction', async () => {
+    ingest('grow', [t('user', '帮我看看'), t('assistant', '我先查一下')]);
+    const calls: string[] = [];
+    await processSources(vault, { llm: echoLlm(calls) });
+    const r = ingest('grow', [t('user', '帮我看看'), t('assistant', '我先查一下\n\n查好了，是端口冲突')]);
+    expect(r).toMatchObject({ replaced: false, grew: true, added: 0 });
+    expect(r.source.generation).toBe(1);
+    await processSources(vault, { llm: echoLlm(calls) });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain('查好了，是端口冲突');
+  });
+
+  it('a resumed session file starts after the turns it copied, and counts as the same evidence', async () => {
+    const first = [t('user', '我习惯深夜工作'), t('assistant', '好')];
+    ingest('file-a', first, { conversation: 'conv-1' });
+    const guessing: LlmCall = async (prompt) => ({ memories: prompt.includes('深夜')
+      ? [{ content: '习惯深夜工作', facet: 'behavior', kind: 'trait', basis: 'observed', relation: 'new', source_excerpt: '我习惯深夜工作' }] : [] });
+    await processSources(vault, { llm: guessing });
+    expect(vault.inbox().hypotheses).toHaveLength(1);
+    // Claude Code resumes into a NEW file that copies the earlier turns.
+    const copy = ingest('file-b', [...first, t('user', '继续'), t('assistant', '好的')], { conversation: 'conv-1' });
+    expect(copy.source.copiedTurns).toBe(2);
+    const calls: string[] = [];
+    const sameAgain: LlmCall = async (prompt, o) => { calls.push(prompt); return guessing(prompt, o); };
+    await processSources(vault, { llm: sameAgain });
+    expect(calls.every((p) => !p.slice(p.indexOf('--- BEGIN CONVERSATION')).includes('深夜'))).toBe(true);
+    // Even if the copied part WERE extracted again, the evidence is the same conversation:
+    const id = vault.inbox().hypotheses[0]!.id;
+    expect(vault.support(id, { ref: 'source:claude-code:conv-1' }).promoted).toBe(false);
+    expect(vault.get(id)!.item.status).toBe('hypothesis');
   });
 
   it('resumes after a crash without duplicating records', async () => {
@@ -66,27 +112,20 @@ describe('processing pipeline', () => {
     let n = 0;
     const flaky: LlmCall = async (p, o) => { n += 1; if (n === 2) throw new Error('connection reset'); return echoLlm()(p, o); };
     const first = await processSources(vault, { llm: flaky });
-    expect(first.failed).toBe(1);
-    expect(first.windows).toBeGreaterThan(2);
-    const afterFirst = vault.list({ statuses: ['active', 'hypothesis'], limit: 10_000 }).length;
+    expect(first).toMatchObject({ windows: 2, failed: 1 });
     const second = await processSources(vault, { llm: echoLlm() });
-    expect(second.windows).toBe(1); // only the failed window
-    // re-running everything changes nothing either
-    const ops = OpsStore.for(vault);
-    ops.resetFailed();
-    ops.close();
-    await processSources(vault, { llm: echoLlm(), rerunOutdated: true });
+    expect(second.failed).toBe(0);
+    expect(second.windows).toBeGreaterThan(1);
     const total = vault.list({ statuses: ['active', 'hypothesis'], limit: 10_000 }).length;
-    expect(total).toBeGreaterThan(afterFirst);
-    await processSources(vault, { llm: echoLlm() });
-    expect(vault.list({ statuses: ['active', 'hypothesis'], limit: 10_000 })).toHaveLength(total);
+    expect(total).toBe(30); // one record per user turn, none twice
+    expect((await processSources(vault, { llm: echoLlm() })).windows).toBe(0);
   });
 
-  it('gives up on a window after three failures until --retry', async () => {
+  it('gives up on a source after three failures in a row until --retry', async () => {
     ingest('bad', [t('user', 'x')]);
     const broken: LlmCall = async () => { throw new Error('500'); };
     for (let i = 0; i < 4; i += 1) await processSources(vault, { llm: broken }); // eslint-disable-line no-await-in-loop
-    expect(pipelineStatus(vault).windows.failed).toBe(1);
+    expect(pipelineStatus(vault).failed).toBe(1);
     const ops = OpsStore.for(vault);
     expect(ops.resetFailed()).toBe(1);
     ops.close();
@@ -97,10 +136,9 @@ describe('processing pipeline', () => {
     ingest('s', [t('user', 'a')]);
     await processSources(vault, { llm: echoLlm() });
     const ops = OpsStore.for(vault);
-    const row = ops.forSource('claude-code:s')[0]!;
-    ops.put({ ...row, version: 'old-prompt' });
+    ops.put({ ...ops.get('claude-code:s')!, version: 'old-prompt' });
     ops.close();
-    expect(pipelineStatus(vault).windows.outdated).toBe(1);
+    expect(pipelineStatus(vault).outdated).toBe(1);
     expect((await processSources(vault, { llm: echoLlm() })).windows).toBe(0);
     expect((await processSources(vault, { llm: echoLlm(), rerunOutdated: true })).windows).toBe(1);
     expect(EXTRACT_VERSION).toMatch(/^[0-9a-f]{8}$/);
@@ -166,14 +204,42 @@ describe('capture queue', () => {
   });
 
   it('respects capture off and per-project exclusion', async () => {
-    const f = writeClaudeSession(join(home, '.claude', 'projects', 'p'), 'S2', '/nonexistent/acme-api', [['user', 'x']]);
+    const repo = join(root, 'acme-api');
+    mkdirSync(repo);
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/api.git'], { cwd: repo });
+    const f = writeClaudeSession(join(home, '.claude', 'projects', 'p'), 'S2', repo, [['user', 'x']]);
     vault.setCapture(false, 'acme-api');
-    enqueueCapture(vault.root, { client: 'claude-code', sessionId: 'S2', transcriptPath: f, cwd: '/nonexistent/acme-api', event: 'stop', at: 'x' });
+    enqueueCapture(vault.root, { client: 'claude-code', sessionId: 'S2', transcriptPath: f, cwd: repo, event: 'stop', at: 'x' });
     const r = await drainCaptureQueue(vault);
     expect(r.skipped[0]!.reason).toMatch(/excluded/);
     expect(vault.sources.list()).toHaveLength(0);
     vault.setCapture(false);
     expect(vault.captureConfig()).toMatchObject({ enabled: false, excludeProjects: ['acme-api'] });
+  });
+
+  it('files a session from a deleted folder as personal unless the tool recorded a git remote', () => {
+    expect(spaceForCwd('/nonexistent/acme-api')).toBe('personal');
+    expect(spaceForCwd('/nonexistent/acme-api', 'git@github.com:Acme/API.git')).toBe('projects/acme-api');
+    expect(spaceForCwd(undefined)).toBe('personal');
+  });
+
+  it('parks a request that keeps failing, and logs it', async () => {
+    const dir = join(home, 'unreadable');
+    mkdirSync(dir);
+    const f = join(dir, 'S9.jsonl');
+    writeFileSync(f, 'x');
+    rmSync(f);
+    mkdirSync(f); // a directory where the transcript should be: reading it throws
+    for (let i = 0; i < 3; i += 1) {
+      enqueueCapture(vault.root, { client: 'claude-code', sessionId: 'S9', transcriptPath: f, cwd: root, event: 'stop', at: 'x' });
+      // the hook fires again each time; the failure count must survive that
+      await drainCaptureQueue(vault); // eslint-disable-line no-await-in-loop
+      if (i < 2) expect(pendingCaptures(vault.root)).toHaveLength(1);
+    }
+    expect(pendingCaptures(vault.root)).toHaveLength(0);
+    expect(failedCaptures(vault.root)).toHaveLength(1);
+    expect(vault.readActivity()[0]).toMatchObject({ action: 'capture-failed' });
   });
 
   it('finds a Codex session by id when the hook did not say where it is', async () => {
@@ -204,7 +270,7 @@ describe('backfill', () => {
     expect(plan.empty).toBe(1);
     expect(plan.totals.tokens.input).toBeGreaterThan(1000);
     expect(plan.totals.tokens.high).toBeGreaterThan(plan.totals.tokens.low);
-    expect(plan.sessions[0]!.space).toBe('projects/acme');
+    expect(plan.sessions[0]!.space).toBe('personal'); // /w/acme does not exist and is not a known repo
 
     runBackfill(vault, plan);
     const s = vault.sources.get('claude-code', 'new1')!;

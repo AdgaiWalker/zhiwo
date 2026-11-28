@@ -10,7 +10,7 @@ import {
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 import {
-  backfillCommand, captureCommand, historyCommand, hookCapture, logCommand, processCommand, sourcesCommand,
+  backfillCommand, captureCommand, historyCommand, hookCapture, logCommand, processCommand, sourcesCommand, spawnWorker,
 } from './ops.js';
 
 // node:sqlite prints an ExperimentalWarning on some Node versions. It goes to
@@ -52,7 +52,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 
 历史和审计：
   zhiwo history <id>                 一条记录的所有版本
-  zhiwo undo <id>                    回到上一版（也能恢复 --hard 删除的记录）
+  zhiwo undo <id> [--to 版本号]      回到上一版或指定的版本（也能恢复 --hard 删除的记录）
   zhiwo log [--security] [--id id] [--limit n]   活动日志
 
 维度 facet: ${FACETS.join(', ')}
@@ -111,6 +111,7 @@ async function main(argv: string[]): Promise<void> {
       'include-backfill': { type: 'boolean' },
       security: { type: 'boolean' },
       id: { type: 'string' },
+      to: { type: 'string' },
       date: { type: 'string' },
       'applies-to': { type: 'string', multiple: true },
       hard: { type: 'boolean' },
@@ -333,7 +334,7 @@ async function main(argv: string[]): Promise<void> {
       console.log(`配置文件  ${home}/.zhiwo/.env（不进 git；环境变量优先）`);
       const src = vault.sources.size();
       const st = pipelineStatus(vault);
-      console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.windows.pending} 个窗口，只存不抽取 ${st.parked} 份${st.windows.failed ? `，失败 ${st.windows.failed} 个` : ''}`);
+      console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.pending} 个窗口，只存不抽取 ${st.parked} 份${st.failed ? `，失败 ${st.failed} 份` : ''}`);
       captureCommand(vault, [], {}, (l = '') => console.log(l.startsWith('  ') ? `  ${l.trim()}` : `采集      ${l.replace(/^会话采集：/, '')}`));
       console.log('');
       const provider = LLM_CONFIG.provider;
@@ -455,8 +456,10 @@ async function main(argv: string[]): Promise<void> {
     case 'undo': {
       const id = rest[0];
       if (!id) fail('zhiwo undo <id>');
-      const item = openVault(home).undo(id);
-      console.log(`已回到上一版：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；再 undo 一次可以撤销这次撤销）`);
+      const to = o.to === undefined ? undefined : Number(o.to);
+      if (to !== undefined && !(Number.isInteger(to) && to > 0)) fail('--to 需要版本号，见 zhiwo history <id>');
+      const item = openVault(home).undo(id, new Date(), { toRev: to });
+      console.log(`已回到${to ? `第 ${to} 版` : '上一版'}的内容：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；撤销本身也记在历史里）`);
       return;
     }
 
@@ -504,6 +507,12 @@ async function main(argv: string[]): Promise<void> {
         const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
         const vault = openVault(home);
         const s = compileSession(vault, vault.policy(client), { cwd });
+        // Work left over from earlier sessions (a Codex session's last part closes only after 30
+        // idle minutes, with no hook firing then): give the worker a chance now. Cheap: it exits
+        // at once if another worker runs or there is nothing to do.
+        if (isLlmConfigured() && pipelineStatus(vault).pending > 0) {
+          spawnWorker(home, { node: process.execPath, bin: realpathSync(fileURLToPath(import.meta.url)) });
+        }
         const out = client === 'cursor'
           ? { additional_context: s.text }
           : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
