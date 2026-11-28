@@ -24,6 +24,8 @@
 
 ### 第一步：让它自己积累记忆
 
+执行方案（拆成 M1～M10 十个里程碑，含完成标准和风险）：[plans/step-1.md](plans/step-1.md)。
+
 | 编号 | 内容 |
 | --- | --- |
 | A1 + E1 | 原始来源层和统一入口：`sources/` + 来源信封（通道、客户端、保真度、稳定 id） |
@@ -35,13 +37,13 @@
 | E4 | 官方导出的导入器（ChatGPT、Claude，之后 Grok、Gemini） |
 | C5 | 上下文包、`now` 工作集、置顶：解决「注入的是最新 8 条而不是最能代表你的」 |
 | A5、A6、A7 | 查看 AI 看了什么；时间点查询；查原文片段 |
-| E9 | DeepSeek Harness 插件 |
 
 ### 第二步：覆盖所有客户端
 
 | 编号 | 内容 |
 | --- | --- |
 | F3 | 按对话 id 记依据 |
+| E9 | DeepSeek Harness 插件（从第一步挪来：先验证它能否直接跑 Claude Code 的钩子） |
 | B1、B2、B4 | 服务器模式（Streamable HTTP）、OAuth、按客户端发 token |
 | E3 | `checkpoint` 工具和 HTTP 入口 |
 | B3 | ChatGPT 的 `search` / `fetch` |
@@ -68,7 +70,7 @@
 | E6、E7 | 日志代理；浏览器扩展 |
 | D4 | 落盘加密 |
 | D2 | 完整评测 |
-| D5 | 网页控制台 |
+| D5 | 客户端应用：主页是聊天，桌面和手机（见 [client-app.md](client-app.md)） |
 | D1 | 批量忘记、标记有问题 |
 
 ## 已知的不足

@@ -7,6 +7,7 @@
 | [memory-architecture.md](memory-architecture.md) | 记忆模型：六层结构、依据类型、可信度、加工流水线、统一出口；从 Rememly 复用了什么 |
 | [integrations.md](integrations.md) | 接哪些 AI 工具和个人 agent；八条写入通道；原文和转述的区别 |
 | [roadmap.md](roadmap.md) | 做到哪了、接下来按什么顺序做、已知的不足 |
+| [plans/step-1.md](plans/step-1.md) | 路线图第一步的执行方案：里程碑、完成标准、风险、要你定的事 |
 | [backlog.md](backlog.md) | 待办的每一项：为什么做、可参考的旧代码、依赖；对修订历史、pgvector、Postgres 的评估 |
 | [review-2026-11-29.md](review-2026-11-29.md) | 一次架构和路线图审查：安全缺口、结构问题、顺序调整 |
 | [client-app.md](client-app.md) | 客户端设想：主页是聊天，底部是对话 / 记忆 / 连接 / 我；桌面和手机 |
