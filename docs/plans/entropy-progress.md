@@ -22,7 +22,9 @@
 | 11 | 60edf86 | 「配置和客户端策略」从 `vault.ts` 拆到 `config.ts`（文件位置、默认值、策略推导、修改都在这一个模块；`Vault` 的同名方法只加写锁和活动日志）。采集设置的类型跟着搬过去，`capture ↔ vault` 的循环消失，架构测试里的循环白名单清空。四处各写一遍的「写临时文件再改名」并成 `fsutil.ts` 的 `atomicWrite()`（其中一处临时文件名没带进程号） |
 | 12 | 453bcb4 | `.zhiwo/` 的路径集中到 `layout.ts` 的 `statePath()` / `writeLockPath()`：原来 `'.zhiwo'` 字面量散在 13 个文件 30 多处，写锁路径写了 5 遍。改写是机械的（`join(X, '.zhiwo', …)` → `statePath(X, …)`），架构测试禁止字面量再出现在别处 |
 | 13 | bfc3a8f | 收窄模块接口：35 个「自己文件之外完全没人用」的函数和常量不再导出，其中 2 个连自己文件里也没人用（`currentVoiceCard`、`PERMISSION_NAMES`），直接删掉。架构测试新增一条：函数、常量、类不许无人使用地导出（类型不算；`lib/` 不算）。按第二轮独立复审的意见，架构测试改用 TypeScript 编译器解析 import 和导出，不再用正则：注释和字符串里的 `from '…'` 不再误报，带注释的动态 import、按包名 `zhiwo` 引用 CLI、伸进别的包的 `dist/` 都能拦住 |
-| 14 | 本次 | MCP 服务器报告的版本号从 `package.json` 读，不再在 `mcp.ts` 里另写一份 |
+| 14 | 98f6835 | MCP 服务器报告的版本号从 `package.json` 读，不再在 `mcp.ts` 里另写一份 |
+| 15 | a5bd4b6 | `ZHIWO_CAPTURE_OFF` 只在 `captureOffByEnv()` 读一次（原来三处） |
+| 16 | 本次 | 测试文件原来不做类型检查（构建排除了它们，vitest 只剥类型不检查）。新增 `tsconfig.test.json`，CI 多跑一步 `tsc -p tsconfig.test.json`；现有 4 处类型错误已修 |
 
 ## 独立复审
 

@@ -29,6 +29,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      # Tests are not part of the build; type-check them too (vitest strips types without checking).
+      - run: npx tsc -p tsconfig.test.json
       # No model is configured in CI: tests use fake LLM / embedding implementations and never reach the network.
       - run: npm test
       - name: Scale test (10,000 records)

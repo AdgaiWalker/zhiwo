@@ -2,7 +2,7 @@
  * skillMdService — SKILL.md parsing / serialization / injection scanning
  * (SKILL_ROUTING.md §3, §5.4). Pure functions, no DB.
  */
-import { describe, it, expect, test } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   buildSkillMd,
   parseFrontmatterBlock,

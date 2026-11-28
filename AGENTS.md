@@ -107,6 +107,7 @@ nowhere else; a test fails if one is missing there.
 npm install
 npm run build        # tsc -b, 0 errors required
 npm test             # vitest; CLI tests run the built dist, so build first
+npx tsc -p tsconfig.test.json   # type-check the tests (vitest does not); CI runs it
 npm run eval         # extraction sample set against a REAL configured LLM; not part of CI
 ZHIWO_PERF=1 npx vitest run packages/core/src/perf.test.ts   # 10k-record scale test (CI runs it on Ubuntu)
 ```

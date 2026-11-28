@@ -73,7 +73,7 @@ describe('a card splits into regions only when it can afford them', () => {
 
   it('sheds regions it cannot show readably, and says how many it is hiding', () => {
     // A small card — the LoCoMo shape, 24 cards sharing one page.
-    const body = buildServedBody(sixRegions, 470);
+    const body = buildServedBody(sixRegions, 470)!;
     expect(body).not.toBeNull();
     expect(body.text).toMatch(/6 matched regions in this document; showing [12]\b/);
     // Whatever it shows is a window a human could read, not a 266-character shard.
@@ -84,7 +84,7 @@ describe('a card splits into regions only when it can afford them', () => {
 
   it('shows them all when the card is big enough — the aggregation contract still holds', () => {
     // A large card — the LongMemEval shape, 5 cards sharing the page.
-    const body = buildServedBody(sixRegions, 2400);
+    const body = buildServedBody(sixRegions, 2400)!;
     expect(body).not.toBeNull();
     expect(body.text).toMatch(/6 matched regions in this document; showing 6\b/);
   });

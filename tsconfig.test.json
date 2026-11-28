@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "sourceMap": false,
+    "baseUrl": ".",
+    "paths": {
+      "@zhiwo/core": ["packages/core/src/index.ts"],
+      "@zhiwo/server": ["packages/server/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src/**/*.test.ts", "test/**/*.ts"]
+}
