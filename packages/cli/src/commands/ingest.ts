@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Vault, pipelineStatus, extract, isLlmConfigured, compileSession } from '@zhiwo/core';
+import { Vault, pipelineStatus, isLlmConfigured, compileSession } from '@zhiwo/core';
 import { backfillCommand, captureCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
 import { fail, openVault, readStdin, selfLaunch, print, type Command, type Ctx } from '../command.js';
 

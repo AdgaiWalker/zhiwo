@@ -1,9 +1,6 @@
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, extract, isLlmConfigured, recall, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText } from '@zhiwo/core';
-import { TARGETS, connect, type Target } from '../connect.js';
+import { LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText } from '@zhiwo/core';
+import { TARGETS, connect, installedTargets, type Target } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
 import { fail, openVault, selfLaunch, type Command, type Ctx } from '../command.js';
@@ -18,11 +15,7 @@ function initCmd({ home }: Ctx): void {
 function connectCmd({ o, rest, home }: Ctx): void {
   if (o.remote) { console.log(remoteGuide((o.url ?? 'http://127.0.0.1:8787').replace(/\/+$/, ''))); return; }
   if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-  // `all` = the tools installed here; Gemini CLI only when it has a config directory.
-  const wanted = rest.includes('all')
-    ? TARGETS.filter((t) => (t !== 'gemini-cli' || existsSync(join(homedir(), '.gemini')))
-      && (t !== 'dsh' || existsSync(process.env.DSH_HOME || join(homedir(), '.dsh'))))
-    : rest;
+    const wanted: string[] = rest.includes('all') ? installedTargets() : rest;
   // The dsh plugin ships next to this CLI (workspace) or as an installed package.
   const dshPluginPath = (() => {
     try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }

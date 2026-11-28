@@ -22,6 +22,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo init                         创建资料库（默认 ~/zhiwo，可用 --home 或 ZHIWO_HOME 指定）
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
   zhiwo context [--client c] [--cwd dir]  预览会话开始时 AI 会看到什么
+  zhiwo me | now                     分别预览「你是谁」和「当下」两部分
   zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
   zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]
   zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）

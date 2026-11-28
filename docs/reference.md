@@ -361,6 +361,11 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `ZHIWO_DEBUG=1` | 钩子出错时把错误打到标准错误 |
 | `ZHIWO_CAPTURE_OFF=1` | 不采集会话 |
 | `ZHIWO_NO_SPAWN=1` | 钩子不启动后台进程（测试用，或想自己手动跑 `zhiwo process`） |
+| `ZHIWO_BIN` / `ZHIWO_NODE` | 只对 DeepSeek Harness 插件有效：覆盖 `zhiwo connect dsh` 写进插件配置的 CLI 路径和 Node 路径 |
+| `DSH_HOME` | DeepSeek Harness 的配置目录，默认 `~/.dsh`。`zhiwo connect dsh` 往这里写，`connect all` 只在它存在时包括 dsh |
+| `ZHIWO_TOKEN` | Zhiwo 自己不读。`zhiwo connect --remote` 和 `zhiwo export` 生成的脚本示例用它放 `zhiwo token create` 给的 token |
+| `ZHIWO_PERF=1` | 开发用：运行 1 万条记录的规模测试 |
+| `EXTRACTION_GUARD_MIN_JACCARD` / `EXTRACTION_GUARD_MIN_JACCARD_CJK` | 矛盾检测里「两条记录在说同一件事」的词重合下限，取值在 (0,1) 之间，默认 0.5 / 0.1。名字沿用自前身项目 |
 
 ## 命令
 

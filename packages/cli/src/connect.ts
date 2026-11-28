@@ -171,7 +171,7 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
  * which is fine: ours only writes a queue file.
  */
 function connectGemini(l: Launch, dryRun: boolean): Change[] {
-  const file = join(homedir(), '.gemini', 'settings.json');
+  const file = join(geminiHomeDir(), 'settings.json');
   const doc = readJson(file);
   const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>;
   servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: false };
@@ -198,8 +198,19 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
 const DSH_BEGIN = '# zhiwo:begin — written by `zhiwo connect dsh`; edit outside these markers';
 const DSH_END = '# zhiwo:end';
 
+const dshHomeDir = (): string => process.env.DSH_HOME || join(homedir(), '.dsh');
+const geminiHomeDir = (): string => join(homedir(), '.gemini');
+
+/**
+ * What `connect all` means: every target, except the ones that only make sense
+ * when their tool has a config directory here (Gemini CLI, DeepSeek Harness).
+ */
+export function installedTargets(): Target[] {
+  return TARGETS.filter((t) => (t !== 'gemini-cli' || existsSync(geminiHomeDir())) && (t !== 'dsh' || existsSync(dshHomeDir())));
+}
+
 function connectDsh(l: Launch, dryRun: boolean, pluginPath: string): Change[] {
-  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
+  const dshHome = dshHomeDir();
   const patch = join(dshHome, 'cordis.patch.yml');
   const existing = existsSync(patch) ? readFileSync(patch, 'utf8') : '';
   const without = existing.replace(new RegExp(`\\n?${DSH_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${DSH_END}\\n?`), '\n').trimEnd();

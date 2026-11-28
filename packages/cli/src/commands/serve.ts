@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import { Vault, isLlmConfigured } from '@zhiwo/core';
 import { spawnWorker } from '../ops.js';
 import { exportCommand, serveCommand, tokenCommand } from '../remote.js';
