@@ -70,27 +70,52 @@ zhiwo reindex
 | 依据 `basis` | `stated` 你说过（默认）· `corrected` 你纠正过 · `observed` 观察到 · `inferred` 推断 |
 | 稳定性 `stability` | `permanent` · `slow` · `medium` · `fast`，决定多久没有新依据就开始淡出 |
 
-## 语义检索（嵌入模型）
+## 模型配置（可选，由你自己填）
 
-没有配置时，`recall` 只按关键词查找：字面对不上就找不到。配置一个嵌入模型后，关键词和向量两路各自找候选再合并，换个说法、中英文混用也能找到；写入时也能发现「意思相同但用词不同」的已有记录。
+Zhiwo 不绑定任何模型厂商，只做接口兼容。两类模型都是可选的，不配也能用：
 
-在 `~/zhiwo/.zhiwo/.env` 里写入（这个文件不会进 git）：
+| 模型 | 用来做什么 | 不配置时 |
+| --- | --- | --- |
+| LLM | 从对话里抽取记录、判断和已有记录是相同 / 矛盾 / 补充、拆分导入的记忆 | `remember` / `recall` / 会话注入照常；`extract` 不可用；`import` 按行拆分 |
+| 嵌入模型 | 语义检索：换个说法、中英文混用也能找到；写入时发现「意思相同、用词不同」的已有记录 | `recall` 只按关键词查找 |
+
+配置写在 `~/zhiwo/.zhiwo/.env`（这个文件不会进 git；同名环境变量优先）：
 
 ```bash
-ZHIWO_EMBED_API_KEY=你的 key
-ZHIWO_EMBED_BASE_URL=https://api.openai.com/v1     # 任何 OpenAI 兼容地址；百炼是 https://dashscope.aliyuncs.com/compatible-mode/v1
-ZHIWO_EMBED_MODEL=text-embedding-3-small           # 百炼可用 text-embedding-v4
+# LLM：anthropic、gemini，或 openai（表示任何 OpenAI 兼容的 /chat/completions 接口，包括本地模型）
+ZHIWO_LLM_PROVIDER=openai
+ZHIWO_LLM_API_KEY=...
+ZHIWO_LLM_MODEL=...
+ZHIWO_LLM_BASE_URL=...        # 可选：兼容接口或本地服务的地址
+
+# 嵌入模型：任何 OpenAI 兼容的 /embeddings 接口
+ZHIWO_EMBED_API_KEY=...
+ZHIWO_EMBED_BASE_URL=...
+ZHIWO_EMBED_MODEL=...
 ```
 
 ```bash
-zhiwo embed        # 查看配置，并为已有记录补建向量
+zhiwo status       # 查看两类模型是否配置好
+zhiwo embed        # 为已有记录补建向量
 ```
 
-- **会发给云端的内容**：每条记录的标题、正文和标签，以及每次查询的文字。`vault` 级记录永远不发送。
-- 向量存在 `.zhiwo/vectors.sqlite`，只是缓存：可以删，换模型后会自动重建（会重新调用接口）。
-- 接口出错时自动退回关键词查找，并在结果里说明。
-- 会话开始时的注入不经过检索，不受影响，也不会联网。
-- 想完全本地：把 `ZHIWO_EMBED_BASE_URL` 指向本机的 OpenAI 兼容服务（例如 Ollama 的 `http://localhost:11434/v1`），不需要 key。
+- **会发给模型服务的内容**：抽取时是你交给它的那段对话和相关的已有记录；嵌入时是每条记录的标题、正文、标签和每次查询的文字。`vault` 级记录永远不发给嵌入接口。
+- 本机地址（`http://localhost…`）不需要 key，可以完全本地运行。
+- 向量存在 `.zhiwo/vectors.sqlite`，只是缓存：可以删，换模型后自动重建。
+- 模型接口出错时：检索退回关键词并在结果里说明；写入不依赖网络。
+- 会话开始时的注入不经过任何模型，不联网。
+
+### 抽取和导入
+
+```bash
+zhiwo extract 对话.txt [--space work] [--date 2026-11-20] [--dry-run]   # 也可以用 - 从标准输入读
+zhiwo import chatgpt-memory.txt --from chatgpt                          # 或 claude / text
+zhiwo inbox                                                             # 抽取产生的假设和冲突在这里处理
+```
+
+抽取时每条候选都要带一句原文引句。模型说「用户说过」但引不出原话的，自动降为推断（假设）。替代旧记录需要同时满足四个条件：模型判定为更新、引句能在原文里找到、引句里有纠正措辞、和旧记录确实在说同一件事；否则只记为冲突，由你裁决。
+
+每个空间可以放一份 `spaces/<空间>/guide.md`，告诉抽取模型在这里什么值得记。
 
 ## MCP 工具
 
@@ -100,6 +125,7 @@ zhiwo embed        # 查看配置，并为已有记录补建向量
 | `get_context` | `now.md` + 当前项目的约定 / 决定 / 事实 + 最近更新 |
 | `recall` | 关键词 + 语义查找，可按维度、空间、场合过滤 |
 | `remember` | 记一条，并说明依据；返回相似记录和冲突提示 |
+| `extract_memories` | 把一段对话交给抽取模型，拆成多条并与已有记录比对（需要配置 LLM） |
 | `reinforce` | 给已有记录加一条依据，或标记用户已确认 |
 | `forget` | 软删除，或标记为「错的」并让依赖它的记录待复核 |
 

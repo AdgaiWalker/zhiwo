@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, Vault, VectorCache, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, servedFilter, standing, type Item,
 } from '@zhiwo/core';
@@ -28,6 +28,9 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo confirm <id>                 确认一条记录是对的
   zhiwo retract <id>                 这条记录是错的
   zhiwo forget <id> [--hard]
+  zhiwo extract <文件|-> [--space s] [--date YYYY-MM-DD] [--dry-run]   用 LLM 从对话或文字里抽取记录
+  zhiwo import <文件|-> --from chatgpt|claude|text [--space s] [--dry-run]   导入其他 AI 工具里的记忆
+  zhiwo status                       查看 LLM 和嵌入模型的配置
   zhiwo reindex                      重建索引
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
@@ -64,6 +67,8 @@ async function main(argv: string[]): Promise<void> {
       basis: { type: 'string' },
       kind: { type: 'string' },
       context: { type: 'string' },
+      from: { type: 'string' },
+      date: { type: 'string' },
       'applies-to': { type: 'string', multiple: true },
       hard: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -233,14 +238,81 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
 
+    case 'status': {
+      const vault = Vault.open(home);
+      const live = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 });
+      console.log(`资料库    ${home}（${live.length} 条记录）`);
+      console.log(`配置文件  ${home}/.zhiwo/.env（不进 git；环境变量优先）\n`);
+      const provider = LLM_CONFIG.provider;
+      console.log(`LLM（抽取、导入、归纳）  ${isLlmConfigured() ? `已配置：${provider}${LLM_CONFIG.model ? ` / ${LLM_CONFIG.model}` : '（默认模型）'}${LLM_CONFIG.baseUrl ? ` @ ${LLM_CONFIG.baseUrl}` : ''}` : '未配置'}`);
+      if (!isLlmConfigured()) {
+        console.log('  ZHIWO_LLM_PROVIDER=anthropic | openai | gemini     # openai 表示任何 OpenAI 兼容接口');
+        console.log('  ZHIWO_LLM_API_KEY=…');
+        console.log('  ZHIWO_LLM_MODEL=…                                  # 可选');
+        console.log('  ZHIWO_LLM_BASE_URL=…                               # 可选：兼容接口或本地模型的地址');
+        console.log('  没有 LLM 时：remember / recall / 注入照常可用；extract 不可用，import 按行拆分。');
+      }
+      const ecfg = embedConfigFromEnv();
+      console.log(`\n嵌入模型（语义检索）     ${ecfg ? `已配置：${embedderFromEnv()!.id}` : '未配置'}`);
+      if (!ecfg) {
+        console.log('  ZHIWO_EMBED_API_KEY=…');
+        console.log('  ZHIWO_EMBED_BASE_URL=…                             # 任何 OpenAI 兼容的 /embeddings 地址');
+        console.log('  ZHIWO_EMBED_MODEL=…');
+        console.log('  没有嵌入模型时：recall 只按关键词查找。');
+      }
+      return;
+    }
+
+    case 'extract': {
+      const src = rest[0];
+      if (!src) fail('zhiwo extract <文件|-> ，- 表示从标准输入读');
+      const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
+      const vault = Vault.open(home);
+      if (!isLlmConfigured()) fail('抽取需要 LLM。运行 zhiwo status 查看怎么配置。');
+      const p = resolveProject(resolve(o.cwd ?? process.cwd()));
+      const space = o.space ?? p?.space ?? 'personal';
+      const referenceDate = o.date ? new Date(o.date) : new Date();
+      if (Number.isNaN(referenceDate.getTime())) fail('--date 需要 YYYY-MM-DD');
+      const r = await extract(vault, body, {
+        space, source: 'user', sourceRef: `file:${src === '-' ? 'stdin' : src}:${new Date().toISOString().slice(0, 10)}`,
+        referenceDate, guide: vault.readGuide(space), embedder: embedderFromEnv(), dryRun: Boolean(o['dry-run']),
+      });
+      const label: Record<string, string> = {
+        created: '新增', reinforced: '加依据', superseded: '替代', conflict: '冲突', duplicate: '重复', preview: '预览',
+      };
+      for (const x of r.outcomes) {
+        console.log(`[${label[x.action]}${x.item?.status === 'hypothesis' ? '·假设' : ''}] ${x.candidate.content}  〔${x.candidate.facet} · ${x.candidate.basis}〕${x.item ? ` ${x.item.id}` : ''}${x.target ? ` → ${x.target.id}` : ''}`);
+      }
+      console.log(o['dry-run'] ? `\n预览 ${r.outcomes.length} 条，未写入（${space}）。`
+        : `\n写入 ${r.created} 条到 ${space}（${r.hypotheses} 条假设），加依据 ${r.reinforced}，替代 ${r.superseded}，冲突 ${r.conflicts}，重复 ${r.duplicates}。${r.hypotheses || r.conflicts ? ' 用 zhiwo inbox 查看待处理的。' : ''}`);
+      return;
+    }
+
+    case 'import': {
+      const src = rest[0];
+      const from = o.from ?? 'text';
+      if (!src) fail('zhiwo import <文件|-> --from chatgpt|claude|text');
+      if (!['chatgpt', 'claude', 'text'].includes(from)) fail('--from 可选：chatgpt, claude, text');
+      const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
+      const vault = Vault.open(home);
+      const space = o.space ?? 'personal';
+      const parsed = await parseImport(from as never, body);
+      console.log(`${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行 / 段落拆分（未配置 LLM）'}：${parsed.drafts.length} 条`);
+      if (o['dry-run']) {
+        for (const d of parsed.drafts) console.log(`  - 〔${d.facet}〕${d.content.replace(/\s+/g, ' ').slice(0, 120)}`);
+        console.log('预览，未写入。');
+        return;
+      }
+      const r = await importDrafts(vault, parsed.drafts, { source: from as never, space, embedder: embedderFromEnv() });
+      console.log(`已导入 ${r.created.length} 条到 ${space}，跳过重复 ${r.duplicates} 条。`);
+      return;
+    }
+
     case 'embed': {
       const vault = Vault.open(home);
       const cfg = embedConfigFromEnv();
       if (!cfg) {
-        console.log(`语义检索未开启。在 ${home}/.zhiwo/.env 里写入（该文件不会进 git）：\n`);
-        console.log('  ZHIWO_EMBED_API_KEY=你的 key');
-        console.log('  ZHIWO_EMBED_BASE_URL=https://api.openai.com/v1        # 或其他 OpenAI 兼容地址，如百炼 https://dashscope.aliyuncs.com/compatible-mode/v1');
-        console.log('  ZHIWO_EMBED_MODEL=text-embedding-3-small              # 百炼可用 text-embedding-v4');
+        console.log('语义检索未开启。运行 zhiwo status 查看怎么配置嵌入模型。');
         return;
       }
       const embedder = embedderFromEnv()!;

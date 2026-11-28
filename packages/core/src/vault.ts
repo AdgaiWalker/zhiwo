@@ -53,6 +53,8 @@ export interface RememberInput {
   validFrom?: string;
   /** Id of an item this one replaces; the old one is end-dated, not deleted. */
   supersedes?: string;
+  /** Ids this record is known to disagree with (e.g. an LLM `updates` tag that failed the evidence gates). */
+  conflictsWith?: string[];
   source: string;
 }
 
@@ -219,6 +221,15 @@ export class Vault {
     }
   }
 
+  /** The user's extraction guidance for a space (`spaces/<space>/guide.md`), if any. */
+  readGuide(space: string): string {
+    try {
+      return stripPrivate(readFileSync(join(this.root, 'spaces', space, 'guide.md'), 'utf8')).slice(0, 4000);
+    } catch {
+      return '';
+    }
+  }
+
   private pathFor(item: Item): string {
     return join(this.root, 'spaces', item.space, item.facet, `${item.id}.md`);
   }
@@ -303,7 +314,10 @@ export class Vault {
         && !seenIds.has(h.item.id) && seenIds.add(h.item.id))
       .slice(0, 5)
       .map((h) => ({ ...h, verdict: judgeAgainstNeighbour(body, h.item.body) }));
-    item.conflicts = similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id);
+    item.conflicts = [...new Set([
+      ...(input.conflictsWith ?? []).filter((id) => id !== input.supersedes && !!this.index.get(id)),
+      ...similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id),
+    ])];
 
     this.write(item, this.pathFor(item));
     let flagged: string[] = [];

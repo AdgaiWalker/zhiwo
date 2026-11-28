@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  embedderFromEnv, hybridRecall, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
+  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -12,6 +12,7 @@ export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。
 - 用户明确表达偏好、做出决定、或说「记住」时，调用 remember（basis=stated）；用户纠正你时用 basis=corrected。
 - 你从用户的做法里看到的（basis=observed）或你自己的归纳（basis=inferred）也可以记，但它们只是假设：在有第二个独立依据或用户确认之前不会被当真。再次看到同一件事时用 reinforce 给已有记录加依据，不要重复新建。
+- 一段对话里有不少值得记的内容时（或用户说「把这次聊的记一下」），把对话原文交给 extract_memories，由它拆成多条并和已有记录比对；零散的一两条用 remember。
 - 不要记录一次性的闲聊。只在某个场合成立的内容，用 applies_to 标明（如 coding、writing/twitter）。
 - 新信息和已有记录矛盾时，用 remember 的 supersedes 替代旧记录，而不是新增一条。
 - 工程项目的约定和决定写到 projects/<slug> 空间；个人内容写到 personal；职业身份和工作方式写到 work。
@@ -160,6 +161,49 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       return text(lines.join('\n'));
     } catch (err) {
       return fail((err as Error).message);
+    }
+  });
+
+  server.registerTool('extract_memories', {
+    title: 'Extract memories from a conversation',
+    description: '把一段对话或文字交给 Zhiwo 的抽取模型，拆成多条记录：自动判断维度和依据类型、与已有记录比对（相同的加依据、矛盾的记为冲突或在证据充分时替代）。需要用户配置了 LLM；未配置时会说明，改用 remember 逐条记录。',
+    inputSchema: {
+      text: z.string().min(20).max(240_000).describe('对话原文（保留用户的原话），或一段关于用户的文字'),
+      space: z.string().optional().describe('写入的空间；不填时在 git 仓库内默认当前项目，否则 personal'),
+      date: z.string().optional().describe('这段对话发生的日期（YYYY-MM-DD），用于换算「昨天」「上周」；不填为今天'),
+      dry_run: z.boolean().optional().describe('只预览会记下什么，不写入'),
+    },
+  }, async ({ text: body, space: wanted, date, dry_run }) => {
+    if (!policy.write) return fail(`客户端 ${client} 没有写入权限。`);
+    if (!isLlmConfigured()) {
+      return fail('用户还没有配置抽取用的 LLM（见 `zhiwo status`）。请改用 remember 把重要的内容逐条记下。');
+    }
+    const space = wanted ?? project()?.space ?? 'personal';
+    if (!policyCovers(policy, space, 'fact')) return fail(`客户端 ${client} 不能写入 ${space}。`);
+    try {
+      const referenceDate = date ? new Date(date) : new Date();
+      const r = await extract(vault, body, {
+        space, sourceRef: sessionRef, source: `agent:${client}`, embedder, dryRun: dry_run,
+        referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
+        guide: vault.readGuide(space),
+      });
+      const ids = r.outcomes.map((o) => o.item?.id).filter((x): x is string => !!x);
+      if (!dry_run) vault.receipt({ client, tool: 'extract_memories', ids });
+      if (!r.outcomes.length) return text('没有抽取到值得长期记住的内容。');
+      const label: Record<string, string> = {
+        created: '新增', reinforced: '加依据', superseded: '替代旧记录', conflict: '与已有记录冲突', duplicate: '重复，跳过', preview: '预览',
+      };
+      const lines = r.outcomes.map((o) => {
+        const status = o.item?.status === 'hypothesis' ? '（假设，待佐证）' : '';
+        const rel = o.target ? ` → ${o.target.id}` : '';
+        return `- [${label[o.action]}${status}] ${o.candidate.content}〔${o.candidate.facet} · ${o.candidate.basis}〕${o.item ? ` (${o.item.id})` : ''}${rel}`;
+      });
+      const summary = dry_run ? `预览：${r.outcomes.length} 条候选，未写入。`
+        : `写入 ${r.created} 条（其中 ${r.hypotheses} 条为假设），加依据 ${r.reinforced} 条，替代 ${r.superseded} 条，冲突 ${r.conflicts} 条，重复 ${r.duplicates} 条。`;
+      return text([summary, ...lines, r.conflicts ? '有冲突的记录请向用户确认哪条是对的。' : ''].filter(Boolean).join('\n'));
+    } catch (err) {
+      if (err instanceof LlmNotConfiguredError) return fail(err.message);
+      return fail(`抽取失败：${(err as Error).message}。可以改用 remember 逐条记录。`);
     }
   });
 

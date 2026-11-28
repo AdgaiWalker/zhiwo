@@ -121,7 +121,7 @@ describe('mcp server over stdio', () => {
     try {
       expect(client.getInstructions()).toContain('Zhiwo');
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(['forget', 'get_context', 'get_me', 'recall', 'reinforce', 'remember']);
+      expect(tools).toEqual(['extract_memories', 'forget', 'get_context', 'get_me', 'recall', 'reinforce', 'remember']);
 
       const saved = await client.callTool({
         name: 'remember', arguments: { content: '写推特时喜欢用短句和反问', facet: 'voice' },

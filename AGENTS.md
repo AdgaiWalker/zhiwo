@@ -25,6 +25,12 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   (embedder, text hash). `vault`-visibility records are never sent to an embedding API. Keyword and vector
   lanes produce candidates independently (RRF); no absolute similarity thresholds. Any embedding failure
   degrades to keyword search and is reported in the result — a write never depends on the network.
+- **No vendor lock-in; models are optional.** LLM and embedding providers are whatever the user configures
+  (`ZHIWO_LLM_*`, `ZHIWO_EMBED_*`, in the environment or the vault's `.zhiwo/.env`). Never hard-code a
+  provider, never read or print a key, and keep every feature usable (or clearly unavailable) without one.
+- **Extraction is untrusted input.** The conversation is fenced with a nonce; a candidate claiming the user
+  said something must quote it or is downgraded to an inference; a supersede executes only through the four
+  evidence gates in `extract.ts`, otherwise it is recorded as a conflict.
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -38,13 +44,16 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
   Kernel (`delivery.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
-  `lib/embedClient.ts`).
+  `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
+  import services).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
   `contradictionGuards`, `serving` (budget planner), `skillMd`, `repoKey`, `llmClient` (rewritten on `fetch`).
   Keep their behaviour and tests intact; adapt at the call site.
-- `packages/server` — MCP server (stdio): `get_me`, `get_context`, `recall`, `remember`, `reinforce`, `forget`.
+- `packages/server` — MCP server (stdio): `get_me`, `get_context`, `recall`, `remember`,
+  `extract_memories`, `reinforce`, `forget`.
 - `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
-  `confirm`, `retract`, `forget`, `reindex`, `embed`, `mcp`, `hook session-start`.
+  `confirm`, `retract`, `forget`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
+  `hook session-start`.
 
 ## Commands
 
