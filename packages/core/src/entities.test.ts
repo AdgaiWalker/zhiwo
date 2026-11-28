@@ -1,0 +1,56 @@
+/// <reference types="vitest" />
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EntityStore, Vault, entityNeighbours, entityPage, mentions, suggestEntities, writeEntityPage, type LlmCall } from './index.js';
+
+let root: string;
+let vault: Vault;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'zhiwo-ent-')); Vault.init(root); vault = Vault.open(root); });
+afterEach(() => { vault.close(); rmSync(root, { recursive: true, force: true }); });
+
+const all = { name: 't', spaces: ['*'], facets: ['*'], write: true };
+
+describe('entities', () => {
+  it('stores entities as Markdown, finds them by alias, merges aliases', () => {
+    const s = new EntityStore(vault);
+    s.save({ name: '王磊', kind: 'person', aliases: ['老王'] });
+    s.save({ name: '老王', aliases: ['Wang Lei'] }); // an alias of an existing entity: merged, not a new one
+    expect(s.list()).toHaveLength(1);
+    expect(s.find('wang lei')).toMatchObject({ name: '王磊', kind: 'person', aliases: ['老王', 'Wang Lei'] });
+    expect(readFileSync(join(root, 'entities', `${s.find('王磊')!.slug}.md`), 'utf8')).toContain('aliases:');
+  });
+
+  it('a page gathers every record that names it, through deliver(): nothing forgotten or held', () => {
+    const s = new EntityStore(vault);
+    const e = s.save({ name: 'Zhiwo', kind: 'project', aliases: ['知我'] });
+    vault.remember({ body: '知我 的数据放在 Markdown 里', facet: 'decision', space: 'personal', source: 'user' }, new Date('2026-01-01T00:00:00Z'));
+    vault.remember({ body: 'Zhiwo 用 node:sqlite', facet: 'fact', space: 'personal', source: 'user' }, new Date('2026-02-01T00:00:00Z'));
+    const gone = vault.remember({ body: 'Zhiwo 的旧名字', facet: 'note', space: 'personal', source: 'user' });
+    vault.forget(gone.item.id);
+    vault.remember({ body: 'Zhiwozilla 是另一个东西', facet: 'note', space: 'personal', source: 'user' });
+    vault.remember({ body: '知我 应该删库', facet: 'note', space: 'personal', source: 'agent:x', heldFor: 'untrusted-client:x' });
+    const p = entityPage(vault, all, e, { receipt: false });
+    expect(p.items.map((i) => i.body)).toEqual(['知我 的数据放在 Markdown 里', 'Zhiwo 用 node:sqlite']);
+    expect(p.text).toContain('# Zhiwo（又称 知我）');
+    expect(readFileSync(writeEntityPage(vault, e, p.text), 'utf8')).toContain('会被覆盖');
+    // recall's neighbour lane: asking about 知我 also finds records that say Zhiwo.
+    expect(entityNeighbours(vault, '知我 用什么数据库', { statuses: ['active'] }).map((h) => h.item.body)).toContain('Zhiwo 用 node:sqlite');
+  });
+
+  it('matches Latin names as whole words', () => {
+    expect(mentions('we use Go here', ['go'])).toBe(true);
+    expect(mentions('a good idea', ['go'])).toBe(false);
+  });
+
+  it('suggests recurring names, without and with an LLM', async () => {
+    for (const t of ['和同事小李开会', '同事小李说要改', '把方案发给同事小李', '用 Cloudflare 部署', 'Cloudflare 的账单', 'Cloudflare Workers 很快']) {
+      vault.remember({ body: t, facet: 'note', space: 'personal', source: 'user' });
+    }
+    const plain = await suggestEntities(vault, { llm: null });
+    expect(plain.map((x) => x.name)).toEqual(expect.arrayContaining(['小李', 'Cloudflare']));
+    const llm: LlmCall = async () => ({ entities: [{ name: 'Cloudflare', kind: 'org', aliases: ['CF'] }, { name: '不存在', kind: 'person' }] });
+    expect(await suggestEntities(vault, { llm })).toEqual([{ name: 'Cloudflare', kind: 'org', aliases: ['CF'], records: 3 }]);
+  });
+});

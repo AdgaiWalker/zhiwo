@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
@@ -46,6 +46,8 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
                                      从你自己写的话统计语言风格；--write 存成风格卡，--accept 把选中的原句作为样本给 AI
   zhiwo skill [list|proposed|show|add|approve|reject|rm|search] [名字|文件|目录]
                                      技能库：你做某类事的固定步骤（SKILL.md）。AI 写的只是提议，你批准后才生效
+  zhiwo entity [list|add <名字> [--kind person|project|tool|place|org|topic] [--alias 别名]|show <名字> [--write]|rm|suggest]
+                                     人物、项目、工具等实体：别名合并，一页看到所有相关记录
   zhiwo doctor [--fix]               健康检查：冲突、积压、断掉的关联、失败的抽取和采集、模型配置
   zhiwo reindex                      重建索引
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
@@ -152,6 +154,7 @@ async function main(argv: string[]): Promise<void> {
       fix: { type: 'boolean' },
       write: { type: 'boolean' },
       accept: { type: 'string' },
+      alias: { type: 'string', multiple: true },
       host: { type: 'string' },
       'public-url': { type: 'string' },
       out: { type: 'string' },
@@ -372,6 +375,45 @@ async function main(argv: string[]): Promise<void> {
       if (sub === 'reject') { store.remove(arg, 'proposed'); console.log(`已拒绝 ${arg}。`); return; }
       if (sub === 'rm') { store.remove(arg); console.log(`已删除技能 ${arg}（旧版本留在 skills/<名字>/.history/）。`); return; }
       fail('zhiwo skill [list|proposed|show|add|approve|reject|rm|search]');
+      return;
+    }
+
+    case 'entity': case 'entities': {
+      const vault = openVault(home);
+      const store = new EntityStore(vault);
+      const [sub = 'list', ...names] = rest;
+      const name = names.join(' ').trim();
+      if (sub === 'list') {
+        const list = store.list();
+        if (!list.length) { console.log('还没有实体。zhiwo entity suggest 看看记录里常提到谁，或 zhiwo entity add <名字>。'); return; }
+        for (const e of list) console.log(`${e.name.padEnd(16)} ${e.kind.padEnd(8)} ${e.aliases.join('、')}`);
+        return;
+      }
+      if (sub === 'suggest') {
+        const s = await suggestEntities(vault);
+        if (!s.length) { console.log('没有发现反复出现、还不是实体的名字。'); return; }
+        console.log('记录里反复出现的名字（加入：zhiwo entity add <名字> --kind …）：');
+        for (const x of s) console.log(`  ${x.name.padEnd(16)} ${x.kind.padEnd(8)} ${x.records} 条记录${x.aliases.length ? `  别名：${x.aliases.join('、')}` : ''}`);
+        return;
+      }
+      if (!name) fail(`zhiwo entity ${sub} <名字>`);
+      if (sub === 'add') {
+        const kind = o.kind as string | undefined;
+        if (kind && !(ENTITY_KINDS as readonly string[]).includes(kind)) fail(`--kind 只能是 ${ENTITY_KINDS.join(' / ')}`);
+        const e = store.save({ name, kind: kind as never, aliases: (o.alias ?? []).flatMap((a) => a.split(/[,，、]/)) });
+        console.log(`已保存实体 ${e.name}（${e.kind}）${e.aliases.length ? `，别名：${e.aliases.join('、')}` : ''}。笔记写在 entities/${e.slug}.md。`);
+        return;
+      }
+      if (sub === 'rm') { store.remove(name); console.log(`已删除实体 ${name}（记录本身不受影响）。`); return; }
+      if (sub === 'show') {
+        const e = store.find(name);
+        if (!e) fail(`没有实体 ${name}`);
+        const p = entityPage(vault, vault.policy(client), e!, { receipt: false, budgetTokens: 1_000_000 });
+        console.log(p.text);
+        if (o.write) console.log(`\n已写入 ${writeEntityPage(vault, e!, p.text)}`);
+        return;
+      }
+      fail('zhiwo entity [list|add|show|rm|suggest]');
       return;
     }
 

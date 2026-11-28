@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
   LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
-  redact, rememberSemantic, renderItem, resolveProject, SkillStore, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
+  redact, rememberSemantic, renderItem, resolveProject, SkillStore, EntityStore, entityNeighbours, entityPage, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -126,8 +126,11 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       return text([DATA_NOTICE, `以下是 ${as_of} 那时成立的记录：`,
         d.items.map((i) => `${renderItem(i, { max: 1200, now })} [${i.space} · ${i.facet}]`).join('\n')].join('\n\n'));
     }
-    const r = await hybridRecall(vault, q.query, servedFilter(policy, { facets, spaces, limit: limit ?? 8 }), embedder);
-    const d = deliver(vault, policy, r.hits, { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
+    const filter = servedFilter(policy, { facets, spaces, limit: limit ?? 8 });
+    const r = await hybridRecall(vault, q.query, filter, embedder);
+    // Entity neighbours: a query naming a known entity also finds records that use its other names.
+    const neighbours = entityNeighbours(vault, q.query, filter).slice(0, limit ?? 8);
+    const d = deliver(vault, policy, [...r.hits, ...neighbours], { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
     // Degradation is part of the answer, not a log line: the model should know a miss may be a keyword miss.
     const note = r.degraded ? '（语义检索暂时不可用，本次只按关键词查找；换几个关键词可能找到更多。）'
       : !embedder ? '' : r.pending ? `（还有 ${r.pending} 条记录没有建立语义索引，结果可能不全。）` : '';
@@ -365,6 +368,18 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   });
 
   const skills = new SkillStore(vault);
+
+  server.registerTool('get_entity', {
+    title: 'Everything about one person, project or thing',
+    description: '取出用户记录里关于某个人、项目、工具或地方的全部内容（按别名合并，按时间排列）。用户提到一个具体的人或项目时使用。',
+    inputSchema: { name: z.string().min(1).describe('名字或别名') },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, async ({ name }) => {
+    const e = new EntityStore(vault).find(name);
+    if (!e) return text(`Zhiwo 里没有名为「${name}」的实体。可以改用 recall 按关键词查。`);
+    const p = entityPage(vault, policy, e);
+    return text(`${DATA_NOTICE}\n\n${p.text}`);
+  });
 
   server.registerTool('find_skills', {
     title: 'Find the user\'s skills',
