@@ -68,6 +68,7 @@ export function parseItem(text: string, space: string): Item | null {
     appliesTo: strList(data.applies_to),
     evidence: parseEvidence(data.evidence),
     conflicts: strList(data.conflicts),
+    heldFor: str(data.held_for),
     needsReview: data.needs_review === true ? true : undefined,
     source: str(data.source) ?? 'user',
     confidence: typeof data.confidence === 'number' ? data.confidence : undefined,
@@ -106,6 +107,7 @@ export function serializeItem(item: Item): string {
     });
   }
   if (item.conflicts.length) data.conflicts = item.conflicts;
+  if (item.heldFor) data.held_for = item.heldFor;
   if (item.needsReview) data.needs_review = true;
   if (item.confidence !== undefined) data.confidence = item.confidence;
   if (item.confirmedAt) data.confirmed_at = item.confirmedAt;

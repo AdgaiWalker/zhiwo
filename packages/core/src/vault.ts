@@ -4,6 +4,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, PROMOTE_AT_EVIDENCE } from './lifecycle.js';
@@ -24,8 +25,8 @@ export function defaultHome(): string {
 export interface VaultConfig {
   version: 1;
   /** Per-client read/write policy; clients not listed get `defaultPolicy`. */
-  clients: Record<string, Omit<ClientPolicy, 'name'>>;
-  defaultPolicy: Omit<ClientPolicy, 'name'>;
+  clients: Record<string, ClientConfig>;
+  defaultPolicy: ClientConfig;
 }
 
 const DEFAULT_CONFIG: VaultConfig = {
@@ -53,6 +54,16 @@ export interface RememberInput {
   validFrom?: string;
   /** Id of an item this one replaces; the old one is end-dated, not deleted. */
   supersedes?: string;
+  /**
+   * Hold the record for the user regardless of basis (e.g. `untrusted-client:<name>`).
+   * A held record is a hypothesis that only the user's confirmation can release.
+   */
+  heldFor?: string;
+  /**
+   * Scan the text for injection-shaped content and hold on a hit. Default true;
+   * pass false only for text the user typed themselves.
+   */
+  scan?: boolean;
   /** Ids this record is known to disagree with (e.g. an LLM `updates` tag that failed the evidence gates). */
   conflictsWith?: string[];
   source: string;
@@ -70,6 +81,8 @@ export interface RememberResult {
   superseded?: Item;
   /** Records that cited the superseded one as evidence and now need review. */
   flagged: string[];
+  /** Set when the record was held instead of taking effect. */
+  held?: { reason: string; excerpt?: string };
 }
 
 export interface Receipt {
@@ -209,7 +222,24 @@ export class Vault {
 
   policy(client: string): ClientPolicy {
     const cfg = this.config();
-    return { name: client, ...cfg.defaultPolicy, ...cfg.clients[client] };
+    const merged: ClientConfig = { ...cfg.defaultPolicy, ...cfg.clients[client] };
+    const { trust, can } = resolvePermissions(client, merged);
+    return {
+      name: client,
+      spaces: merged.spaces ?? ['*'],
+      facets: merged.facets ?? ['*'],
+      write: can.propose || can.write,
+      trust,
+      can,
+    };
+  }
+
+  /** Set a client's trust level in config.json, keeping the rest of its entry. */
+  setTrust(client: string, trust: 'trusted' | 'untrusted'): void {
+    const file = join(this.root, '.zhiwo', 'config.json');
+    const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
+    raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
+    atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
   }
 
   /** me.md / now.md with comments and private blocks removed. */
@@ -272,7 +302,7 @@ export class Vault {
       basis,
       stability: input.stability ?? defaultStability(kind, input.facet),
       visibility: input.visibility ?? 'agents',
-      status: initialStatus(basis, new Set(evidence.map((e) => e.ref)).size),
+      status: 'active',
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       appliesTo,
       evidence,
@@ -285,12 +315,24 @@ export class Vault {
       validFrom: input.validFrom,
     };
 
+    // Hold instead of trusting: an untrusted writer, or text shaped like an injection.
+    // Quotes are scanned too — they are served alongside the record.
+    const finding = input.scan === false ? undefined
+      : scanMemoryText([item.title, body, ...evidence.map((e) => e.quote ?? '')].join('\n'))[0];
+    const heldFor = input.heldFor ?? (finding ? `injection:${finding.pattern}` : undefined);
+    if (heldFor) item.heldFor = heldFor;
+    item.status = heldFor ? 'hypothesis' : initialStatus(basis, new Set(evidence.map((e) => e.ref)).size);
+    const conflictsWith = [...(input.conflictsWith ?? [])];
+    // A held record cannot replace anything; what it wanted to replace becomes a conflict to resolve.
+    const supersedesId = heldFor ? undefined : input.supersedes;
+    if (heldFor && input.supersedes) conflictsWith.push(input.supersedes);
+
     let superseded: Item | undefined;
-    if (input.supersedes) {
-      const old = this.index.get(input.supersedes);
-      if (!old) throw new Error(`supersedes: no item ${input.supersedes}`);
+    if (supersedesId) {
+      const old = this.index.get(supersedesId);
+      if (!old) throw new Error(`supersedes: no item ${supersedesId}`);
       if (old.item.status !== 'active' && old.item.status !== 'hypothesis') {
-        throw new Error(`supersedes: item ${input.supersedes} is ${old.item.status}`);
+        throw new Error(`supersedes: item ${supersedesId} is ${old.item.status}`);
       }
       // A guess must not silently replace something the user said.
       if (item.status !== 'active') {
@@ -309,13 +351,13 @@ export class Vault {
     // Callers with an embedder pass semantic neighbours too (semantic.ts).
     const seenIds = new Set<string>();
     const similar: Neighbour[] = [...(opts.neighbours ?? []), ...lexical]
-      .filter((h) => h.item.id !== input.supersedes && h.item.space === item.space
+      .filter((h) => h.item.id !== supersedesId && h.item.space === item.space
         && ['active', 'hypothesis'].includes(h.item.status)
         && !seenIds.has(h.item.id) && seenIds.add(h.item.id))
       .slice(0, 5)
       .map((h) => ({ ...h, verdict: judgeAgainstNeighbour(body, h.item.body) }));
     item.conflicts = [...new Set([
-      ...(input.conflictsWith ?? []).filter((id) => id !== input.supersedes && !!this.index.get(id)),
+      ...conflictsWith.filter((id) => id !== supersedesId && !!this.index.get(id)),
       ...similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id),
     ])];
 
@@ -325,7 +367,8 @@ export class Vault {
       this.write(superseded, join(this.root, this.index.get(superseded.id)!.path));
       flagged = this.flagDependents(superseded.id, ts);
     }
-    return { item, similar, superseded, flagged };
+    const held = heldFor ? { reason: heldFor, excerpt: finding?.excerpt } : undefined;
+    return { item, similar, superseded, flagged, held };
   }
 
   /** Evidence a record rests on changed: mark the records citing it for review. */
@@ -349,7 +392,12 @@ export class Vault {
    * Add evidence to a record. A hypothesis becomes active once it has
    * PROMOTE_AT_EVIDENCE independent pieces — the same ref twice counts once.
    */
-  support(id: string, evidence: Evidence, now = new Date()): { item: Item; promoted: boolean } {
+  support(
+    id: string,
+    evidence: Evidence,
+    now = new Date(),
+    opts: { /** false for untrusted writers: their evidence is recorded but cannot make a record believed. */ mayPromote?: boolean } = {},
+  ): { item: Item; promoted: boolean } {
     const found = this.mustGet(id);
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
     if (!evidence.ref?.trim()) throw new Error('evidence.ref is required');
@@ -359,7 +407,8 @@ export class Vault {
       evidence: [...found.item.evidence, { ref: evidence.ref.trim(), quote: evidence.quote?.trim().slice(0, 500) || undefined, at: evidence.at ?? ts }],
       updated: ts,
     };
-    const promoted = item.status === 'hypothesis' && independentEvidence(item) >= PROMOTE_AT_EVIDENCE;
+    const promoted = item.status === 'hypothesis' && !item.heldFor && opts.mayPromote !== false
+      && independentEvidence(item) >= PROMOTE_AT_EVIDENCE;
     if (promoted) item.status = 'active';
     this.write(item, join(this.root, found.path));
     return { item, promoted };
@@ -370,7 +419,17 @@ export class Vault {
     const found = this.mustGet(id);
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
     const ts = now.toISOString();
-    const item: Item = { ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, updated: ts };
+    const item: Item = {
+      ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, heldFor: undefined, updated: ts,
+    };
+    this.write(item, join(this.root, found.path));
+    return item;
+  }
+
+  /** Pull a believed record back to a held hypothesis (used by `zhiwo scan --hold`). */
+  hold(id: string, reason: string, now = new Date()): Item {
+    const found = this.mustGet(id);
+    const item: Item = { ...found.item, status: 'hypothesis', heldFor: reason, confirmedAt: undefined, updated: now.toISOString() };
     this.write(item, join(this.root, found.path));
     return item;
   }
@@ -402,10 +461,11 @@ export class Vault {
   }
 
   /** What is waiting on the user: hypotheses, conflicts, and records whose evidence changed. */
-  inbox(): { hypotheses: Item[]; conflicts: Item[]; review: Item[] } {
+  inbox(): { held: Item[]; hypotheses: Item[]; conflicts: Item[]; review: Item[] } {
     const live = this.list({ statuses: ['active', 'hypothesis'], limit: 5000 }).map((h) => h.item);
     return {
-      hypotheses: live.filter((i) => i.status === 'hypothesis'),
+      held: live.filter((i) => !!i.heldFor),
+      hypotheses: live.filter((i) => i.status === 'hypothesis' && !i.heldFor),
       conflicts: live.filter((i) => i.conflicts.length > 0),
       review: live.filter((i) => i.needsReview),
     };

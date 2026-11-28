@@ -77,6 +77,11 @@ export interface Item {
   evidence: Evidence[];
   /** Ids of records this one disagrees with; resolved by the user, never automatically. */
   conflicts: string[];
+  /**
+   * Why the record is held for the user (`untrusted-client:<name>`, `injection:<pattern>`).
+   * A held record stays a hypothesis whatever its evidence, until the user confirms it.
+   */
+  heldFor?: string;
   /** Set when evidence this record depends on was superseded, retracted or forgotten. */
   needsReview?: boolean;
   /** Who wrote it: `user`, `agent:<client>`, `import:<source>`. */
@@ -102,8 +107,12 @@ export interface ClientPolicy {
   spaces: string[];
   /** Facets this client may read; `*` = all. */
   facets: string[];
-  /** Whether this client may write. */
+  /** Whether this client may write at all (propose or write). */
   write: boolean;
+  /** `trusted`: a tool on the user's machine. `untrusted` (default): its writes are held. */
+  trust?: 'trusted' | 'untrusted';
+  /** Resolved permissions; see guard.ts. Absent on hand-built policies, which follow `write`. */
+  can?: { read: boolean; propose: boolean; write: boolean; delete: boolean };
 }
 
 const oneOf = <T extends string>(list: readonly T[]) => (v: unknown): v is T => (

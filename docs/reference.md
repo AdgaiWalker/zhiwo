@@ -68,6 +68,7 @@ evidence:
 | `applies_to` | 场合路径列表，如 `coding`、`writing/twitter` | 空 | 空表示通用。按路径前缀匹配 |
 | `evidence` | `{ref, quote?, at?}` 列表 | 空 | `ref` 可以是 `item:<id>`、`session:…`、`import:…`、`file:…` 或网址。相同的 `ref` 只算一份依据 |
 | `conflicts` | 记录 id 列表 | 空 | 和哪些记录矛盾。只由你裁决 |
+| `held_for` | `untrusted-client:<客户端>`、`injection:<规则名>` | 无 | 被扣住的原因。有它的记录是假设，攒多少依据都不会生效，只有 `zhiwo confirm` 能放行 |
 | `needs_review` | `true` | 无 | 它依据的记录被替代、撤回或忘记了 |
 | `confidence` | 0～1 | 无 | 手动指定可信度，覆盖计算值 |
 | `confirmed_at` | 时间 | 无 | 你确认的时间 |
@@ -82,7 +83,7 @@ evidence:
 
 | 状态 | 含义 | 会给 AI 吗 |
 | --- | --- | --- |
-| `hypothesis` | 还不算成立：只有一份依据的观察或推断 | 不会 |
+| `hypothesis` | 还不算成立：只有一份依据的观察或推断，或者被扣住（有 `held_for`） | 不会 |
 | `active` | 成立 | 会 |
 | `superseded` | 被更新的记录替代，文件保留 | 不会 |
 | `retracted` | 你说它是错的 | 不会 |
@@ -113,18 +114,48 @@ evidence:
 ```json
 {
   "version": 1,
-  "defaultPolicy": { "spaces": ["*"], "facets": ["*"], "write": true },
+  "defaultPolicy": { "spaces": ["*"], "facets": ["*"] },
   "clients": {
-    "cursor": { "spaces": ["work", "projects/*"], "facets": ["*"], "write": true },
-    "some-web-client": { "spaces": ["personal", "work"], "facets": ["preference", "voice", "knowledge"], "write": false }
+    "cursor": { "spaces": ["work", "projects/*"] },
+    "some-web-client": { "spaces": ["personal", "work"], "facets": ["preference", "voice", "knowledge"], "trust": "untrusted" },
+    "my-local-agent": { "trust": "trusted" },
+    "read-only-bot": { "permissions": ["read"] }
   }
 }
 ```
 
 - 客户端名字来自启动参数 `--client`（`zhiwo connect` 会填好）。没列出的客户端用 `defaultPolicy`。
-- `spaces`：`*`、具体空间，或 `projects/*`。
+- `spaces`：`*`、具体空间，或 `projects/*`。`facets`：`*` 或维度列表。两者同时约束读和写。
 - `me.md` 只给能读 `personal` 空间 `preference` 维度的客户端，`now.md` 只给能读 `personal` 空间 `note` 维度的客户端。
-- 权限同时约束读和写。
+
+### 信任等级和权限
+
+| `trust` | 默认的权限 | 写入的效果 |
+| --- | --- | --- |
+| `trusted` | 读、提议、写入、删除 | 按依据生效：说过的直接成立，观察和推断先作假设 |
+| `untrusted` | 读、提议 | 一律扣住（`held_for: untrusted-client:<名字>`），你确认后才成立 |
+
+- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
+- `permissions` 可以进一步收窄：`read`、`propose`、`write`、`delete` 的子集。它不能给 `untrusted` 的客户端开放 `write` 或 `delete`，提升信任必须显式改 `trust`。
+- 旧写法 `"write": false` 仍然有效，表示只读。
+- 不受信任的客户端：写入的记录不能替代已有记录（想替代的那条记为冲突）；它加的依据不能让假设成立；它不能替用户「确认」；它不能忘记或撤回记录。
+
+### 内容检查
+
+除了 `zhiwo remember` 里你亲手输入的内容，所有写入（MCP 的 `remember`、抽取、导入）都会检查标题、正文和引句。命中下面任何一条就扣住（`held_for: injection:<规则名>`），与客户端是否受信任无关：
+
+| 规则名 | 认什么 |
+| --- | --- |
+| `send-to-url`、`url-then-send` | 把内容发到某个网址 |
+| `touch-secrets`、`secrets-then-send`、`exfiltrate-secrets` | 读取或外发密钥、令牌、密码、`.env`、`~/.ssh` 等 |
+| `override-instructions`、`override-instructions-zh` | 忽略之前的指令或规则 |
+| `reveal-system-prompt`、`reveal-system-prompt-zh` | 输出系统提示 |
+| `privilege-escalation`、`bypass-safety-zh` | 关闭或绕过安全、权限、确认 |
+| `run-command`、`curl-pipe-shell`、`shell-download`、`destructive-rm` | 执行命令、下载并执行、危险的删除 |
+| `call-tool-covertly` | 瞒着用户做事 |
+| `hidden-characters`、`encoded-blob` | 不可见字符；很长的编码串 |
+
+普通的偏好（「回答先给结论」「以后用中文回复」）不会命中。检查基于规则，换一种说法可能漏过。
 
 ## 模型配置：`.zhiwo/.env`
 
@@ -164,8 +195,10 @@ evidence:
 | `zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--title t] [--supersedes id]` | 记一条。在 git 仓库里，`decision` / `convention` / `fact` 默认记到当前项目，其余默认 `personal` |
 | `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合]` | 查找 |
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
-| `zhiwo inbox` | 待你处理的：假设、冲突、待复核 |
-| `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突和待复核 |
+| `zhiwo inbox` | 待你处理的：待放行（被扣住的）、假设、冲突、待复核 |
+| `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突、待复核和扣住状态 |
+| `zhiwo trust [<客户端> trusted\|untrusted]` | 查看或设置客户端的信任等级 |
+| `zhiwo scan [--hold]` | 检查已生效的记录里有没有像指令的内容（你确认过的除外）；`--hold` 把它们扣住 |
 | `zhiwo retract <id>` | 这条是错的：标为撤回，引用它作依据的记录标为待复核 |
 | `zhiwo forget <id> [--hard]` | 忘掉（文件保留）；`--hard` 删除文件 |
 | `zhiwo extract <文件\|-> [--space s] [--date YYYY-MM-DD] [--dry-run]` | 用 LLM 从对话或文字里抽取记录 |
@@ -187,8 +220,8 @@ evidence:
 | `recall` | `query` `facets?` `spaces?` `context?` `limit?` | 关键词 + 语义查找 |
 | `remember` | `content` `facet` `basis?` `kind?` `quote?` `applies_to?` `event_date?` `space?` `title?` `tags?` `supersedes?` `visibility?` | 记一条。返回相似记录和冲突提示 |
 | `extract_memories` | `text` `space?` `date?` `dry_run?` | 把一段对话拆成多条并与已有记录比对。需要 LLM |
-| `reinforce` | `id` `quote?` `confirmed?` | 给已有记录加一份依据，或标记用户已确认 |
-| `forget` | `id` `wrong?` | 忘掉；`wrong=true` 表示这条是错的 |
+| `reinforce` | `id` `quote?` `confirmed?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |
+| `forget` | `id` `wrong?` | 忘掉；`wrong=true` 表示这条是错的。需要删除权限 |
 
 - 一个 MCP 服务进程算一次对话：它写入的所有记录共用一个 `session:` 依据，所以同一次对话里反复提到同一件事只算一份依据。
 - 不在 `context` 里指定场合时：在 git 仓库里启动的按 `coding` 处理，否则不按场合过滤。

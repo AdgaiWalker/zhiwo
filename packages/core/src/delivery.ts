@@ -56,6 +56,7 @@ export function policyCovers(policy: ClientPolicy, space: string, facet: string)
 }
 
 export function canServe(policy: ClientPolicy, item: Item): boolean {
+  if (policy.can && !policy.can.read) return false;
   return SERVABLE.has(item.visibility) && policyCovers(policy, item.space, item.facet);
 }
 
@@ -68,7 +69,7 @@ export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}):
   const text = body === item.title ? item.title : `${item.title}：${body.length > max ? `${body.slice(0, max)}…` : body}`;
   const marks = [
     BASIS_MARK[item.basis] && !item.confirmedAt ? BASIS_MARK[item.basis] : '',
-    item.status === 'hypothesis' ? '未确认' : '',
+    item.heldFor ? `待你放行：${item.heldFor}` : item.status === 'hypothesis' ? '未确认' : '',
     opts.now && standing(item, opts.now) === 'fading' ? '久未佐证' : '',
     item.conflicts.length ? '与其他记录有冲突' : '',
     item.needsReview ? '依据已变化，待复核' : '',
@@ -88,7 +89,7 @@ export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: D
     if (seen.has(h.item.id)) continue;
     seen.add(h.item.id);
     if (!canServe(policy, h.item)) dropped.push({ id: h.item.id, reason: 'policy' });
-    else if (!isDeliverable(h.item, now)) dropped.push({ id: h.item.id, reason: 'not_believed' });
+    else if (h.item.heldFor || !isDeliverable(h.item, now)) dropped.push({ id: h.item.id, reason: 'not_believed' });
     else if (!appliesIn(h.item.appliesTo, opts.context)) dropped.push({ id: h.item.id, reason: 'not_applicable' });
     else admitted.push(h);
   }

@@ -4,6 +4,7 @@ export * from './markdown.js';
 export * from './project.js';
 export * from './index-db.js';
 export * from './vault.js';
+export * from './guard.js';
 export * from './delivery.js';
 export * from './compile.js';
 export * from './semantic.js';

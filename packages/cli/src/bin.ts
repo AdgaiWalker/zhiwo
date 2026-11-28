@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import {
   BASES, FACETS, LLM_CONFIG, Vault, VectorCache, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
-  renderItem, resolveProject, sanitizeQuery, servedFilter, standing, type Item,
+  renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 
@@ -25,7 +25,9 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo recall <关键词> [--facet f] [--space s] [--context 场合]
   zhiwo show <id>                    查看一条记录的依据、可信度和状态
   zhiwo inbox                        待你处理的：假设、冲突、依据变化
-  zhiwo confirm <id>                 确认一条记录是对的
+  zhiwo confirm <id>                 确认一条记录是对的（也用来放行被扣住的记录）
+  zhiwo trust [<客户端> trusted|untrusted]   查看或设置客户端的信任等级
+  zhiwo scan [--hold]                检查已生效的记录里有没有像指令的内容；--hold 把它们扣住
   zhiwo retract <id>                 这条记录是错的
   zhiwo forget <id> [--hard]
   zhiwo extract <文件|-> [--space s] [--date YYYY-MM-DD] [--dry-run]   用 LLM 从对话或文字里抽取记录
@@ -71,6 +73,7 @@ async function main(argv: string[]): Promise<void> {
       date: { type: 'string' },
       'applies-to': { type: 'string', multiple: true },
       hard: { type: 'boolean' },
+      hold: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -142,6 +145,7 @@ async function main(argv: string[]): Promise<void> {
       const r = await rememberSemantic(vault, {
         body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
         basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
+        scan: false, // typed by the user themselves
       }, embedderFromEnv());
       if (r.degraded) console.error(`（语义检索不可用，已按关键词比对：${r.degraded}）`);
       console.log(`${r.item.status === 'hypothesis' ? '已作为假设记下' : '已记住'} ${r.item.id}（${space} · ${r.item.facet}）`);
@@ -187,6 +191,8 @@ async function main(argv: string[]): Promise<void> {
       console.log(`依据类型  ${i.basis}${i.confirmedAt ? `，已于 ${i.confirmedAt.slice(0, 10)} 确认` : ''}`);
       console.log(`状态      ${standing(i, now)}，可信度 ${confidence(i, now)}，稳定性 ${i.stability}`);
       if (i.appliesTo.length) console.log(`适用场合  ${i.appliesTo.join(', ')}`);
+      if (i.heldFor) console.log(`待放行    ${i.heldFor}`);
+      console.log(`写入者    ${i.source}`);
       if (i.conflicts.length) console.log(`冲突      ${i.conflicts.join(', ')}`);
       if (i.needsReview) console.log('待复核    它依据的记录已变化');
       if (i.supersedes) console.log(`替代了    ${i.supersedes}`);
@@ -206,10 +212,11 @@ async function main(argv: string[]): Promise<void> {
         console.log(`\n${title}（${items.length}）  ${hint}`);
         for (const i of items) console.log(`  ${renderItem(i, { max: 120, now })}  [${i.space} · ${i.facet}]`);
       };
+      print('待放行', box.held, '由不受信任的客户端写入，或内容像指令。确认无误：zhiwo confirm <id>；否则：zhiwo forget <id>');
       print('假设', box.hypotheses, '对的话：zhiwo confirm <id>；不对：zhiwo retract <id>');
       print('冲突', box.conflicts, '用 zhiwo show <id> 看冲突对象，确认对的那条，撤回错的那条');
       print('待复核', box.review, '它依据的记录被替代或撤回了');
-      if (!box.hypotheses.length && !box.conflicts.length && !box.review.length) console.log('没有待处理的内容。');
+      if (!box.held.length && !box.hypotheses.length && !box.conflicts.length && !box.review.length) console.log('没有待处理的内容。');
       return;
     }
 
@@ -235,6 +242,46 @@ async function main(argv: string[]): Promise<void> {
       if (!id) fail('zhiwo forget <id>');
       const item = Vault.open(home).forget(id, { hard: Boolean(o.hard) });
       console.log(`${o.hard ? '已删除' : '已忘记'} ${item.id}：${item.title}`);
+      return;
+    }
+
+    case 'trust': {
+      const vault = Vault.open(home);
+      const [name, level] = rest;
+      if (name && level) {
+        if (level !== 'trusted' && level !== 'untrusted') fail('信任等级只能是 trusted 或 untrusted');
+        vault.setTrust(name, level);
+        console.log(`${name} → ${level}`);
+        if (level === 'trusted') console.log('它写入的记录会按依据直接生效，也可以删除和撤回记录。只对你自己电脑上、不读取不可信内容的工具这样设置。');
+        return;
+      }
+      if (name) fail('zhiwo trust <客户端> trusted|untrusted');
+      const names = new Set(['claude-code', 'codex', 'cursor', ...Object.keys(vault.config().clients)]);
+      console.log('客户端的信任等级（没列出的客户端一律 untrusted）：\n');
+      for (const n of names) {
+        const p = vault.policy(n);
+        const perms = Object.entries(p.can!).filter(([, v]) => v).map(([k]) => k).join(', ');
+        console.log(`  ${n.padEnd(16)} ${p.trust!.padEnd(10)} ${perms}`);
+      }
+      console.log('\ntrusted：写入按依据直接生效，可以删除。untrusted：写入的记录先扣住，你确认后才给 AI；不能删除。');
+      console.log('无论哪个等级，AI 写入的内容像指令（外发数据、读取凭据、执行命令、绕过规则）时都会被扣住。');
+      return;
+    }
+
+    case 'scan': {
+      const vault = Vault.open(home);
+      const active = vault.list({ statuses: ['active'], limit: 100_000 }).map((h) => h.item);
+      let hits = 0;
+      for (const i of active) {
+        if (i.confirmedAt) continue; // the user already looked at it
+        const f = scanMemoryText([i.title, i.body, ...i.evidence.map((e) => e.quote ?? '')].join('\n'))[0];
+        if (!f) continue;
+        hits += 1;
+        console.log(`${i.id}  [${i.space} · ${i.facet} · ${i.source}]  ${f.pattern}\n    ${f.excerpt}`);
+        if (o.hold) vault.hold(i.id, `injection:${f.pattern}`);
+      }
+      console.log(hits ? `\n${hits} 条已生效的记录内容像指令。${o.hold ? '已全部扣住，用 zhiwo inbox 处理。' : '加 --hold 把它们扣住；或逐条 zhiwo show / forget。'}`
+        : `检查了 ${active.length} 条已生效的记录，没有发现像指令的内容。`);
       return;
     }
 
@@ -278,7 +325,7 @@ async function main(argv: string[]): Promise<void> {
         referenceDate, guide: vault.readGuide(space), embedder: embedderFromEnv(), dryRun: Boolean(o['dry-run']),
       });
       const label: Record<string, string> = {
-        created: '新增', reinforced: '加依据', superseded: '替代', conflict: '冲突', duplicate: '重复', preview: '预览',
+        created: '新增', held: '待放行', reinforced: '加依据', superseded: '替代', conflict: '冲突', duplicate: '重复', preview: '预览',
       };
       for (const x of r.outcomes) {
         console.log(`[${label[x.action]}${x.item?.status === 'hypothesis' ? '·假设' : ''}] ${x.candidate.content}  〔${x.candidate.facet} · ${x.candidate.basis}〕${x.item ? ` ${x.item.id}` : ''}${x.target ? ` → ${x.target.id}` : ''}`);
@@ -304,7 +351,7 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       const r = await importDrafts(vault, parsed.drafts, { source: from as never, space, embedder: embedderFromEnv() });
-      console.log(`已导入 ${r.created.length} 条到 ${space}，跳过重复 ${r.duplicates} 条。`);
+      console.log(`已导入 ${r.created.length} 条到 ${space}，跳过重复 ${r.duplicates} 条。${r.held ? `其中 ${r.held} 条内容像指令，已扣住，用 zhiwo inbox 查看。` : ''}`);
       return;
     }
 

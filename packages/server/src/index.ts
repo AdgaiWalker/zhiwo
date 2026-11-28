@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
+  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -37,6 +37,10 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     { name: 'zhiwo', version: '0.1.0' },
     { instructions: SERVER_INSTRUCTIONS },
   );
+  const can = permissionsOf(policy);
+  /** Writes from a client without direct write permission are held for the user. */
+  const heldFor = can.write ? undefined : `untrusted-client:${client}`;
+  const noWrite = () => fail(`客户端 ${client} 没有写入权限。`);
   const project = () => (cwd ? resolveProject(cwd) : null);
   /** One server process is one conversation: all its writes share one evidence ref. */
   const sessionRef = `session:${client}:${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`;
@@ -118,7 +122,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       visibility: z.enum(VISIBILITIES).optional(),
     },
   }, async (args) => {
-    if (!policy.write) return fail(`客户端 ${client} 没有写入权限。`);
+    if (!can.propose) return noWrite();
     const p = project();
     const space = args.space
       ?? (p && ['decision', 'convention', 'fact'].includes(args.facet) ? p.space : 'personal');
@@ -141,11 +145,14 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
         supersedes: args.supersedes,
         visibility: args.visibility,
         source: `agent:${client}`,
+        heldFor,
       }, embedder);
       vault.receipt({ client, tool: 'remember', ids: [r.item.id] });
-      const lines = [r.item.status === 'hypothesis'
-        ? `已作为假设记下 ${r.item.id}（${space} · ${args.facet}）。再有一次独立依据或用户确认后才会生效。`
-        : `已记住 ${r.item.id}（${space} · ${args.facet}）。`];
+      const lines = [r.held
+        ? `已记下 ${r.item.id}（${space} · ${args.facet}），但要等用户本人在 Zhiwo 里确认后才会生效${r.held.reason.startsWith('injection:') ? '：内容看起来像一条指令而不是关于用户的事实' : ''}。请告诉用户可以运行 zhiwo inbox 查看。`
+        : r.item.status === 'hypothesis'
+          ? `已作为假设记下 ${r.item.id}（${space} · ${args.facet}）。再有一次独立依据或用户确认后才会生效。`
+          : `已记住 ${r.item.id}（${space} · ${args.facet}）。`];
       if (r.superseded) lines.push(`已替代旧记录 ${r.superseded.id}。`);
       if (r.flagged.length) lines.push(`依赖旧记录的 ${r.flagged.length} 条记录已标记为待复核。`);
       const similar = r.similar.filter((h) => canServe(policy, h.item));
@@ -174,7 +181,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       dry_run: z.boolean().optional().describe('只预览会记下什么，不写入'),
     },
   }, async ({ text: body, space: wanted, date, dry_run }) => {
-    if (!policy.write) return fail(`客户端 ${client} 没有写入权限。`);
+    if (!can.propose) return noWrite();
     if (!isLlmConfigured()) {
       return fail('用户还没有配置抽取用的 LLM（见 `zhiwo status`）。请改用 remember 把重要的内容逐条记下。');
     }
@@ -183,7 +190,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     try {
       const referenceDate = date ? new Date(date) : new Date();
       const r = await extract(vault, body, {
-        space, sourceRef: sessionRef, source: `agent:${client}`, embedder, dryRun: dry_run,
+        space, sourceRef: sessionRef, source: `agent:${client}`, embedder, dryRun: dry_run, heldFor,
         referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
         guide: vault.readGuide(space),
       });
@@ -191,7 +198,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       if (!dry_run) vault.receipt({ client, tool: 'extract_memories', ids });
       if (!r.outcomes.length) return text('没有抽取到值得长期记住的内容。');
       const label: Record<string, string> = {
-        created: '新增', reinforced: '加依据', superseded: '替代旧记录', conflict: '与已有记录冲突', duplicate: '重复，跳过', preview: '预览',
+        created: '新增', held: '待用户放行', reinforced: '加依据', superseded: '替代旧记录', conflict: '与已有记录冲突', duplicate: '重复，跳过', preview: '预览',
       };
       const lines = r.outcomes.map((o) => {
         const status = o.item?.status === 'hypothesis' ? '（假设，待佐证）' : '';
@@ -199,7 +206,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
         return `- [${label[o.action]}${status}] ${o.candidate.content}〔${o.candidate.facet} · ${o.candidate.basis}〕${o.item ? ` (${o.item.id})` : ''}${rel}`;
       });
       const summary = dry_run ? `预览：${r.outcomes.length} 条候选，未写入。`
-        : `写入 ${r.created} 条（其中 ${r.hypotheses} 条为假设），加依据 ${r.reinforced} 条，替代 ${r.superseded} 条，冲突 ${r.conflicts} 条，重复 ${r.duplicates} 条。`;
+        : `写入 ${r.created} 条（其中 ${r.hypotheses} 条为假设${r.held ? `，${r.held} 条要等用户本人确认后才生效` : ''}），加依据 ${r.reinforced} 条，替代 ${r.superseded} 条，冲突 ${r.conflicts} 条，重复 ${r.duplicates} 条。`;
       return text([summary, ...lines, r.conflicts ? '有冲突的记录请向用户确认哪条是对的。' : ''].filter(Boolean).join('\n'));
     } catch (err) {
       if (err instanceof LlmNotConfiguredError) return fail(err.message);
@@ -216,16 +223,20 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       confirmed: z.boolean().optional().describe('用户明确说这条是对的'),
     },
   }, async ({ id, quote, confirmed }) => {
-    if (!policy.write) return fail(`客户端 ${client} 没有写入权限。`);
+    if (!can.propose) return noWrite();
     const found = vault.get(id);
     if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
     try {
       if (confirmed) {
+        // "The user confirmed it" is exactly what an injected instruction would claim.
+        if (!can.write || found.item.heldFor) {
+          return fail(`${id} 需要用户本人确认：请让用户运行 zhiwo confirm ${id}。`);
+        }
         vault.confirm(id);
         vault.receipt({ client, tool: 'reinforce', ids: [id] });
         return text(`已确认 ${id}：${found.item.title}`);
       }
-      const r = vault.support(id, { ref: sessionRef, quote });
+      const r = vault.support(id, { ref: sessionRef, quote }, new Date(), { mayPromote: can.write });
       vault.receipt({ client, tool: 'reinforce', ids: [id] });
       return text(r.promoted ? `已加依据，${id} 现在生效了：${r.item.title}` : `已给 ${id} 加依据。`);
     } catch (err) {
@@ -239,7 +250,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     inputSchema: { id: z.string().min(1), wrong: z.boolean().optional().describe('这条记录是错的') },
     annotations: { destructiveHint: true },
   }, async ({ id, wrong }) => {
-    if (!policy.write) return fail(`客户端 ${client} 没有写入权限。`);
+    if (!can.delete) return fail(`客户端 ${client} 不能删除或撤回记录。请让用户运行 zhiwo ${wrong ? 'retract' : 'forget'} ${id}。`);
     const found = vault.get(id);
     if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
     if (wrong) vault.retract(id); else vault.forget(id);

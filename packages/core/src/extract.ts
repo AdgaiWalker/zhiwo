@@ -182,13 +182,15 @@ export interface ExtractOptions {
   embedder?: Embedder | null;
   /** Injectable for tests; defaults to the configured LLM. */
   llm?: LlmCall;
+  /** Hold everything written for the user (untrusted client). */
+  heldFor?: string;
   /** Preview only: return what would be written without writing. */
   dryRun?: boolean;
 }
 
 export interface ExtractOutcome {
   candidate: Candidate;
-  action: 'created' | 'reinforced' | 'superseded' | 'conflict' | 'duplicate' | 'preview';
+  action: 'created' | 'held' | 'reinforced' | 'superseded' | 'conflict' | 'duplicate' | 'preview';
   /** The record written or reinforced. */
   item?: Item;
   /** The existing record it relates to. */
@@ -203,6 +205,8 @@ export interface ExtractResult {
   superseded: number;
   conflicts: number;
   duplicates: number;
+  /** Written but held for the user (untrusted writer or injection-shaped text). */
+  held: number;
 }
 
 export async function extract(vault: Vault, conversationText: string, opts: ExtractOptions): Promise<ExtractResult> {
@@ -211,7 +215,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   // Keep the HEAD: a transcript's opening carries the goal the rest depends on.
   const text = String(conversationText ?? '').trim().slice(0, MAX_EXTRACTION_CHARS);
   const result: ExtractResult = {
-    outcomes: [], created: 0, hypotheses: 0, reinforced: 0, superseded: 0, conflicts: 0, duplicates: 0,
+    outcomes: [], created: 0, hypotheses: 0, reinforced: 0, superseded: 0, conflicts: 0, duplicates: 0, held: 0,
   };
   if (!text) return result;
 
@@ -253,7 +257,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
 
     // Fresh evidence for something already known: reinforce, don't duplicate.
     if (candidate.relation === 'same' && target) {
-      const r = vault.support(target.id, evidence[0]!, now);
+      const r = vault.support(target.id, evidence[0]!, now, { mayPromote: !opts.heldFor });
       result.reinforced += 1;
       result.outcomes.push({ candidate, action: 'reinforced', item: r.item, target });
       continue;
@@ -268,6 +272,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
     // The four evidence gates. All must hold for a supersede to execute.
     const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
     const gates = candidate.relation === 'updates' && !!target && target.status === 'active'
+      && !opts.heldFor
       && believed
       && !!candidate.quote
       && hasUpdateMarkers(candidate.quote)
@@ -286,12 +291,16 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       evidence,
       space: opts.space,
       source: opts.source,
+      heldFor: opts.heldFor,
       supersedes: gates ? target!.id : undefined,
       conflictsWith: contradicts ? [target!.id] : undefined,
     }, embedder);
 
     if (r.item.status === 'hypothesis') result.hypotheses += 1;
-    if (gates) {
+    if (r.held) {
+      result.held += 1;
+      result.outcomes.push({ candidate, action: 'held', item: r.item, target });
+    } else if (r.superseded) {
       result.superseded += 1;
       result.outcomes.push({ candidate, action: 'superseded', item: r.item, target });
     } else if (r.item.conflicts.length) {
@@ -395,12 +404,13 @@ export async function parseImport(
 export async function importDrafts(
   vault: Vault,
   drafts: Draft[],
-  opts: { source: ImportSource; space: string; embedder?: Embedder | null },
-): Promise<{ created: Item[]; duplicates: number }> {
+  opts: { source: ImportSource; space: string; embedder?: Embedder | null; heldFor?: string },
+): Promise<{ created: Item[]; duplicates: number; held: number }> {
   const known = new Set(vault.list({ spaces: [opts.space], statuses: ['active', 'hypothesis'], limit: 5000 })
     .map((h) => fingerprint(h.item.body)));
   const created: Item[] = [];
   let duplicates = 0;
+  let held = 0;
   const ref = `import:${opts.source}:${new Date().toISOString().slice(0, 10)}`;
   for (const d of drafts) {
     const print = fingerprint(d.content);
@@ -409,9 +419,10 @@ export async function importDrafts(
     // eslint-disable-next-line no-await-in-loop
     const r = await rememberSemantic(vault, {
       body: d.content, title: d.title, facet: d.facet, tags: d.tags, space: opts.space,
-      basis: 'stated', evidence: [{ ref }], source: `import:${opts.source}`,
+      basis: 'stated', evidence: [{ ref }], source: `import:${opts.source}`, heldFor: opts.heldFor,
     }, opts.embedder ?? null);
     created.push(r.item);
+    if (r.held) held += 1;
   }
-  return { created, duplicates };
+  return { created, duplicates, held };
 }

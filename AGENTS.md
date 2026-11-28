@@ -35,9 +35,12 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - **Extraction is untrusted input.** The conversation is fenced with a nonce; a candidate claiming the user
   said something must quote it or is downgraded to an inference; a supersede executes only through the four
   evidence gates in `extract.ts`, otherwise it is recorded as a conflict.
-- **Known gap (F1): agent writes are not yet trust-checked.** A model claiming `basis: stated` via `remember`
-  is believed and will be injected into every session; no injection scan runs on writes. Do not add remote or
-  web-facing surfaces before F1 lands (see docs/review-2026-11-29.md).
+- **Writes are held, not trusted.** An active record is injected into every later session, so the write path
+  is the injection boundary. Untrusted clients (the default for everything but the built-in local tools) only
+  ever produce held hypotheses, cannot supersede, confirm or delete, and their evidence cannot promote. Text
+  not typed by the user is scanned (`guard.ts`) and held on a hit whichever client wrote it. Only
+  `vault.confirm` — reachable from the CLI, never from an untrusted MCP client — releases a held record. Any
+  new write path must pass `heldFor` for untrusted callers and must not set `scan: false`.
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -50,7 +53,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 
 - `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
-  Kernel (`delivery.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
+  Kernel (`delivery.ts`), write-side defences (`guard.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
   `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
   import services).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
@@ -59,7 +62,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - `packages/server` — MCP server (stdio): `get_me`, `get_context`, `recall`, `remember`,
   `extract_memories`, `reinforce`, `forget`.
 - `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
-  `confirm`, `retract`, `forget`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
+  `confirm`, `retract`, `forget`, `trust`, `scan`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
   `hook session-start`.
 
 ## Commands
