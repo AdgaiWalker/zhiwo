@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, type TokenInfo } from './auth.js';
 import { HttpError, corsHeaders, json, readBody } from './httpUtil.js';
+import { cleanConversationId } from './conversation.js';
 import { createServer } from './mcp.js';
 import { createOAuth } from './oauth.js';
 
@@ -129,7 +130,7 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     const raw = await readBody(req);
     let b: Record<string, any>;
     try { b = JSON.parse(raw); } catch { throw new HttpError(400, 'invalid_json', 'body must be JSON'); }
-    const id = String(b.conversation_id ?? b.id ?? '').replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
+    const id = cleanConversationId(String(b.conversation_id ?? b.id ?? ''));
     if (!id) throw new HttpError(400, 'invalid_request', 'conversation_id is required');
     if (!Array.isArray(b.messages) || !b.messages.length) throw new HttpError(400, 'invalid_request', 'messages must be a non-empty array');
     const turns: Turn[] = [];

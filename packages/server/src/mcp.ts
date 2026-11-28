@@ -8,6 +8,7 @@ import {
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
+import { cleanConversationId } from './conversation.js';
 
 export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文库：用户是谁（语言风格、行为、知识、思维、偏好）、现在在做什么、各个项目的约定和决定。
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。
@@ -427,7 +428,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   }, async ({ summary, user_quotes, observations, title, conversation_id }) => {
     if (!can.propose) return noWrite('checkpoint');
     const now = new Date().toISOString();
-    const id = (conversation_id?.trim() || conversation || sessionRef.replace(/^session:[^:]+:/, '')).replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
+    const id = cleanConversationId(conversation_id?.trim() || conversation || sessionRef.replace(/^session:[^:]+:/, ''));
     const existing = vault.sources.get(client, id);
     const turns = [...(existing?.turns ?? [])];
     // Sent again with the same content (a retry): nothing new to add.

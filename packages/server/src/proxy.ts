@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DATA_NOTICE, Vault, compileSession, redact, type Turn } from '@zhiwo/core';
+import { cleanConversationId } from './conversation.js';
 
 /**
  * The logging proxy (roadmap W5): an OpenAI- / Anthropic-compatible endpoint
@@ -140,7 +141,7 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   /** `turns` is the request's history including its new user message (not yet the reply). */
   const conversationOf = (req: IncomingMessage, turns: Turn[]): string => {
     const given = req.headers['x-zhiwo-conversation'];
-    if (typeof given === 'string' && given.trim()) return given.trim().replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
+    if (typeof given === 'string' && given.trim()) return cleanConversationId(given.trim());
     let lastUser = turns.length - 1;
     while (lastUser >= 0 && turns[lastUser]!.role !== 'user') lastUser -= 1;
     const before = turns.slice(0, Math.max(0, lastUser));

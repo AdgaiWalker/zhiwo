@@ -115,6 +115,11 @@ describe('one implementation per rule', () => {
       homes: ['packages/core/src/project.ts'],
     },
     {
+      rule: 'a client-supplied conversation id → cleanConversationId',
+      pattern: /A-Za-z0-9\._:-\]/,
+      homes: ['packages/server/src/conversation.ts'],
+    },
+    {
       rule: 'where this CLI lives on disk → selfLaunch',
       pattern: /import\.meta\.url/,
       homes: ['packages/cli/src/command.ts'],

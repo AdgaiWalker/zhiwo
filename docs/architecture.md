@@ -46,11 +46,12 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | 策略是否覆盖某个空间（`*`、精确、`前缀/*`） | `policyCoversSpace()` / `policyCovers()`（`delivery.ts`） | 交付、来源查找、接入 API |
 | 交给 AI 的任何内容 | `deliver()`（`delivery.ts`） | 所有读取路径 |
 | 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
+| 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
 | `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |
 | 命令行选项 | `FLAGS`（`cli/command.ts`） | 所有命令 |
 
-前五行和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
+前五行、`cleanConversationId` 和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
 
 ## 状态归谁管
 
