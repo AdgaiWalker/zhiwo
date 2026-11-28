@@ -337,3 +337,24 @@ describe('budget and document limits', () => {
     expect(d.dropped).toEqual([{ id: big.item.id, reason: 'budget' }]);
   });
 });
+
+describe('series are not contradictions (review: 2,000 one-at-a-time writes)', () => {
+  it('keeps flagging a changed value of one fact', () => {
+    const a = vault.remember({ body: 'Zhiwo 的 API 服务监听 8080 端口', facet: 'fact', space: 'work', source: 'user' });
+    const b = vault.remember({ body: 'Zhiwo 的 API 服务监听 9090 端口', facet: 'fact', space: 'work', source: 'user' });
+    expect(b.item.conflicts).toEqual([a.item.id]);
+  });
+
+  it('does not flag items of a series written one by one', () => {
+    for (let i = 0; i < 60; i += 1) {
+      vault.remember({ body: `第 ${i} 条记录：关于主题 ${i % 7} 的说明 ${(i * 37) % 101}`, facet: 'note', space: 'personal', source: 'user' });
+    }
+    expect(vault.list({ statuses: ['active'], limit: 1000 }).filter((h) => h.item.conflicts.length)).toHaveLength(0);
+  });
+
+  it('does not flag a record that clashes with several look-alikes at once', () => {
+    for (const km of [3, 5, 8]) vault.remember({ body: `今天跑步 ${km} 公里`, facet: 'note', space: 'personal', source: 'user' });
+    const r = vault.remember({ body: '今天跑步 10 公里', facet: 'note', space: 'personal', source: 'user' });
+    expect(r.item.conflicts).toEqual([]);
+  });
+});

@@ -170,6 +170,23 @@ export function loadEnvFile(file: string): void {
   }
 }
 
+/** Guard-flagged clashes with this many look-alikes at once read as a series, not a contradiction. */
+const SERIES_CLASH = 3;
+
+/** Numbers in order of appearance (full-width digits folded, thousands separators dropped). */
+function numbersInOrder(text: string): string[] {
+  const folded = String(text ?? '').replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
+  return (folded.match(/\d[\d,，]*(?:\.\d+)?/g) ?? []).map((n) => n.replace(/[,，]/g, ''));
+}
+
+/** How many number positions differ between two texts (a different count of numbers counts as all). */
+export function numbersThatDiffer(a: string, b: string): number {
+  const x = numbersInOrder(a);
+  const y = numbersInOrder(b);
+  if (x.length !== y.length) return Math.max(x.length, y.length);
+  return x.reduce((n, v, i) => n + (v === y[i] ? 0 : 1), 0);
+}
+
 function newId(now: Date): string {
   const d = now.toISOString().slice(0, 10).replace(/-/g, '');
   return `${d}-${randomBytes(4).toString('hex')}`;
@@ -298,6 +315,9 @@ export class Vault {
    */
   private conflictPlausible(a: Item, b: Item): boolean {
     if (a.kind === 'episode' || b.kind === 'episode') return false;
+    // "port 8080" vs "port 9090" changes one value of one fact; when several numbers differ
+    // at once (item number, topic number, amount) these are two different items.
+    if (numbersThatDiffer(a.body, b.body) >= 2) return false;
     if (a.eventDate && b.eventDate && a.eventDate.slice(0, 10) !== b.eventDate.slice(0, 10)) return false;
     if (this.batchIds?.has(b.id)) return false;
     return true;
@@ -527,6 +547,11 @@ export class Vault {
         }
         return { ...h, verdict };
       });
+    // A contradiction pairs one record with one other. A new record that "clashes" with several
+    // look-alikes at once is one more item of a series (runs, expenses, numbered notes).
+    if (similar.filter((n) => n.verdict === 'conflict').length >= SERIES_CLASH) {
+      for (const n of similar) if (n.verdict === 'conflict') { n.verdict = 'none'; if (this.batchIds) this.lastBatchSuppressed += 1; }
+    }
     item.conflicts = [...new Set([
       ...conflictsWith.filter((id) => id !== supersedesId && !!this.index.get(id)),
       ...similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id),
