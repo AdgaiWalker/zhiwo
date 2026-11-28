@@ -6,7 +6,7 @@ Zhiwo 是一个本地优先、开源的个人上下文工具。它不是又一�
 它按维度整理「你是谁」（语言风格、行为习惯、知识、思维、偏好），记下你在做什么、各个项目的约定和决定，
 然后在每次 AI 会话开始时**直接把编译好的你交给 AI**，而不是等 AI 来检索。
 
-- **文件就是数据**：全部是 Markdown，可以用 Obsidian / 编辑器打开、手改、用 git 管理。SQLite 只是索引，删了会自动重建。
+- **文件就是数据**：全部是 Markdown，可以用 Obsidian / 编辑器打开、手改。SQLite 只是索引，删了会自动重建。
 - **工程和个人分开**：`personal`、`work`、`projects/<仓库>` 三类空间；在哪个仓库里工作，AI 就只看到那个项目。
 - **你决定谁看到什么**：每条记录有可见级别（`vault` / `derive` 永不外发），每个 AI 客户端可以限定能看的空间和维度。
 - **区分「说过的」和「猜的」**：每条记录标明依据（你说的 / 你纠正的 / 观察到的 / AI 推断的）。观察和推断只是假设，有第二个独立依据或你确认后才会给 AI。
@@ -14,14 +14,14 @@ Zhiwo 是一个本地优先、开源的个人上下文工具。它不是又一�
 - **分场合**：记录可以只在某个场合成立（写代码、写推特……），AI 只拿到当前场合适用的部分。
 - **看得见 AI 读了什么**：每次读取都记在 `.zhiwo/receipts.jsonl`。
 
-> 状态：M2a（六层记忆模型的地基 + 统一出口，在 M1 的本地内核、本地 MCP、会话注入之上）。路线图见 [docs/design.md](docs/design.md)，记忆架构见 [docs/memory-architecture.md](docs/memory-architecture.md)。
+> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入已完成；会话自动采集和远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 快速开始
 
 需要 Node.js ≥ 22.13。
 
 ```bash
-git clone <this repo> zhiwo && cd zhiwo
+git clone https://github.com/QingJ01/zhiwo.git && cd zhiwo
 npm install && npm run build
 npm link -w packages/cli        # 或者用 node packages/cli/dist/bin.js 代替下面的 zhiwo
 ```
@@ -161,6 +161,16 @@ zhiwo inbox                                                             # 抽取
   }
 }
 ```
+
+## 文档
+
+| | |
+| --- | --- |
+| [docs/design.md](docs/design.md) | 产品设计和已经定下来的边界 |
+| [docs/memory-architecture.md](docs/memory-architecture.md) | 记忆模型：六层、依据、可信度、统一出口 |
+| [docs/integrations.md](docs/integrations.md) | 接哪些 AI 工具和 agent，对话怎么写回来 |
+| [docs/roadmap.md](docs/roadmap.md) | 进度、顺序、已知的不足 |
+| [docs/reference.md](docs/reference.md) | 文件格式、配置、全部命令和 MCP 工具 |
 
 ## 开发
 

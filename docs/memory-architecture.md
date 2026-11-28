@@ -1,6 +1,7 @@
 # 知我 Zhiwo：记忆架构 v3
 
-> 这份文档替代 [design.md](design.md) 里第 1、6 节的信息模型，其余部分（空间、可见性、connector、路线）仍然有效。
+> 这份文档是记忆模型的设计：记录怎么分层、怎么判断可信、怎么加工、怎么给 AI。产品层面的边界见 [design.md](design.md)。
+> **不是所有内容都已实现**：做到哪了见 [roadmap.md](roadmap.md)，当前代码的实际行为见 [reference.md](reference.md)。
 > 「旧项目」指作者的私有项目 Rememly（Zhiwo 的前身），下文的文件路径都是它里面的路径。
 
 ## 0. M1 模型的问题
@@ -109,6 +110,8 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 
 ## 3. 存储布局
 
+这是目标布局。目前已有的是 `me.md`、`now.md`、`spaces/`（含 `guide.md`）和 `.zhiwo/`；`self/`、`skills/`、`pages/`、`journal/`、`sources/`、`glossary.md` 还没有，「待确认」目前是 `zhiwo inbox` 命令而不是目录。
+
 ```
 ~/zhiwo/
 ├── me.md  now.md  glossary.md          你亲手写的（系统不改）
@@ -124,11 +127,12 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 ├── journal/<yyyy>/<mm>/<dd>.md         L1 经历
 ├── sources/<类型>/…                    L0 原文 + envelope（默认不进 git，可加密）
 ├── inbox/                              待你确认的假设、冲突、合并建议
-└── .zhiwo/                             index.sqlite · ops.sqlite · receipts.jsonl · config.json
+└── .zhiwo/                             index.sqlite · vectors.sqlite · history.sqlite · ops.sqlite · receipts.jsonl · config.json · .env
 ```
 
 - Markdown 仍是唯一事实来源。`index.sqlite` 可删可重建；`ops.sqlite` 记录加工进度，丢了只会重跑（每一步按内容哈希幂等）。
-- 修订历史交给 git（旧项目的 `memory_revisions` 表不需要了）。
+- `vectors.sqlite` 是向量缓存，可删；重建要重新调用嵌入接口。
+- `history.sqlite`（修订历史，未做）和 `receipts.jsonl`（回执）是仅有的不能从 Markdown 重建的状态。最初的设想是「修订历史交给 git」，核实后不成立：资料库默认不是 git 仓库，原地修改不留痕迹。见 [backlog.md](backlog.md) 的 A4。
 
 ### 3.1 来源信封（SourceEnvelope）
 
@@ -197,56 +201,46 @@ content_hash: sha256:…
 
 ### A. 原样搬过来（纯函数，零依赖，连测试一起搬）
 
-| 旧文件 | 行数 | 在 Zhiwo 里的用途 |
-| --- | --- | --- |
-| `services/querySanitizer.ts` | 108 | `recall` 入口：把混进系统提示的查询削回真正的问题 |
-| `services/contradictionGuards.ts` | 134 | 流水线③的确定性闸门（纠正标记、数字不一致、中文判定） |
-| `services/servingService.ts` | 526 | 出口的预算分配：原子整条 / 长文取窗口 / 按分数分配预算 |
-| `services/skillMdService.ts` | 302 | SKILL.md 解析和序列化 + 注入模式扫描 |
-| `services/repoKey.ts` | 202 | 仓库身份归一化，替换 M1 里简陋的 `slugFromRemote`（支持内部 git 域名别名） |
-| `services/llmClient.ts` | 143 | 单次 JSON 调用的 LLM 客户端；加 Anthropic 和 Ollama |
-| `packages/commonly-hooks/` | 约 2100 | 会话采集钩子 + 本地 outbox；把上传目标从 HTTP 改成写 `sources/` |
-| `bench/` | 约 2900 | 评测 harness 和 fixtures，改 provider 指向 Zhiwo |
+| 旧文件 | 行数 | 在 Zhiwo 里的用途 | 状态 |
+| --- | --- | --- | --- |
+| `services/querySanitizer.ts` | 108 | `recall` 入口：把混进系统提示的查询削回真正的问题 | 已搬，已接入 `recall` |
+| `services/contradictionGuards.ts` | 134 | 流水线③的确定性闸门（纠正标记、数字不一致、中文判定） | 已搬，已接入写入 |
+| `services/servingService.ts` | 526 | 出口的预算分配：原子整条 / 长文取窗口 / 按分数分配预算 | 已搬，已接入出口 |
+| `services/skillMdService.ts` | 302 | SKILL.md 解析和序列化 + 注入模式扫描 | 已搬，等技能库接入 |
+| `services/repoKey.ts` | 202 | 仓库身份归一化，替换 M1 里简陋的 `slugFromRemote`（支持内部 git 域名别名） | 已搬，已接入项目识别 |
+| `services/llmClient.ts` | 143 | 单次 JSON 调用的 LLM 客户端；加 Anthropic 和 Ollama | 已重写（无 SDK），已接入抽取和导入 |
+| `packages/commonly-hooks/` | 约 2100 | 会话采集钩子 + 本地 outbox；把上传目标从 HTTP 改成写 `sources/` | 未搬 |
+| `bench/` | 约 2900 | 评测 harness 和 fixtures，改 provider 指向 Zhiwo | 未搬 |
 
 ### B. 逻辑照搬，存储从 Postgres 换成 vault + SQLite
 
-| 旧文件 | 搬什么 |
-| --- | --- |
-| `services/extractionService.ts` | `buildExtractionPrompt`（带随机 nonce 的数据围栏、绝对日期、编号的已有记忆、`new/updates/extends`）、候选规范化、四道证据闸；在提示词里增加 `basis` 和 `applies_to` |
-| `services/captureService.ts` | Claude Code JSONL 解析、按语义窗口切会话、`(会话, 分片)` 槽位幂等 |
-| `services/importService.ts` | ChatGPT / Claude 原生记忆的解析，含无 LLM 的规则兜底 |
-| `services/consolidationService.ts` | 按实体归纳 + 证据链接 → Zhiwo 的 L3 特征归纳 |
-| `services/entityMentionService.ts` | 实体索引和一跳扩展 → `recall` 的实体通道 |
-| `services/profileService.ts` | 静态块 / 动态块的划分 → 上下文包 |
-| `services/workingSetService.ts` | `stable / currentWork / recentChanges / omitted / completeness` → `now` 工作集 |
-| `services/memoryCheckupService.ts`、`memoryHealthService.ts` | 建议类型：重复、过期、冲突、证据缺口、来源已提炼 → `inbox/` |
-| `services/recallService.ts`、`retrievalTraceService.ts` | 回执和检索决策记录的字段设计 |
-| `services/mcpTools.ts` | 工具描述的措辞（已针对模型调优）、`get_source_window`、`recall_as_of`、`explain_memory_usage` |
-| `routes/mcp-readonly.ts` | ChatGPT 风格的 `search` / `fetch`（M3） |
-| `routes/oauth.ts`、`services/oauthService.ts` | 动态客户端注册 + PKCE（M3，单用户化） |
-| `services/encryption.ts` | `sources/` 的落盘加密 |
-| `db/schema/assets.ts` | 字段语义：`assetKind`、`provenance`、`evidence`、`eventDate / validFrom / validTo`、`aging`、`feedback`、`injection` |
-| `docs/design/SERVING_CONTRACT.md`、`PROVENANCE_AND_AUDIT.md`、`SKILL_ROUTING.md` | 设计契约，改写后放进 Zhiwo 的 docs |
+| 旧文件 | 搬什么 | 状态 |
+| --- | --- | --- |
+| `services/extractionService.ts` | `buildExtractionPrompt`（带随机 nonce 的数据围栏、绝对日期、编号的已有记忆、`new/updates/extends`）、候选规范化、四道证据闸；在提示词里增加 `basis` 和 `applies_to` | 已移植为 `extract.ts` |
+| `services/captureService.ts` | Claude Code JSONL 解析、按语义窗口切会话、`(会话, 分片)` 槽位幂等 | 未做 |
+| `services/importService.ts` | ChatGPT / Claude 原生记忆的解析，含无 LLM 的规则兜底 | 已移植进 `extract.ts` |
+| `services/consolidationService.ts` | 按实体归纳 + 证据链接 → Zhiwo 的 L3 特征归纳 | 未做 |
+| `services/entityMentionService.ts` | 实体索引和一跳扩展 → `recall` 的实体通道 | 未做 |
+| `services/profileService.ts` | 静态块 / 动态块的划分 → 上下文包 | 未做 |
+| `services/workingSetService.ts` | `stable / currentWork / recentChanges / omitted / completeness` → `now` 工作集 | 未做 |
+| `services/memoryCheckupService.ts`、`memoryHealthService.ts` | 建议类型：重复、过期、冲突、证据缺口、来源已提炼 → `inbox/` | 未做 |
+| `services/recallService.ts`、`retrievalTraceService.ts` | 回执和检索决策记录的字段设计 | 回执已有简化版 |
+| `services/mcpTools.ts` | 工具描述的措辞（已针对模型调优）、`get_source_window`、`recall_as_of`、`explain_memory_usage` | 部分 |
+| `routes/mcp-readonly.ts` | ChatGPT 风格的 `search` / `fetch` | 未做 |
+| `routes/oauth.ts`、`services/oauthService.ts` | 动态客户端注册 + PKCE（单用户化） | 未做 |
+| `services/encryption.ts` | `sources/` 的落盘加密 | 未做 |
+| `db/schema/assets.ts` | 字段语义：`assetKind`、`provenance`、`evidence`、`eventDate / validFrom / validTo`、`aging`、`feedback`、`injection` | 大部分已体现在记录模型里 |
+| `docs/design/SERVING_CONTRACT.md`、`PROVENANCE_AND_AUDIT.md`、`SKILL_ROUTING.md` | 设计契约，改写后放进 Zhiwo 的 docs | 未做 |
 
 ### C. 以后再看
 
-- `frontend/src/components/dashboard/`：记忆列表、追溯、导入向导的 React 组件，M5 做控制台时再挑。
+- `frontend/src/components/dashboard/`：记忆列表、追溯、导入向导的 React 组件，做控制台时再挑。
 - `services/vectorSearchService.ts`：向量检索的 provider 配置和维度锁，接 `sqlite-vec` 时参考。
 
 ### D. 不搬
 
 计费、组织与成员权限、团队审批、Todo 账本和 GitHub App、项目归档 / 清除流程、配额与限流、管理后台、k8s 和云部署、营销页面。
 
-## 8. 落地顺序（修订 M2）
+## 8. 落地顺序
 
-1. **M2a 地基（已完成）**
-   - 已搬：`querySanitizer`、`contradictionGuards`、`serving`、`skillMd`、`repoKey` 连同 127 个原测试；`llmClient` 改写为无 SDK 依赖（Anthropic / OpenAI 兼容 / Gemini / 本地模型）。
-   - 记录模型：`kind`（episode / fact / trait）、`basis`、`evidence`、`applies_to`、`stability`、`conflicts`、`needs_review`；状态机 hypothesis → active → superseded / retracted / forgotten，`fading` 和 `expired` 在读取时按时间推出。M1 的文件不用改写，缺的字段取默认值。
-   - 可信度规则（`lifecycle.ts`）和统一出口（`delivery.ts`）；会话注入、所有 MCP 工具、CLI 预览都走出口。
-   - 写入时的确定性矛盾检测；证据被替代 / 撤回 / 忘记时，依赖它的记录标为待复核；`inbox`、`confirm`、`retract`、`show`、`reinforce`。
-   - 还没有的：L0 来源、L4 页面、技能、风格卡和样本、LLM 抽取与归纳、`as_of` 时间查询。语义上的矛盾（没有数字或纠正措辞的）要等 M2b 的 LLM 判定。
-2. **M2b-0 语义检索（已完成）**：云端嵌入模型（任何 OpenAI 兼容接口）作为第二个派生索引；`recall` 为关键词 ∪ 向量、按排名融合；写入时用向量找「意思相同、用词不同」的已有记录；`vault` 级记录不发送；出错退回关键词并在结果中说明。实体和时间两路还没有。
-3. **M2b-1 LLM 抽取与导入（已完成）**：移植抽取提示词（带随机标记的数据围栏、绝对日期、编号的已有记录）、候选规范化和四道证据闸门，增加 `basis` / `kind` / `applies_to` 和 `same:<i>`（给已有记录加依据）；移植 ChatGPT / Claude 记忆导入，无 LLM 时按行拆分；每个空间的 `guide.md`。LLM 由用户配置，Anthropic / Gemini / 任何 OpenAI 兼容接口。
-4. **M2b-2 采集（未做）**：搬 hooks 和 capture 的会话解析；`sources/` + 信封 + `ops.sqlite`，让抽取在会话结束时自动跑。
-5. **M2c 自我模型**：特征归纳、风格卡 + 样本、场合树、上下文包、`now` 工作集、技能目录。
-6. 之后按原路线：M3 远程 connector，M4 外部数据来源，M5 控制台。
+进度和顺序统一记在 [roadmap.md](roadmap.md)，每项的理由和依赖在 [backlog.md](backlog.md)。

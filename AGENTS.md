@@ -8,9 +8,11 @@ Zhiwo（知我）is a local-first, open-source personal context tool: it keeps a
 user is (voice, behavior, knowledge, thinking, preferences, people), what they are doing now, and each
 project's conventions and decisions — and hands a compiled version to AI tools at session start.
 It is deliberately **not** a RAG knowledge base. Design: [docs/design.md](docs/design.md); memory model:
-[docs/memory-architecture.md](docs/memory-architecture.md) (read it before touching `packages/core`); what is
-next and why: [docs/backlog.md](docs/backlog.md); clients and capture channels:
-[docs/integrations.md](docs/integrations.md).
+[docs/memory-architecture.md](docs/memory-architecture.md) (read it before touching `packages/core`); progress and
+order: [docs/roadmap.md](docs/roadmap.md); why each pending item exists: [docs/backlog.md](docs/backlog.md);
+clients and capture channels: [docs/integrations.md](docs/integrations.md); current behaviour (file format,
+config, commands, tools): [docs/reference.md](docs/reference.md) — **update it in the same change** whenever a
+field, command, tool or config key changes.
 Porting notes from the predecessor (the author's private project Rememly): [docs/history/rememly-porting-notes.md](docs/history/rememly-porting-notes.md).
 
 ## Invariants

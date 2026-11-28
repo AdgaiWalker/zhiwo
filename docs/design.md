@@ -1,6 +1,12 @@
-# 知我 Zhiwo：设计文档 v2
+# 知我 Zhiwo：产品设计
 
-> 在 v1（[Rememly 移植笔记](history/rememly-porting-notes.md)）基础上，按新的要求调整：新仓库；同时支持本地 MCP、AI 网页客户端 connector 和个人 agent；把「你是谁」拆成语言、行为、知识、思维等维度；工程项目和个人内容分开；接入推特、飞书知识库、微信聊天记录等来源，用户逐项决定哪些可见。
+> 这份文档讲 Zhiwo **是什么、为谁、守哪些边界**：自我模型的维度、空间、数据来源、可见性。
+>
+> 具体怎么实现已经拆到别的文档，以它们为准：
+> - 记录怎么分层、怎么判断可信：[memory-architecture.md](memory-architecture.md)
+> - 接哪些 AI、对话怎么写回来：[integrations.md](integrations.md)
+> - 做到哪了、接下来做什么：[roadmap.md](roadmap.md)
+> - 文件格式、配置、命令：[reference.md](reference.md)
 >
 > 文中「旧仓库」指作者的私有项目 Rememly（Zhiwo 的前身）。
 
@@ -29,7 +35,7 @@
 | **关系 People** | 你和谁打交道、关系如何 | 微信、飞书、会话 | 人物页（默认最高隐私，见第 4 节） |
 | **当下 Now** | 你最近在忙什么 | 最近 7～14 天的一切 | `now.md` 工作集 |
 
-每一条特征（trait）的结构：
+每一条特征的结构（示意；实际字段见 [reference.md](reference.md)，分层和可信度规则见 [memory-architecture.md](memory-architecture.md)）：
 
 ```yaml
 facet: thinking            # voice | behavior | knowledge | thinking | preference | people | now
@@ -60,6 +66,8 @@ spaces/
 - 一条内容只属于一个空间；跨空间只用链接引用，不复制。
 
 ## 3. 数据来源（Ingest Connectors）
+
+来自 AI 工具的对话怎么采集（钩子、本地会话文件、官方导出、浏览器扩展等）见 [integrations.md](integrations.md)；这一节讲 AI 工具之外的个人数据。目前只实现了最后一行（ChatGPT / Claude 原生记忆的导入），其余都还没做。
 
 原则：**原始数据只进本地，从不直接给 AI**。AI 看到的只有加工后的特征、页面和摘要，每条都能追溯到原始出处。
 
@@ -99,70 +107,37 @@ spaces/
 
 每次 AI 读取都记一条本地回执（沿用旧 `recall_events` 的思路），可以查「ChatGPT 昨天看到了我的哪些东西」。
 
-## 5. 给 AI 用的出口（Egress Connectors）
+## 5. 给 AI 用的出口
 
-| 客户端 | 方式 |
+各个客户端怎么接、对话怎么写回来，见 [integrations.md](integrations.md)。这里只留两条产品层面的决定：
+
+**同一个程序，两种运行方式。** 网页端和个人 agent 要求公网 HTTPS 地址，和「数据在本地」有冲突：
+
+- **本地模式**：在自己的电脑上运行，服务本地工具。已完成。
+- **服务器模式**：同一套代码部署在自己的 VPS 或 NAS 上，单用户，提供远程 MCP 和 OAuth。未做。
+- 两端靠资料库同步（第一版用 git，之后再考虑端到端加密同步）。
+- 临时方案：本地模式加内网穿透，也能让网页端连上。
+
+**工具要少。** 网页端和个人 agent 通常同时挂着很多 connector，工具太多会被忽略。现有 7 个工具见 [reference.md](reference.md)；计划增加的只有 `checkpoint`（提交对话要点）、`lookup_source`（查原文片段）、`timeline`（随时间的变化），以及一个 MCP prompt `write_like_me`（用语言风格卡和原句样本，帮 agent 用你的口吻写东西）。
+
+## 6. 已经定下来的
+
+| 问题 | 决定 |
 | --- | --- |
-| Claude Code / Codex / Cursor / Gemini CLI 等本地工具 | stdio MCP + 会话开始钩子自动注入 `me.md` / `now.md` / 项目上下文 |
-| claude.ai、Claude 桌面版、ChatGPT（connector / app）、其他网页客户端 | **远程 MCP（Streamable HTTP）+ OAuth 2.1**。旧仓库的 `routes/oauth.ts`（动态客户端注册 + PKCE）和 `mcp-readonly.ts`（ChatGPT 风格 `search` / `fetch`）可以直接精简后移植 |
-| 个人 agent（OpenClaw、Hermes 之类，以及你自己的 agent） | 远程 MCP；另外提供**文件导出**：生成 `USER.md` / `SOUL.md` / `AGENTS.md` 等 agent 惯用文件，并保持同步 |
-| 不支持 MCP 的地方 | 一键生成「自定义指令」文本（ChatGPT 自定义指令、Claude Project 指令、Gemini Gem） |
+| 名字和仓库 | Zhiwo，[github.com/QingJ01/zhiwo](https://github.com/QingJ01/zhiwo)，Apache-2.0 |
+| 新仓库还是在 Rememly 上删减 | 新仓库；从 Rememly 移植模块，不搬多租户和商业化部分 |
+| 事实来源 | Markdown 文件。SQLite（全文索引、向量缓存）都是可重建的派生物 |
+| 数据库 | 不用 Postgres，除非以后做托管的多用户版。理由见 [backlog.md](backlog.md) 末尾 |
+| 向量检索 | 要。关键词和向量两路各自出候选再合并；量大后换 `sqlite-vec` |
+| 模型厂商 | 不绑定。LLM 和嵌入模型都由用户自己配置，只做接口兼容；不配也能用基础功能 |
+| 微信聊天记录 | 只接受用户导出的文件，不内置解密微信数据库 |
+| 别人说的话 | 只作上下文，不提炼成那个人的特征；语言风格只学用户自己发的内容 |
+| AI 能不能直接改 `me.md` / `now.md` | 不能。它们只属于用户 |
+| 推断出来的内容 | 先作为假设，有第二份独立依据或用户确认后才给 AI |
 
-**网页客户端要求公网 HTTPS 地址**，和「数据在本地」有冲突。解决办法是同一个程序两种运行方式：
+## 7. 还没定的
 
-- **本地模式**：笔记本上运行，服务本地工具。
-- **服务器模式**：同一套代码，用 Docker 部署在自己的 VPS / NAS 上，单用户 + SQLite，提供远程 MCP 和 OAuth。
-- 两端靠 vault 同步（第一版用 git，之后再考虑端到端加密同步）。
-- 临时方案：本地模式加 Cloudflare Tunnel 之类的内网穿透，也能让网页客户端连上。
-
-MCP 工具（约 8 个）：
-- `get_me(context)`：按当前场景返回编译好的自我模型
-- `get_context(project?)`：当下状态和项目上下文
-- `recall(query, facets?)`
-- `remember(claim, facet?)`
-- `read_page` / `update_page`
-- `timeline(topic)`：观点或事情随时间的变化
-- `forget`
-- 再加一个 MCP prompt：`write_like_me(platform)`，用语言维度加原句样本，帮 agent 用你的口吻写东西
-
-## 6. 内部结构
-
-```
-zhiwo/
-├── packages/
-│   ├── core/          vault 读写、自我模型、空间、可见性、SQLite 索引、园丁任务
-│   ├── sources/       各数据来源插件：x-archive、feishu、wechat-export、git、ics、chatgpt-memory …
-│   ├── server/        MCP（stdio + HTTP）、OAuth、REST、回执
-│   ├── hooks/         从 commonly-hooks 移植
-│   └── cli/           zhiwo init / import / garden / connect / export
-└── apps/console/      （第二阶段）本地网页：来源勾选、可见性、待确认、回执查看
-```
-
-vault 目录：
-
-```
-~/zhiwo/
-├── me.md  now.md
-├── self/        voice.md behavior.md knowledge.md thinking.md preferences.md
-├── spaces/      personal/ work/ projects/<repo>/
-├── people/
-├── journal/     会话和事件摘要（证据）
-├── sources/     原始导入（vault 级，默认不外发，建议 .gitignore 或加密）
-└── .zhiwo/      index.sqlite、回执、配置、token
-```
-
-## 7. 路线（调整后）
-
-1. **M1 内核 + 本地 MCP**（已完成，2026-11-28）：vault、空间、`remember` / `recall` / `get_me` / `get_context`、`zhiwo init` 自动配置 Claude Code / Codex / Cursor，以及会话开始注入。
-2. **M2 采集与自我模型 v0**：hooks 会话采集；导入 ChatGPT / Claude 记忆；园丁任务产出 `me.md` 的偏好、知识、当下三个维度。
-3. **M3 远程 connector**：服务器模式 + OAuth，接 claude.ai 和 ChatGPT；按客户端授权的 token；导出 `USER.md` / `SOUL.md` 给个人 agent。
-4. **M4 数据来源**：推特归档 → 语言维度；飞书知识库 → 知识维度；微信导出文件 + 逐会话勾选 → 语言、关系维度。
-5. **M5 控制台**：来源勾选、可见性、待确认清单、回执查看。
-
-先做 M1 到 M3 的原因：不接任何外部数据，光靠 AI 会话本身就能让工具变得有用；数据来源越多，隐私设计越要先跑通。
-
-## 8. 还要定的
-
-- 名字定 Zhiwo 吗？GitHub 仓库建在 `QingJ01/zhiwo`，还是单独建一个组织？
-- 服务器模式第一版只给自己用，还是从一开始就按「任何人都能自部署」做文档和安装？
-- 园丁任务用哪个模型：默认让用户自带 key，是否内置本地模型（Ollama）选项？
+- 服务器模式第一版只给自己用，还是从一开始就按「任何人都能自部署」做文档和安装包。
+- 资料库在本地和服务器之间怎么同步：git 够不够，冲突怎么处理。
+- 原始来源（聊天记录原文）是否默认加密存放。
+- 小豆等资料很少的个人 agent 是否支持自定义连接器，要等实测。

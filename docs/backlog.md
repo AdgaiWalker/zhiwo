@@ -1,7 +1,7 @@
 # 待办清单：对比 Rememly 后值得加的
 
 > 2026-11-29 整理。「旧项目」指 Zhiwo 的前身 Rememly。每项标了来源（旧项目里可参考的文件）和它依赖什么。
-> 已完成的见 [memory-architecture.md](memory-architecture.md) 第 8 节。
+> 已完成的内容和各项的先后顺序见 [roadmap.md](roadmap.md)。
 
 ## A. 优先做：没有它们，工具不能自己积累记忆
 
