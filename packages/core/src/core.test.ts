@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  Vault, appliesIn, buildQuery, compileContext, compileMe, compileSession, confidence, deliver, parseItem,
+  DOC_MAX_CHARS, Vault, appliesIn, buildQuery, estimateTokens, compileContext, compileMe, compileSession, confidence, deliver, parseItem,
   serializeItem, servedFilter, slugFromRemote, spaceOfPath, standing, stripPrivate, type ClientPolicy, type Item,
 } from './index.js';
 
@@ -311,5 +311,29 @@ describe('delivery kernel', () => {
     vault.retract(b.item.id);
     const stale = [a.item.id, b.item.id].map((id) => ({ item: vault.get(id)!.item, path: '', score: 1 }));
     expect(deliver(vault, all, stale, { tool: 't' }).items).toHaveLength(0);
+  });
+});
+
+describe('budget and document limits', () => {
+  it('does not undercount Chinese', () => {
+    expect(estimateTokens('a'.repeat(350))).toBe(100);
+    expect(estimateTokens('字'.repeat(100))).toBe(150);
+    expect(estimateTokens('回答先给结论 answer first')).toBeGreaterThan(estimateTokens('answer first answer'));
+  });
+
+  it('caps me.md and says so', () => {
+    writeFileSync(join(root, 'me.md'), `# 我\n\n${'这是一行关于我的说明。\n'.repeat(2000)}`);
+    const me = vault.readDoc('me');
+    expect(me.length).toBeLessThan(DOC_MAX_CHARS.me + 80);
+    expect(me).toContain('后面的内容没有给 AI');
+    expect(compileSession(vault, all, { receipt: false }).text.length).toBeLessThan(DOC_MAX_CHARS.me + 1500);
+  });
+
+  it('skips a record that does not fit but still serves smaller ones after it', () => {
+    const big = vault.remember({ body: '很长的说明'.repeat(300), facet: 'note', space: 'personal', source: 'user' });
+    const small = vault.remember({ body: '短的', facet: 'note', space: 'personal', source: 'user' });
+    const d = deliver(vault, all, [big, small].map((r) => ({ item: r.item, path: '', score: 0 })), { tool: 't', budgetTokens: 200, receipt: false });
+    expect(d.items.map((i) => i.id)).toEqual([small.item.id]);
+    expect(d.dropped).toEqual([{ id: big.item.id, reason: 'budget' }]);
   });
 });

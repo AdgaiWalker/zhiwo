@@ -105,8 +105,43 @@ export interface RecallResult {
   pending: number;
 }
 
-/** A vector candidate must be at least this fraction of the best match's similarity. */
+/**
+ * Which vector candidates are worth returning.
+ *
+ * Measured on a real model (bge-m3, 2026-11-29): cosines are compressed into
+ * roughly 0.33–0.66, so "at least 75% of the best match" let nearly every
+ * record through, and an unrelated question came back with the whole vault.
+ * The cut is therefore taken from the DISTRIBUTION of this query's scores:
+ *
+ *  - no signal: when the scores are flat (spread under 6% of their mean) the
+ *    model sees nothing in particular and the lane returns nothing;
+ *  - otherwise keep what stands out — at least one standard deviation above
+ *    the mean, and never below 75% of the best.
+ *
+ * Still no absolute constant (the score-space lesson): both tests are relative
+ * to the scores the same model gave the same query. With fewer than
+ * MIN_FOR_STATS candidates the statistics mean little, so only the relative
+ * floor applies. ZHIWO_EMBED_MIN_SIM remains as an opt-in absolute floor.
+ */
 const RELATIVE_FLOOR = 0.75;
+const MIN_FOR_STATS = 6;
+const FLAT_SPREAD = 0.06;
+
+export function vectorCut(scores: number[]): number {
+  if (!scores.length) return Infinity;
+  const best = Math.max(...scores);
+  if (best <= 0) return Infinity;
+  let cut = best * RELATIVE_FLOOR;
+  if (scores.length >= MIN_FOR_STATS) {
+    const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
+    const sd = Math.sqrt(scores.reduce((a, b) => a + (b - mean) ** 2, 0) / scores.length);
+    if (mean > 0 && sd / mean < FLAT_SPREAD) return Infinity;
+    cut = Math.max(cut, mean + sd);
+  }
+  const minSim = Number(process.env.ZHIWO_EMBED_MIN_SIM);
+  return Math.max(cut, Number.isFinite(minSim) && minSim > 0 ? minSim : 0);
+}
+
 const RRF_K = 60;
 
 /**
@@ -140,11 +175,8 @@ export async function hybridRecall(
       .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
       .map(({ h, v }) => ({ ...h, score: dot(q!, v) }))
       .sort((a, b) => b.score - a.score);
-    const best = scored[0]?.score ?? 0;
-    // Optional absolute floor for users who have calibrated it for THEIR model; off by default.
-    const minSim = Number(process.env.ZHIWO_EMBED_MIN_SIM);
-    const floor = Math.max(best * RELATIVE_FLOOR, Number.isFinite(minSim) && minSim > 0 ? minSim : 0);
-    vector = best > 0 ? scored.filter((s) => s.score >= floor).slice(0, limit * 3) : [];
+    const cut = vectorCut(scored.map((x) => x.score));
+    vector = scored.filter((x) => x.score >= cut).slice(0, limit);
   } catch (err) {
     degraded = (err as Error).message;
   } finally {

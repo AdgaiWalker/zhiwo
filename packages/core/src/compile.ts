@@ -1,8 +1,7 @@
 import {
-  DATA_NOTICE, byConfidence, deliver, policyCovers, renderItem, type Delivery,
+  DATA_NOTICE, byConfidence, deliver, estimateTokens, policyCovers, renderItem, type Delivery,
 } from './delivery.js';
 import type { Hit, SearchFilter } from './index-db.js';
-import { estimateTokens } from './lib/serving.js';
 import { resolveProject, type ProjectInfo } from './project.js';
 import { SELF_FACETS, SERVABLE, type ClientPolicy, type Item } from './types.js';
 import type { Vault } from './vault.js';

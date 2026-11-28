@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Vault, VectorCache, createEmbedder, embedConfigFromEnv, embedText, ensureEmbedded, hybridRecall, loadEnvFile,
-  normalize, rememberSemantic, servedFilter, type ClientPolicy, type Embedder,
+  normalize, rememberSemantic, servedFilter, vectorCut, type ClientPolicy, type Embedder,
 } from './index.js';
 
 /**
@@ -227,5 +227,26 @@ describe('vault secrets', () => {
     vault = Vault.open(root);
     expect(readFileSync(join(root, '.gitignore'), 'utf8')).toContain('.zhiwo/.env');
     expect(existsSync(join(root, '.gitignore'))).toBe(true);
+  });
+});
+
+describe('vectorCut (scores measured on bge-m3, 2026-11-29)', () => {
+  const kept = (scores: number[]) => scores.filter((x) => x >= vectorCut(scores));
+
+  it('keeps what stands out from a compressed score range', () => {
+    // "tweet writing style": one real match among unrelated records
+    expect(kept([0.66, 0.43, 0.43, 0.41, 0.39, 0.37, 0.35, 0.34])).toEqual([0.66]);
+    // "回答风格": two close matches
+    expect(kept([0.60, 0.60, 0.49, 0.48, 0.46, 0.44, 0.43, 0.42])).toEqual([0.60, 0.60]);
+  });
+
+  it('returns nothing when the model sees no signal', () => {
+    // "MVP" against Chinese records: flat scores
+    expect(kept([0.35, 0.34, 0.34, 0.34, 0.33, 0.32, 0.31, 0.31])).toEqual([]);
+    expect(vectorCut([])).toBe(Infinity);
+  });
+
+  it('falls back to the relative floor for tiny candidate sets', () => {
+    expect(kept([0.6, 0.5, 0.3])).toEqual([0.6, 0.5]);
   });
 });

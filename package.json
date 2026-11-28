@@ -12,7 +12,8 @@
     "build": "tsc -b packages/cli",
     "typecheck": "tsc -b packages/cli",
     "test": "vitest run",
-    "zhiwo": "node packages/cli/dist/bin.js"
+    "zhiwo": "node packages/cli/dist/bin.js",
+    "eval": "node scripts/eval-extraction.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",

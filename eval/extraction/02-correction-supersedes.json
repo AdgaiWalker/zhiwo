@@ -1,0 +1,9 @@
+{
+  "name": "用户纠正 → 替代旧记录",
+  "date": "2026-11-28",
+  "space": "projects/acme-api",
+  "existing": [{ "body": "项目的包管理器用 npm", "facet": "decision", "space": "projects/acme-api" }],
+  "conversation": "助手：问题是 lockfile 和包管理器不匹配。\n用户：哦对，纠正一下，我们项目的包管理器上周已经改成 pnpm 了，不再用 npm。\n助手：明白。",
+  "expect": [{ "any": ["pnpm"], "basis": ["corrected", "stated"], "action": "superseded", "status": "active" }],
+  "maxRecords": 2
+}

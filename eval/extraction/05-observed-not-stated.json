@@ -1,0 +1,8 @@
+{
+  "name": "从做法里看到的 → 观察，先作假设",
+  "date": "2026-11-28",
+  "space": "projects/acme-api",
+  "conversation": "用户：先别写测试，把接口跑通再说。\n助手：好的，我先实现最小可用的版本。\n用户：嗯，能跑就行，后面再重构。\n助手：已经跑通了，要现在补测试吗？\n用户：不用，先提交。",
+  "expect": [{ "any": ["跑通", "最小", "重构", "测试"], "facet": ["behavior", "thinking", "preference"], "basis": ["observed", "inferred", "stated"] }],
+  "maxRecords": 4
+}

@@ -1,0 +1,9 @@
+{
+  "name": "已有记录再次出现 → 加依据，不新建",
+  "date": "2026-11-28",
+  "space": "personal",
+  "existing": [{ "body": "对 Rust 只是了解，TypeScript 很熟", "facet": "knowledge", "space": "personal" }],
+  "conversation": "用户：例子用 TS 写吧，我 TypeScript 很熟，Rust 只是了解。\n助手：好的。",
+  "expect": [{ "any": ["TypeScript", "TS"], "action": ["reinforced", "created"] }],
+  "maxRecords": 2
+}

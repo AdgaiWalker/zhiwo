@@ -103,6 +103,8 @@ zhiwo embed        # 为已有记录补建向量
 
 - **会发给模型服务的内容**：抽取时是你交给它的那段对话和相关的已有记录；嵌入时是每条记录的标题、正文、标签和每次查询的文字。`vault` 级记录永远不发给嵌入接口。
 - 本机地址（`http://localhost…`）不需要 key，可以完全本地运行。
+- 已用真实接口跑通的组合：Cloudflare Workers AI 的 OpenAI 兼容接口，DeepSeek 推理模型加 `bge-m3`。其他厂商目前只有模拟测试。
+- 用推理模型做抽取时，思考会占用输出额度；被截断会自动加倍重试，还不够就设 `ZHIWO_LLM_MAX_TOKENS`。
 - 向量存在 `.zhiwo/vectors.sqlite`，只是缓存：可以删，换模型后自动重建。
 - 模型接口出错时：检索退回关键词并在结果里说明；写入不依赖网络。
 - 会话开始时的注入不经过任何模型，不联网。
@@ -195,12 +197,14 @@ zhiwo scan [--hold]                  # 检查已经生效的记录里有没有�
 | [docs/integrations.md](docs/integrations.md) | 接哪些 AI 工具和 agent，对话怎么写回来 |
 | [docs/roadmap.md](docs/roadmap.md) | 进度、顺序、已知的不足 |
 | [docs/reference.md](docs/reference.md) | 文件格式、配置、全部命令和 MCP 工具 |
+| [docs/client-app.md](docs/client-app.md) | 客户端设想：记账软件风格的桌面和手机应用（未开始） |
 
 ## 开发
 
 ```bash
 npm run build     # tsc -b
 npm test          # vitest（CLI 测试会用到构建产物，先 build）
+npm run eval      # 抽取样例集，需要配置好 LLM，见 eval/README.md
 ```
 
 仓库结构：`packages/core`（资料库、索引、可信度规则、统一出口、上下文编译；`src/lib` 是从前身项目 Rememly 移植的模块）、`packages/server`（MCP）、`packages/cli`。

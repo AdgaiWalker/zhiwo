@@ -5,7 +5,7 @@ import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, LlmNotConfiguredError, type CompleteOptions } from './lib/llmClient.js';
 import { hybridRecall, rememberSemantic } from './semantic.js';
 import {
-  BASES, FACETS, KINDS, isBasis, isFacet, isKind, isValidContext, type Basis, type Facet, type Item, type Kind,
+  BASES, FACETS, KINDS, SELF_FACETS, isBasis, isFacet, isKind, isValidContext, type Basis, type Facet, type Item, type Kind,
 } from './types.js';
 import type { Vault } from './vault.js';
 
@@ -170,8 +170,16 @@ const fingerprint = (text: string): string => (
   createHash('sha256').update(text.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex'));
 
 export interface ExtractOptions {
-  /** Space the records go to. */
+  /**
+   * Space for facts, decisions, conventions and notes — typically the current project.
+   */
   space: string;
+  /**
+   * Space for what is about the PERSON rather than the project (voice, behavior,
+   * knowledge, thinking, preference, people). Default `personal`: a preference
+   * voiced while working in one repo holds in every repo.
+   */
+  selfSpace?: string;
   /** Evidence ref for everything extracted from this text, e.g. `session:claude-code:…`. */
   sourceRef: string;
   /** Recorded as the writer, e.g. `agent:claude-code` or `import:chatgpt`. */
@@ -220,8 +228,12 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   if (!text) return result;
 
   const embedder = opts.embedder ?? null;
+  const selfSpace = opts.selfSpace ?? 'personal';
+  const spaces = [...new Set([opts.space, selfSpace])];
+  const spaceFor = (facet: Facet): string => (
+    (SELF_FACETS as readonly string[]).includes(facet) ? selfSpace : opts.space);
   let existingHits: Hit[] = [];
-  const live = { spaces: [opts.space], statuses: ['active', 'hypothesis'] };
+  const live = { spaces, statuses: ['active', 'hypothesis'] };
   try {
     existingHits = (await hybridRecall(vault, text.slice(0, 2000), { ...live, limit: CONTRADICTION_CANDIDATES }, embedder)).hits;
   } catch { /* extraction still works without neighbours */ }
@@ -240,11 +252,11 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   }));
 
   const raw = await llm(buildExtractionPrompt(text, existing, opts.guide, undefined, opts.referenceDate), {
-    maxTokens: 3000, timeoutMs: 60_000,
+    maxTokens: 6000, timeoutMs: 120_000,
   });
   const candidates = normalizeCandidates(extractArray(raw), text);
 
-  const known = new Set(vault.list({ spaces: [opts.space], statuses: ['active', 'hypothesis'], limit: 5000 })
+  const known = new Set(vault.list({ spaces, statuses: ['active', 'hypothesis'], limit: 5000 })
     .map((h) => fingerprint(h.item.body)));
   const now = new Date();
 
@@ -289,7 +301,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       appliesTo: candidate.appliesTo,
       eventDate: candidate.eventDate,
       evidence,
-      space: opts.space,
+      space: spaceFor(candidate.facet),
       source: opts.source,
       heldFor: opts.heldFor,
       supersedes: gates ? target!.id : undefined,
@@ -376,7 +388,7 @@ export async function parseImport(
         '',
         'MEMORY TEXT:',
         stripFence(rawText.slice(0, MAX_EXTRACTION_CHARS)),
-      ].join('\n'), { maxTokens: 4000, timeoutMs: 60_000 });
+      ].join('\n'), { maxTokens: 6000, timeoutMs: 120_000 });
       const drafts: Draft[] = [];
       for (const raw of extractArray(json)) {
         if (!raw || typeof raw !== 'object') continue;

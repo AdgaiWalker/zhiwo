@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -225,5 +226,31 @@ describe('an untrusted client over MCP', () => {
     expect(run(['trust'])).toMatch(/some-web-client\s+trusted\s+read, propose, write, delete/);
     run(['trust', 'some-web-client', 'untrusted']);
     expect(run(['trust'])).toMatch(/some-web-client\s+untrusted\s+read, propose\n/);
+  });
+});
+
+describe('concurrent writers', () => {
+  const CORE = fileURLToPath(new URL('../../core/dist/index.js', import.meta.url));
+  const script = (id: string, n: number) => `
+    process.removeAllListeners('warning');
+    const { Vault } = await import(${JSON.stringify(CORE)});
+    const v = Vault.open(${JSON.stringify(vault)});
+    for (let i = 0; i < 5; i++) v.support(${JSON.stringify(id)}, { ref: 'proc${n}:' + i });
+  `;
+
+  it('lose no updates when several processes change one record at once', async () => {
+    const id = /(\d{8}-[0-9a-f]{8})/.exec(run(['remember', '并发写入测试记录', '--facet', 'note']))![1]!;
+    const writers = 8;
+    await Promise.all(Array.from({ length: writers }, (_, n) => promisify(execFile)(
+      process.execPath, ['--input-type=module', '-e', script(id, n)], { env: { ...process.env, HOME: home } },
+    )));
+    const shown = run(['show', id]);
+    expect(shown.match(/proc\d+:\d+/g)).toHaveLength(writers * 5);
+    expect(existsSync(join(vault, '.zhiwo', 'write.lock'))).toBe(false);
+  }, 60_000);
+
+  it('takes over a lock left by a dead process', () => {
+    writeFileSync(join(vault, '.zhiwo', 'write.lock'), '999999');
+    expect(run(['remember', '锁被遗留也能写', '--facet', 'note'])).toContain('已记住');
   });
 });

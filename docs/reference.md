@@ -20,11 +20,13 @@
     ├── .env                   模型的 key 和地址（你自己填）
     ├── index.sqlite           全文索引。可删，会自动重建
     ├── vectors.sqlite         向量缓存。可删，重建会重新调用嵌入接口
+    ├── write.lock             写锁，只在写入的瞬间存在。进程崩溃留下的会被自动接管
     └── receipts.jsonl         读取回执。只追加，**不能**从别处重建
 ```
 
 - 记录文件可以放在所属空间目录下的任何位置，子目录只是为了好找；空间由路径决定。
 - 没有 `id` 和 `facet` 的 Markdown 文件不算记录，会被忽略（所以 `guide.md`、你自己的笔记可以和记录放在一起）。
+- `me.md` 最多给 AI 6000 字，`now.md` 最多 3000 字，超出的部分不给，并在末尾注明。
 - `me.md` / `now.md` 给 AI 之前会去掉：HTML 注释、`<!-- private -->` 到 `<!-- /private -->` 之间的内容、没填的模板行（如 `- 称呼：`）、没有内容的标题。
 
 ## 记录文件
@@ -168,13 +170,27 @@ evidence:
 | `ZHIWO_LLM_MODEL` | 不填用该厂商的一个默认小模型 |
 | `ZHIWO_LLM_BASE_URL` | 兼容接口或本地服务的地址。本机地址不需要 key |
 | `ZHIWO_LLM_NO_JSON_MODE=1` | 接口不支持 `response_format` 时设置 |
+| `ZHIWO_LLM_MAX_TOKENS` | 输出额度的下限。推理模型先思考再回答，思考也占额度；输出被截断时会自动加倍重试一次，仍不够就调大它 |
+| `ZHIWO_LLM_EXTRA_BODY` | 一段 JSON，原样合并进请求体。用来传各家自己的参数，例如 `{"reasoning_effort":"low"}` |
 | `ZHIWO_EMBED_API_KEY` | 嵌入接口的 key。只有没设地址（即用 OpenAI 官方地址）时才回退到 `OPENAI_API_KEY`，不会把它发给别的主机 |
 | `ZHIWO_EMBED_BASE_URL` | 任何 OpenAI 兼容的 `/embeddings` 地址。本机地址不需要 key |
 | `ZHIWO_EMBED_MODEL` | 默认 `text-embedding-3-small` |
 | `ZHIWO_EMBED_DIMENSIONS` | 可选，模型支持缩短维度时用 |
 | `ZHIWO_EMBED_BATCH` | 每次请求的条数，默认 10 |
-| `ZHIWO_EMBED_MIN_SIM` | 可选，向量相似度的绝对下限。默认只用相对下限（最佳匹配的 75%） |
+| `ZHIWO_EMBED_MIN_SIM` | 可选，向量相似度的绝对下限。默认不用绝对值，见下方「向量结果的取舍」 |
 | `ZHIWO_EMBED_OFF=1` | 有 key 也不用向量 |
+
+已实测的组合：Cloudflare Workers AI 的 OpenAI 兼容接口（地址形如 `https://api.cloudflare.com/client/v4/accounts/<账号 id>/ai/v1`），LLM 用 DeepSeek 推理模型，嵌入用 `@cf/baai/bge-m3`。其他厂商只有模拟测试。
+
+### 向量结果的取舍
+
+不同嵌入模型的相似度范围差别很大（实测 `bge-m3` 的分数挤在 0.33～0.66 之间），所以不用固定门槛，而是看这次查询对所有候选的分数分布：
+
+- 分数很平（标准差不到均值的 6%）：认为模型没看出什么，向量这一路不返回结果。
+- 否则只保留突出的：至少比均值高一个标准差，并且不低于最佳匹配的 75%。
+- 候选少于 6 条时统计意义不大，只用 75% 这一条。
+
+关键词那一路不受影响，两路的结果再按排名合并。
 
 只能放在环境变量里的：
 
@@ -201,7 +217,7 @@ evidence:
 | `zhiwo scan [--hold]` | 检查已生效的记录里有没有像指令的内容（你确认过的除外）；`--hold` 把它们扣住 |
 | `zhiwo retract <id>` | 这条是错的：标为撤回，引用它作依据的记录标为待复核 |
 | `zhiwo forget <id> [--hard]` | 忘掉（文件保留）；`--hard` 删除文件 |
-| `zhiwo extract <文件\|-> [--space s] [--date YYYY-MM-DD] [--dry-run]` | 用 LLM 从对话或文字里抽取记录 |
+| `zhiwo extract <文件\|-> [--space s] [--date YYYY-MM-DD] [--dry-run]` | 用 LLM 从对话或文字里抽取记录。`--space` 是项目类内容（事实、决定、约定、笔记）的去处；关于你本人的（语言、行为、知识、思维、偏好、人物）一律进 `personal` |
 | `zhiwo import <文件\|-> --from chatgpt\|claude\|text [--space s] [--dry-run]` | 导入其他工具里的记忆文字 |
 | `zhiwo status` | 资料库位置、记录数、两类模型是否配置 |
 | `zhiwo embed` | 为还没有向量的记录补建 |
@@ -225,6 +241,18 @@ evidence:
 
 - 一个 MCP 服务进程算一次对话：它写入的所有记录共用一个 `session:` 依据，所以同一次对话里反复提到同一件事只算一份依据。
 - 不在 `context` 里指定场合时：在 git 仓库里启动的按 `coding` 处理，否则不按场合过滤。
+
+## 篇幅预算
+
+记录要么整条给、要么不给，按调用方给的优先顺序填，放不下的跳过（后面更短的仍可能放进去）。token 按「中日韩字符每个 1.5、其余每 3.5 个字符 1 个」估算，宁可估高。默认额度：会话注入 4000，`get_me` / `get_context` / `recall` 各 3000；`me.md` 和 `now.md` 占用的部分先扣掉。
+
+## 并发
+
+多个进程（各个 AI 工具各自启动的 MCP 服务、钩子、命令行）可以同时使用同一个资料库。所有修改记录的操作都在 `.zhiwo/write.lock` 保护下完成「读出、修改、写回」；索引同步先只读地判断有没有变化，有变化才加锁写入。
+
+## 抽取样例集
+
+`eval/extraction/` 下是一组对话和期望结果，`npm run eval` 用你配置的 LLM 逐个跑（在临时资料库里，不动你的数据），用来在改提示词或换模型时看抽取有没有变差。说明见 `eval/README.md`。
 
 ## 回执：`.zhiwo/receipts.jsonl`
 

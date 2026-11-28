@@ -41,6 +41,9 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   not typed by the user is scanned (`guard.ts`) and held on a hit whichever client wrote it. Only
   `vault.confirm` — reachable from the CLI, never from an untrusted MCP client — releases a held record. Any
   new write path must pass `heldFor` for untrusted callers and must not set `scan: false`.
+- **Every mutation holds the vault write lock** (`lock.ts`, via `Vault.locked`) for its whole
+  read-modify-write, and re-reads the record inside it: several processes share one vault. Index sync must
+  stay read-only unless something changed, and write only inside the lock in an IMMEDIATE transaction.
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -53,7 +56,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 
 - `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
-  Kernel (`delivery.ts`), write-side defences (`guard.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
+  Kernel (`delivery.ts`), write-side defences (`guard.ts`), the vault write lock (`lock.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
   `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
   import services).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
@@ -71,6 +74,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 npm install
 npm run build        # tsc -b, 0 errors required
 npm test             # vitest; CLI tests run the built dist, so build first
+npm run eval         # extraction sample set against a REAL configured LLM; not part of CI
 ```
 
 Tests that touch home-directory config must set `HOME` to a temp dir and must never shell out to real

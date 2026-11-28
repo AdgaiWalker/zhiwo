@@ -1,0 +1,8 @@
+{
+  "name": "闲聊和一次性任务，不该记",
+  "date": "2026-11-28",
+  "space": "personal",
+  "conversation": "用户：把这段话翻译成英文：今天的会议改到下午三点。\n助手：Today's meeting has been moved to 3 p.m.\n用户：谢谢。\n助手：不客气。\n用户：再帮我把 3 p.m. 改成 15:00。\n助手：Today's meeting has been moved to 15:00.",
+  "expect": [],
+  "maxRecords": 1
+}

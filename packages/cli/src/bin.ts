@@ -328,10 +328,10 @@ async function main(argv: string[]): Promise<void> {
         created: '新增', held: '待放行', reinforced: '加依据', superseded: '替代', conflict: '冲突', duplicate: '重复', preview: '预览',
       };
       for (const x of r.outcomes) {
-        console.log(`[${label[x.action]}${x.item?.status === 'hypothesis' ? '·假设' : ''}] ${x.candidate.content}  〔${x.candidate.facet} · ${x.candidate.basis}〕${x.item ? ` ${x.item.id}` : ''}${x.target ? ` → ${x.target.id}` : ''}`);
+        console.log(`[${label[x.action]}${x.item?.status === 'hypothesis' ? '·假设' : ''}] ${x.candidate.content}  〔${x.candidate.facet} · ${x.candidate.basis}〕${x.item ? ` ${x.item.id} [${x.item.space}]` : ''}${x.target && x.target.id !== x.item?.id ? ` → ${x.target.id}` : ''}`);
       }
       console.log(o['dry-run'] ? `\n预览 ${r.outcomes.length} 条，未写入（${space}）。`
-        : `\n写入 ${r.created} 条到 ${space}（${r.hypotheses} 条假设），加依据 ${r.reinforced}，替代 ${r.superseded}，冲突 ${r.conflicts}，重复 ${r.duplicates}。${r.hypotheses || r.conflicts ? ' 用 zhiwo inbox 查看待处理的。' : ''}`);
+        : `\n写入 ${r.created} 条（${r.hypotheses} 条假设${r.held ? `，${r.held} 条待放行` : ''}；项目类进 ${space}，关于你本人的进 personal），加依据 ${r.reinforced}，替代 ${r.superseded}，冲突 ${r.conflicts}，重复 ${r.duplicates}。${r.hypotheses || r.conflicts ? ' 用 zhiwo inbox 查看待处理的。' : ''}`);
       return;
     }
 

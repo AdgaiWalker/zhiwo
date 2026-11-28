@@ -4,6 +4,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { withFileLock } from './lock.js';
 import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
@@ -127,7 +128,10 @@ export function stripPrivate(text: string): string {
   return current.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-const GITIGNORE_LINES = ['.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp'];
+const GITIGNORE_LINES = ['.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/write.lock'];
+
+/** Ceiling on what me.md / now.md contribute to a session. */
+export const DOC_MAX_CHARS = { me: 6000, now: 3000 } as const;
 
 /** Keep API keys and derived caches out of a vault that is under git. */
 function protectSecrets(root: string): void {
@@ -174,7 +178,11 @@ export class Vault {
   private constructor(readonly root: string) {
     protectSecrets(root);
     loadEnvFile(join(root, '.zhiwo', '.env'));
-    this.index = new VaultIndex(root, join(root, '.zhiwo', 'index.sqlite'));
+    this.index = new VaultIndex(
+      root,
+      join(root, '.zhiwo', 'index.sqlite'),
+      (fn) => withFileLock(join(root, '.zhiwo', 'write.lock'), fn),
+    );
     this.index.sync();
   }
 
@@ -211,6 +219,14 @@ export class Vault {
 
   close(): void { this.index.close(); }
 
+  /**
+   * Hold the vault's write lock for a read-modify-write. Every public mutation
+   * goes through this, and reads the record afresh inside it.
+   */
+  private locked<T>(fn: () => T): T {
+    return withFileLock(join(this.root, '.zhiwo', 'write.lock'), fn);
+  }
+
   config(): VaultConfig {
     try {
       const raw = JSON.parse(readFileSync(join(this.root, '.zhiwo', 'config.json'), 'utf8'));
@@ -236,19 +252,27 @@ export class Vault {
 
   /** Set a client's trust level in config.json, keeping the rest of its entry. */
   setTrust(client: string, trust: 'trusted' | 'untrusted'): void {
-    const file = join(this.root, '.zhiwo', 'config.json');
-    const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
-    raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
-    atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
+    this.locked(() => {
+      const file = join(this.root, '.zhiwo', 'config.json');
+      const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
+      raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
+      atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
+    });
   }
 
   /** me.md / now.md with comments and private blocks removed. */
   readDoc(name: 'me' | 'now'): string {
+    let text: string;
     try {
-      return stripPrivate(readFileSync(join(this.root, `${name}.md`), 'utf8'));
+      text = stripPrivate(readFileSync(join(this.root, `${name}.md`), 'utf8'));
     } catch {
       return '';
     }
+    // These files go to every session in full, outside the record budget, so they need a ceiling of their own.
+    const max = DOC_MAX_CHARS[name];
+    if (text.length <= max) return text;
+    const cut = text.lastIndexOf('\n', max);
+    return `${text.slice(0, cut > max * 0.6 ? cut : max)}\n\n（${name}.md 超过 ${max} 字，后面的内容没有给 AI。）`;
   }
 
   /** The user's extraction guidance for a space (`spaces/<space>/guide.md`), if any. */
@@ -274,7 +298,7 @@ export class Vault {
     return this.index.get(id);
   }
 
-  remember(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
+  private rememberUnlocked(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
     const body = input.body.trim();
     if (!body) throw new Error('body is required');
     if (!isFacet(input.facet)) throw new Error(`unknown facet: ${String(input.facet)}`);
@@ -392,7 +416,7 @@ export class Vault {
    * Add evidence to a record. A hypothesis becomes active once it has
    * PROMOTE_AT_EVIDENCE independent pieces — the same ref twice counts once.
    */
-  support(
+  private supportUnlocked(
     id: string,
     evidence: Evidence,
     now = new Date(),
@@ -402,6 +426,11 @@ export class Vault {
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
     if (!evidence.ref?.trim()) throw new Error('evidence.ref is required');
     const ts = now.toISOString();
+    const quote = evidence.quote?.trim().slice(0, 500) || undefined;
+    // Re-running the same source must not pile up identical evidence.
+    if (found.item.evidence.some((e) => e.ref === evidence.ref.trim() && (e.quote ?? undefined) === quote)) {
+      return { item: found.item, promoted: false };
+    }
     const item: Item = {
       ...found.item,
       evidence: [...found.item.evidence, { ref: evidence.ref.trim(), quote: evidence.quote?.trim().slice(0, 500) || undefined, at: evidence.at ?? ts }],
@@ -415,7 +444,7 @@ export class Vault {
   }
 
   /** The user says it is true: believed from now on, conflicts and review flags cleared. */
-  confirm(id: string, now = new Date()): Item {
+  private confirmUnlocked(id: string, now = new Date()): Item {
     const found = this.mustGet(id);
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
     const ts = now.toISOString();
@@ -427,7 +456,7 @@ export class Vault {
   }
 
   /** Pull a believed record back to a held hypothesis (used by `zhiwo scan --hold`). */
-  hold(id: string, reason: string, now = new Date()): Item {
+  private holdUnlocked(id: string, reason: string, now = new Date()): Item {
     const found = this.mustGet(id);
     const item: Item = { ...found.item, status: 'hypothesis', heldFor: reason, confirmedAt: undefined, updated: now.toISOString() };
     this.write(item, join(this.root, found.path));
@@ -435,7 +464,7 @@ export class Vault {
   }
 
   /** The user says it is wrong. Kept on disk as `retracted`; dependents are flagged. */
-  retract(id: string, now = new Date()): { item: Item; flagged: string[] } {
+  private retractUnlocked(id: string, now = new Date()): { item: Item; flagged: string[] } {
     const found = this.mustGet(id);
     const ts = now.toISOString();
     const item: Item = { ...found.item, status: 'retracted', validTo: found.item.validTo ?? ts, updated: ts };
@@ -444,7 +473,7 @@ export class Vault {
   }
 
   /** Soft-forget keeps the file (status: forgotten); hard deletes it. Dependents are flagged. */
-  forget(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
+  private forgetUnlocked(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
     const found = this.mustGet(id);
     const abs = join(this.root, found.path);
     const ts = now.toISOString();
@@ -458,6 +487,37 @@ export class Vault {
     this.write(item, abs);
     this.flagDependents(id, ts);
     return item;
+  }
+
+  // --- public mutations: each holds the vault write lock for its whole read-modify-write ---
+
+  remember(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
+    return this.locked(() => this.rememberUnlocked(input, now, opts));
+  }
+
+  confirm(id: string, now = new Date()): Item {
+    return this.locked(() => this.confirmUnlocked(id, now));
+  }
+
+  hold(id: string, reason: string, now = new Date()): Item {
+    return this.locked(() => this.holdUnlocked(id, reason, now));
+  }
+
+  retract(id: string, now = new Date()): { item: Item; flagged: string[] } {
+    return this.locked(() => this.retractUnlocked(id, now));
+  }
+
+  forget(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
+    return this.locked(() => this.forgetUnlocked(id, opts, now));
+  }
+
+  support(
+    id: string,
+    evidence: Evidence,
+    now = new Date(),
+    opts: { mayPromote?: boolean } = {},
+  ): { item: Item; promoted: boolean } {
+    return this.locked(() => this.supportUnlocked(id, evidence, now, opts));
   }
 
   /** What is waiting on the user: hypotheses, conflicts, and records whose evidence changed. */

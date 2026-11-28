@@ -1,0 +1,11 @@
+{
+  "name": "明确的偏好 + 相对日期",
+  "date": "2026-11-28",
+  "space": "projects/acme-api",
+  "conversation": "用户：以后给我解释问题的时候，先说结论，别铺垫一大堆背景。\n助手：好的。\n用户：我昨天决定下个月把服务从 AWS 迁到 Cloudflare Workers，主要是为了降低成本。\n助手：了解。",
+  "expect": [
+    { "any": ["结论"], "facet": "preference", "basis": "stated", "status": "active", "space": "personal" },
+    { "any": ["Cloudflare"], "facet": "decision", "basis": "stated", "eventDate": "2026-11-27", "space": "projects/acme-api" }
+  ],
+  "maxRecords": 4
+}

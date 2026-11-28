@@ -33,6 +33,18 @@ export const LLM_CONFIG = {
   get model(): string { return env('ZHIWO_LLM_MODEL'); },
   get baseUrl(): string { return env('ZHIWO_LLM_BASE_URL').replace(/\/+$/, ''); },
   get noJsonMode(): boolean { return env('ZHIWO_LLM_NO_JSON_MODE') === '1'; },
+  /** Floor for the output budget. Reasoning models spend it on thinking before they answer. */
+  get minMaxTokens(): number {
+    const n = Number.parseInt(env('ZHIWO_LLM_MAX_TOKENS'), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  },
+  /** Extra JSON merged into the request body, e.g. `{"reasoning_effort":"low"}` — a per-provider escape hatch. */
+  get extraBody(): Record<string, unknown> {
+    try {
+      const v = JSON.parse(env('ZHIWO_LLM_EXTRA_BODY') || '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  },
   apiKey(provider: LlmProvider): string {
     const own = env('ZHIWO_LLM_API_KEY');
     if (own) return own;
@@ -75,14 +87,46 @@ export function isLlmConfigured(): boolean {
   return !!LLM_CONFIG.apiKey(provider) || (provider === 'openai' && keyOptional());
 }
 
-/** Parse a model text response into JSON, tolerating ```json code fences. */
+/** The model answered, but not with usable output (cut off, or empty). */
+export class LlmOutputError extends Error {
+  constructor(message: string, readonly truncated: boolean) {
+    super(message);
+    this.name = 'LlmOutputError';
+  }
+}
+
+/**
+ * Parse a model text response into JSON. Tolerates what real models wrap
+ * around it: `<think>` blocks, ```json fences, and prose before or after.
+ */
 export function parseJson(text: string): unknown {
-  const trimmed = String(text ?? '').trim();
-  const unfenced = trimmed
+  const cleaned = String(text ?? '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
-  return JSON.parse(unfenced);
+  if (!cleaned) throw new LlmOutputError('the model returned no content', false);
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    // Last resort: the outermost JSON value inside surrounding prose.
+    const start = cleaned.search(/[{[]/);
+    const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { /* fall through */ }
+    }
+    throw new LlmOutputError(`the model did not return valid JSON (${(err as Error).message})`, false);
+  }
+}
+
+/** Empty or cut-off output: say which, so the caller can retry with more room. */
+function usable(text: string, truncated: boolean): string {
+  if (truncated) {
+    throw new LlmOutputError('the model ran out of output tokens before finishing (reasoning models think first; raise ZHIWO_LLM_MAX_TOKENS)', true);
+  }
+  if (!String(text ?? '').trim()) throw new LlmOutputError('the model returned no content', true);
+  return text;
 }
 
 async function post(
@@ -111,23 +155,43 @@ async function post(
  * Single completion call that returns parsed JSON. The prompt is expected to
  * instruct the model to emit JSON. Throws LlmNotConfiguredError when the
  * provider/key is missing, and lets JSON/transport errors propagate.
+ *
+ * Reasoning models spend the output budget on thinking before the answer, and
+ * how much varies run to run (measured: 2,000–4,100 tokens for one prompt). If
+ * the answer comes back cut off or empty, the call is retried once with double
+ * the budget before giving up.
  */
 export async function completeJSON(prompt: string, options: CompleteOptions = {}): Promise<unknown> {
-  const maxTokens = options.maxTokens ?? 2000;
   options.signal?.throwIfAborted();
   const { provider } = LLM_CONFIG;
   if (!provider || !isLlmConfigured()) {
     throw new LlmNotConfiguredError('No LLM configured. Set ZHIWO_LLM_PROVIDER and ZHIWO_LLM_API_KEY (or ZHIWO_LLM_BASE_URL for a local model).');
   }
+  const budget = Math.max(options.maxTokens ?? 2000, LLM_CONFIG.minMaxTokens);
+  try {
+    return await completeOnce(provider, prompt, budget, options);
+  } catch (err) {
+    if (!(err instanceof LlmOutputError) || !err.truncated) throw err;
+    return completeOnce(provider, prompt, Math.min(budget * 2, 32_000), options);
+  }
+}
+
+async function completeOnce(
+  provider: LlmProvider,
+  prompt: string,
+  maxTokens: number,
+  options: CompleteOptions,
+): Promise<unknown> {
   const key = LLM_CONFIG.apiKey(provider);
   const model = LLM_CONFIG.model || DEFAULT_MODEL[provider];
+  const extra = LLM_CONFIG.extraBody;
 
   if (provider === 'anthropic') {
     const json = await post(`${LLM_CONFIG.baseUrl || 'https://api.anthropic.com'}/v1/messages`, {
       'x-api-key': key, 'anthropic-version': '2023-06-01',
-    }, { model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }, options);
+    }, { model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }], ...extra }, options);
     const text = (json?.content ?? []).filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('');
-    return parseJson(text);
+    return parseJson(usable(text, json?.stop_reason === 'max_tokens'));
   }
 
   if (provider === 'gemini') {
@@ -137,8 +201,11 @@ export async function completeJSON(prompt: string, options: CompleteOptions = {}
     }, {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { responseMimeType: 'application/json', maxOutputTokens: maxTokens },
+      ...extra,
     }, options);
-    return parseJson((json?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? '').join(''));
+    const cand = json?.candidates?.[0];
+    const text = (cand?.content?.parts ?? []).map((p: any) => p?.text ?? '').join('');
+    return parseJson(usable(text, cand?.finishReason === 'MAX_TOKENS'));
   }
 
   const json = await post(`${LLM_CONFIG.baseUrl || 'https://api.openai.com/v1'}/chat/completions`, (
@@ -148,6 +215,9 @@ export async function completeJSON(prompt: string, options: CompleteOptions = {}
     max_tokens: maxTokens,
     ...(LLM_CONFIG.noJsonMode ? {} : { response_format: { type: 'json_object' } }),
     messages: [{ role: 'user', content: prompt }],
+    ...extra,
   }, options);
-  return parseJson(json?.choices?.[0]?.message?.content ?? '');
+  const choice = json?.choices?.[0];
+  // `reasoning_content` (thinking) is deliberately ignored: only the answer is parsed.
+  return parseJson(usable(choice?.message?.content ?? '', choice?.finish_reason === 'length'));
 }

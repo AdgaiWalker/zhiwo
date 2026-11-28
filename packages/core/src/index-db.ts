@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseItem } from './markdown.js';
@@ -68,27 +68,38 @@ export function buildQuery(q: string): { fts: string | null; short: string[] } {
 export class VaultIndex {
   readonly db: DatabaseSync;
 
-  constructor(private readonly root: string, dbPath: string) {
+  /**
+   * @param exclusive runs a function holding the vault's write lock (see lock.ts).
+   */
+  constructor(
+    private readonly root: string,
+    dbPath: string,
+    private readonly exclusive: <T>(fn: () => T) => T = (fn) => fn(),
+  ) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;');
-    const version = (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    if (version !== SCHEMA_VERSION) {
-      this.db.exec(`
-        DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS items_fts; DROP TABLE IF EXISTS evidence;
-        CREATE TABLE items (
-          id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, kind TEXT NOT NULL,
-          facet TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
-          body TEXT NOT NULL, updated TEXT NOT NULL, mtime REAL NOT NULL,
-          data TEXT NOT NULL
-        );
-        CREATE INDEX items_space_idx ON items(space, status);
-        CREATE TABLE evidence (item_id TEXT NOT NULL, ref TEXT NOT NULL);
-        CREATE INDEX evidence_ref_idx ON evidence(ref);
-        CREATE INDEX evidence_item_idx ON evidence(item_id);
-        CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title, body, tags, tokenize='trigram');
-        PRAGMA user_version = ${SCHEMA_VERSION};
-      `);
+    // Creating or rebuilding the schema is a write: do it under the vault lock, and re-check inside it.
+    const versionOf = () => (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    if (versionOf() !== SCHEMA_VERSION) {
+      this.exclusive(() => {
+        if (versionOf() === SCHEMA_VERSION) return;
+        this.db.exec(`
+          DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS items_fts; DROP TABLE IF EXISTS evidence;
+          CREATE TABLE items (
+            id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, kind TEXT NOT NULL,
+            facet TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
+            body TEXT NOT NULL, updated TEXT NOT NULL, mtime REAL NOT NULL,
+            data TEXT NOT NULL
+          );
+          CREATE INDEX items_space_idx ON items(space, status);
+          CREATE TABLE evidence (item_id TEXT NOT NULL, ref TEXT NOT NULL);
+          CREATE INDEX evidence_ref_idx ON evidence(ref);
+          CREATE INDEX evidence_item_idx ON evidence(item_id);
+          CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title, body, tags, tokenize='trigram');
+          PRAGMA user_version = ${SCHEMA_VERSION};
+        `);
+      });
     }
   }
 
@@ -105,40 +116,77 @@ export class VaultIndex {
     }
   }
 
-  /** Incrementally bring the index in line with the files. Returns change counts. */
+  /**
+   * Incrementally bring the index in line with the files. Returns change counts.
+   *
+   * Two phases, because this runs on every read and from several processes at
+   * once. Phase 1 only READS (files and index) and works out what would
+   * change; almost always nothing does, and the call ends there without ever
+   * taking a write lock. Phase 2 applies the changes under the vault's write
+   * lock in one IMMEDIATE transaction — a deferred transaction that reads
+   * first and writes later fails with SQLITE_BUSY_SNAPSHOT when another
+   * process commits in between, and no busy timeout can rescue that.
+   */
   sync(): { added: number; updated: number; removed: number; skipped: string[] } {
+    const plan = this.plan();
+    if (!plan.upserts.length && !plan.removals.length) {
+      return { added: 0, updated: 0, removed: 0, skipped: plan.skipped };
+    }
+    return this.exclusive(() => {
+      // Re-plan inside the lock: another process may have applied the same changes meanwhile.
+      const fresh = this.plan();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const path of fresh.removals) this.removePath(path);
+        for (const u of fresh.upserts) this.upsert(u.item, u.rel, u.mtime);
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+      return {
+        added: fresh.upserts.filter((u) => u.isNew).length,
+        updated: fresh.upserts.filter((u) => !u.isNew).length,
+        removed: fresh.removals.length,
+        skipped: fresh.skipped,
+      };
+    });
+  }
+
+  /** Read-only: what the files say versus what the index holds. */
+  private plan(): {
+    upserts: { item: Item; rel: string; mtime: number; isNew: boolean }[];
+    removals: string[];
+    skipped: string[];
+  } {
     const known = new Map<string, number>();
     for (const r of this.db.prepare('SELECT path, mtime FROM items').all() as { path: string; mtime: number }[]) {
       known.set(r.path, r.mtime);
     }
     const seen = new Set<string>();
-    let added = 0; let updated = 0; let removed = 0;
+    const upserts: { item: Item; rel: string; mtime: number; isNew: boolean }[] = [];
+    const removals: string[] = [];
     const skipped: string[] = [];
-    this.db.exec('BEGIN');
-    try {
-      for (const abs of this.walk(join(this.root, 'spaces'))) {
-        const rel = relative(this.root, abs).split(sep).join('/');
-        const space = spaceOfPath(rel);
-        if (!space) continue;
-        const mtime = statSync(abs).mtimeMs;
-        seen.add(rel);
-        if (known.get(rel) === mtime) continue;
-        const item = parseItem(readFileSync(abs, 'utf8'), space);
-        if (!item) { if (known.has(rel)) { this.removePath(rel); removed += 1; } continue; }
-        const clash = this.db.prepare('SELECT path FROM items WHERE id = ? AND path != ?').get(item.id, rel) as { path: string } | undefined;
-        if (clash) { skipped.push(`${rel} (duplicate id ${item.id}, kept ${clash.path})`); continue; }
-        if (known.has(rel)) updated += 1; else added += 1;
-        this.upsert(item, rel, mtime);
-      }
-      for (const path of known.keys()) {
-        if (!seen.has(path)) { this.removePath(path); removed += 1; }
-      }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
+    const claimed = new Map<string, string>();
+    for (const abs of this.walk(join(this.root, 'spaces'))) {
+      const rel = relative(this.root, abs).split(sep).join('/');
+      const space = spaceOfPath(rel);
+      if (!space) continue;
+      let mtime: number;
+      try { mtime = statSync(abs).mtimeMs; } catch { continue; } // removed while we walked
+      seen.add(rel);
+      if (known.get(rel) === mtime) continue;
+      let item: Item | null;
+      try { item = parseItem(readFileSync(abs, 'utf8'), space); } catch { continue; }
+      if (!item) { if (known.has(rel)) removals.push(rel); continue; }
+      const clash = (this.db.prepare('SELECT path FROM items WHERE id = ? AND path != ?').get(item.id, rel) as { path: string } | undefined)?.path
+        ?? (claimed.get(item.id) !== rel ? claimed.get(item.id) : undefined);
+      if (clash && existsSync(join(this.root, clash))) { skipped.push(`${rel} (duplicate id ${item.id}, kept ${clash})`); continue; }
+      claimed.set(item.id, rel);
+      upserts.push({ item, rel, mtime, isNew: !known.has(rel) });
     }
-    return { added, updated, removed, skipped };
+    for (const path of known.keys()) if (!seen.has(path)) removals.push(path);
+    return { upserts, removals, skipped };
   }
 
   upsert(item: Item, rel: string, mtime: number): void {
