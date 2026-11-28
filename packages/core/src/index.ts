@@ -29,3 +29,6 @@ export * as skillMd from './lib/skillMd.js';
 export * as repoKey from './lib/repoKey.js';
 export * from './internalize.js';
 export * from './watch.js';
+export * from './doctor.js';
+export * from './voice.js';
+export * from './skills.js';

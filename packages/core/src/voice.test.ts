@@ -1,0 +1,61 @@
+/// <reference types="vitest" />
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Vault, acceptVoiceSamples, analyzeVoice, compileMe, writeVoiceCard, type Turn } from './index.js';
+
+let root: string;
+let vault: Vault;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'zhiwo-voice-')); Vault.init(root); vault = Vault.open(root); });
+afterEach(() => { vault.close(); rmSync(root, { recursive: true, force: true }); });
+
+const all = { name: 't', spaces: ['*'], facets: ['*'], write: true };
+const conv = (id: string, month: string, user: string[], fidelity: 'verbatim' | 'reported' = 'verbatim') => {
+  const turns: Turn[] = user.flatMap((u, i) => [
+    { role: 'user' as const, text: u, at: `${month}-0${(i % 8) + 1}T10:00:00Z` },
+    { role: 'assistant' as const, text: '好的呀！！🎉 请问还有什么需要帮忙的吗？谢谢您吧', at: `${month}-0${(i % 8) + 1}T10:00:05Z` },
+  ]);
+  vault.sources.ingest({ id, client: 'chatgpt', channel: 'import', kind: 'chat', fidelity, occurredAt: `${month}-01T00:00:00Z`,
+    space: 'personal', conversation: id, ended: true, extract: false }, turns);
+};
+
+describe('voice card', () => {
+  beforeEach(() => {
+    for (let i = 0; i < 6; i += 1) {
+      conv(`c${i}`, `2025-0${i + 1}`, ['帮我看下这个方案靠不靠谱', '说重点 别铺垫', '行 那就这么定吧', '再短一点吧', `第${i}版改好了 你看看靠不靠谱`]);
+    }
+    conv('r', '2025-07', ['这是模型的转述，不是用户的话吧'.repeat(3)], 'reported');
+  });
+
+  it('measures only the user’s own verbatim words', () => {
+    const c = analyzeVoice(vault);
+    expect(c.messages).toBe(30); // the reported source and every assistant turn are left out
+    expect(c.conversations).toBe(6);
+    expect(c.emojiPer100).toBe(0); // the assistant's emoji are not the user's
+    expect(c.particles[0]!.word).toBe('吧');
+    expect(c.phrases).toContain('靠不靠谱');
+    expect(c.text).toContain('很短');
+    expect(c.text).toContain('不用表情符号');
+    expect(c.text).toContain('很少客套');
+  });
+
+  it('the card stands on spread; samples reach an AI only once accepted', () => {
+    const c = analyzeVoice(vault);
+    const card = writeVoiceCard(vault, c);
+    expect(card).toMatchObject({ kind: 'trait', basis: 'observed', status: 'active', facet: 'voice' });
+    expect(writeVoiceCard(vault, analyzeVoice(vault)).id).toBe(card.id); // unchanged: no new version
+    expect(c.samples.length).toBeGreaterThan(3);
+    expect(compileMe(vault, all).text).not.toContain('原句样本');
+    acceptVoiceSamples(vault, [c.samples[0]!]);
+    expect(compileMe(vault, all).text).toContain(`原句样本：「${c.samples[0]!.text}」`);
+  });
+
+  it('a new card replaces the old one as its past version', () => {
+    const first = writeVoiceCard(vault, analyzeVoice(vault));
+    for (let i = 0; i < 6; i += 1) conv(`d${i}`, `2025-0${i + 1}`, ['Please check this design, thanks!', 'Could you make it shorter please?']);
+    const second = writeVoiceCard(vault, analyzeVoice(vault));
+    expect(second.id).not.toBe(first.id);
+    expect(vault.get(first.id)!.item).toMatchObject({ status: 'superseded', supersededBy: second.id });
+  });
+});

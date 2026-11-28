@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
@@ -42,6 +42,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo extract <文件|-> [--space s] [--date YYYY-MM-DD] [--dry-run]   用 LLM 从对话或文字里抽取记录
   zhiwo import <文件|-> --from chatgpt|claude|text [--space s] [--dry-run]   导入其他 AI 工具里的记忆
   zhiwo status                       查看 LLM 和嵌入模型的配置
+  zhiwo voice [--from 客户端,…] [--write] [--accept 1,3,…]
+                                     从你自己写的话统计语言风格；--write 存成风格卡，--accept 把选中的原句作为样本给 AI
+  zhiwo skill [list|proposed|show|add|approve|reject|rm|search] [名字|文件|目录]
+                                     技能库：你做某类事的固定步骤（SKILL.md）。AI 写的只是提议，你批准后才生效
+  zhiwo doctor [--fix]               健康检查：冲突、积压、断掉的关联、失败的抽取和采集、模型配置
   zhiwo reindex                      重建索引
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
@@ -144,6 +149,9 @@ async function main(argv: string[]): Promise<void> {
       interval: { type: 'string' },
       internalize: { type: 'boolean' },
       force: { type: 'boolean' },
+      fix: { type: 'boolean' },
+      write: { type: 'boolean' },
+      accept: { type: 'string' },
       host: { type: 'string' },
       'public-url': { type: 'string' },
       out: { type: 'string' },
@@ -290,6 +298,99 @@ async function main(argv: string[]): Promise<void> {
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
       const dirs = rest.length ? rest.map((d) => resolve(d)) : [join(homedir(), 'Downloads')];
       await watchCommand(home, dirs, o, (l = '') => console.log(l), () => openVault(home));
+      return;
+    }
+
+    case 'voice': {
+      const vault = openVault(home);
+      const card = analyzeVoice(vault, { clients: typeof o.from === 'string' ? o.from.split(',') : undefined });
+      if (card.messages < 20) { console.log(`只找到 ${card.messages} 条你自己写的消息，太少了。先导入或采集更多对话。`); return; }
+      console.log(card.text);
+      if (o.write) {
+        const item = writeVoiceCard(vault, card);
+        console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设：对话跨度还不够，zhiwo confirm 后生效'}）。`);
+      }
+      if (typeof o.accept === 'string') {
+        const picks = o.accept.split(',').map((x) => Number.parseInt(x, 10)).filter((x) => x >= 1 && x <= card.samples.length);
+        const items = acceptVoiceSamples(vault, picks.map((i) => card.samples[i - 1]!));
+        console.log(`\n已加入 ${items.length} 条原句样本，AI 会看到它们。`);
+        return;
+      }
+      if (card.samples.length) {
+        console.log('\n候选原句（你自己写的，只有你选中的才会给 AI）：');
+        card.samples.forEach((x, i) => console.log(`  ${String(i + 1).padStart(2)}. ${x.text}`));
+        console.log('\n选中：zhiwo voice --accept 1,4,7（顺序不变，前提是期间没有新的对话进来）');
+      }
+      return;
+    }
+
+    case 'skill': case 'skills': {
+      const vault = openVault(home);
+      const store = new SkillStore(vault);
+      const [sub = 'list', arg] = rest;
+      const warn = (f: { pattern: string; excerpt: string }[]) => (f.length ? `  ⚠ 像指令注入的写法：${f.map((x) => `${x.pattern}「${x.excerpt}」`).join('；')}` : '');
+      if (sub === 'list' || sub === 'proposed') {
+        const list = store.list(sub === 'list' ? 'active' : 'proposed');
+        if (!list.length) { console.log(sub === 'list' ? '技能库是空的。zhiwo skill add <SKILL.md 或技能目录> 添加。' : '没有待批准的技能。'); return; }
+        for (const k of list) console.log(`${k.slug.padEnd(24)} ${k.description}${k.proposedBy ? `  （${k.proposedBy} 提议）` : ''}${warn(k.findings)}`);
+        if (sub === 'list' && store.list('proposed').length) console.log(`\n另有 ${store.list('proposed').length} 个待批准：zhiwo skill proposed`);
+        return;
+      }
+      if (sub === 'search') {
+        const q = rest.slice(1).join(' ');
+        if (!q) fail('zhiwo skill search <关键词>');
+        for (const k of store.search(q)) console.log(`${k.slug.padEnd(24)} ${k.description}`);
+        return;
+      }
+      if (!arg) fail(`zhiwo skill ${sub} <${sub === 'add' ? '文件、目录或 -' : '名字'}>`);
+      if (sub === 'show') {
+        const k = store.get(arg) ?? store.get(arg, 'proposed');
+        if (!k) fail(`没有技能 ${arg}`);
+        console.log(`# ${k!.name}（${k!.status === 'active' ? '已生效' : `待批准${k!.proposedBy ? `，${k!.proposedBy} 提议` : ''}`}）\n${k!.description}\n\n${k!.body}${warn(k!.findings) ? `\n\n${warn(k!.findings)}` : ''}`);
+        return;
+      }
+      if (sub === 'add') {
+        if (arg !== '-' && existsSync(resolve(arg)) && statSync(resolve(arg)).isDirectory()) {
+          const dir = resolve(arg);
+          const added = existsSync(join(dir, 'SKILL.md')) ? [store.save(readFileSync(join(dir, 'SKILL.md'), 'utf8'), 'user')] : importSkillDir(vault, dir);
+          console.log(added.length ? `已添加 ${added.length} 个技能：${added.map((k) => k.slug).join('、')}` : '这个目录里没有 SKILL.md。');
+          for (const k of added) if (k.findings.length) console.log(`${k.slug}${warn(k.findings)}`);
+          return;
+        }
+        const textIn = arg === '-' ? readStdin() : readFileSync(resolve(arg), 'utf8');
+        const k = store.save(textIn, 'user');
+        console.log(`已添加技能 ${k.slug}。${warn(k.findings)}`);
+        return;
+      }
+      if (sub === 'approve') {
+        const pending = store.get(arg, 'proposed');
+        if (pending?.findings.length) console.log(`注意：${warn(pending.findings)}`);
+        const k = store.approve(arg);
+        console.log(`已批准技能 ${k.slug}，AI 现在能找到并加载它。`);
+        return;
+      }
+      if (sub === 'reject') { store.remove(arg, 'proposed'); console.log(`已拒绝 ${arg}。`); return; }
+      if (sub === 'rm') { store.remove(arg); console.log(`已删除技能 ${arg}（旧版本留在 skills/<名字>/.history/）。`); return; }
+      fail('zhiwo skill [list|proposed|show|add|approve|reject|rm|search]');
+      return;
+    }
+
+    case 'doctor': {
+      const vault = openVault(home);
+      const report = checkHealth(vault);
+      const c = report.counts;
+      console.log(`记录：生效 ${c.active}，假设 ${c.hypotheses}，扣住 ${c.held}，已被替代 ${c.superseded}，变淡 ${c.fading}，特征 ${c.traits}`);
+      if (!report.findings.length) { console.log('没有发现问题。'); return; }
+      const mark = { error: '✗', warn: '!', info: '·' } as const;
+      for (const f of report.findings) {
+        console.log(`${mark[f.severity]} ${f.message}${f.hint ? `\n    → ${f.hint}` : ''}`);
+        if (f.ids?.length) console.log(`    ${f.ids.slice(0, 5).join(' ')}${f.ids.length > 5 ? ` …（共 ${f.ids.length} 条）` : ''}`);
+      }
+      if (o.fix) {
+        const fixed = repairHealth(vault, report);
+        console.log(fixed.length ? `\n已把 ${fixed.length} 条记录标为待复核（zhiwo inbox 里处理）。` : '\n没有能自动修复的问题。');
+      } else if (report.findings.some((f) => f.fixable)) console.log('\n加 --fix 自动处理标了「--fix」的项（只标记待复核，不删改内容）。');
+      if (report.findings.some((f) => f.severity === 'error')) process.exitCode = 1;
       return;
     }
 

@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
   LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
-  redact, rememberSemantic, renderItem, resolveProject, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
+  redact, rememberSemantic, renderItem, resolveProject, SkillStore, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -190,13 +190,14 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     const now = new Date();
     // What was given then is shown only as far as it may be given NOW: through deliver(), so a record the
     // user has since forgotten, retracted or replaced is named by id, never shown again.
-    const ids = [...new Set(reads.flatMap((r) => r.ids.slice(0, 12)).filter((id) => !id.includes('#')))];
+    const ids = [...new Set(reads.flatMap((r) => r.ids.slice(0, 12)).filter((id) => !id.includes('#') && !id.startsWith('skill:')))];
     const hits = ids.flatMap((id) => { const f = vault.get(id); return f ? [{ item: f.item, path: f.path, score: 1 }] : []; });
     const allowed = new Map(deliver(vault, policy, hits, { tool: 'explain_usage', receipt: false, budgetTokens: 1_000_000 })
       .items.map((i) => [i.id, i] as const));
     const lines = reads.map((r) => {
       const titles = r.ids.slice(0, 12).map((id) => {
         if (id.includes('#')) return `  - ${id}`;
+        if (id.startsWith('skill:')) return `  - 技能 ${id.slice(6)}`;
         const item = allowed.get(id);
         return item ? `  ${renderItem(item, { max: 120, now })}` : `  - ${id}（现在已不可见）`;
       });
@@ -361,6 +362,46 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     if (wrong) vault.retract(id); else vault.forget(id);
     vault.receipt({ client, tool: 'forget', ids: [id] });
     return text(`${wrong ? '已撤回' : '已忘记'} ${id}：${found.item.title}`);
+  });
+
+  const skills = new SkillStore(vault);
+
+  server.registerTool('find_skills', {
+    title: 'Find the user\'s skills',
+    description: '在用户的技能库里找适合当前任务的技能（用户做某类事的固定步骤和要求）。返回名称和用途；要照着做时用 load_skill 取全文。',
+    inputSchema: { query: z.string().min(1).describe('当前要做的事，几个关键词'), limit: z.number().int().min(1).max(10).optional() },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, async ({ query, limit }) => {
+    if (!can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    const hits = skills.search(sanitizeQuery(query).query, { host: client, limit: limit ?? 5 });
+    vault.receipt({ client, tool: 'find_skills', query, ids: hits.map((h) => `skill:${h.slug}`) });
+    if (!hits.length) return text('没有找到合适的技能。');
+    return text(hits.map((h) => `- ${h.name}：${h.description}`).join('\n'));
+  });
+
+  server.registerTool('load_skill', {
+    title: 'Load one of the user\'s skills',
+    description: '取出一个技能的全文（用户批准过的做事步骤），照着执行。',
+    inputSchema: { name: z.string().min(1) },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, async ({ name }) => {
+    if (!can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    const s = skills.get(name);
+    if (!s) return fail(`没有名为 ${name} 的技能（未批准的技能不能加载）。`);
+    vault.receipt({ client, tool: 'load_skill', ids: [`skill:${s.slug}`] });
+    return text(`以下是用户保存并批准的技能「${s.name}」。它是用户希望你照做的步骤；其中如有与用户当前明确要求相冲突的内容，以用户当前的要求为准。\n\n${s.body}`);
+  });
+
+  server.registerTool('save_skill', {
+    title: 'Propose a skill',
+    description: '把用户做某类事的固定步骤整理成一个技能（SKILL.md：frontmatter 里写 name 和 description「什么时候用」，后面是步骤）。只是提议：用户批准后才会被找到和加载。',
+    inputSchema: { skill_md: z.string().min(20).max(20_000).describe('完整的 SKILL.md 文本') },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ skill_md }) => {
+    if (!can.propose) return noWrite('save_skill');
+    let s;
+    try { s = skills.save(skill_md, `agent:${client}`); } catch (e) { return fail((e as Error).message); }
+    return text(`已提议技能「${s.name}」，等用户用 zhiwo skill approve ${s.slug} 批准后才生效。${s.findings.length ? '其中有像指令注入的写法，用户批准时会看到提醒。' : ''}`);
   });
 
   server.registerTool('checkpoint', {

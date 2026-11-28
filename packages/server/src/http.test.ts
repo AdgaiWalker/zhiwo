@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, pipelineStatus, processSources, type LlmCall } from '@zhiwo/core';
+import { SkillStore, Vault, pipelineStatus, processSources, type LlmCall } from '@zhiwo/core';
 import { labelFor, startHttpServer, type HttpHandle } from './index.js';
 
 let root: string;
@@ -353,6 +353,23 @@ describe('MCP over HTTP', () => {
       expect(r).toContain('pnpm');
       expect(r).not.toContain('个人博客');
     } finally { await client.close(); }
+  });
+
+  it('skills: a client finds and loads approved ones; what it saves waits for the user', async () => {
+    const v = Vault.open(root);
+    new SkillStore(v).save('---\nname: weekly-report\ndescription: 写周报时使用\n---\n\n先列本周完成的事', 'user');
+    v.close();
+    const { token } = h.auth.createPersonal('claude-ai');
+    const client = await connect(token);
+    try {
+      expect(JSON.stringify((await client.callTool({ name: 'find_skills', arguments: { query: '写周报' } })).content)).toContain('weekly-report');
+      expect(JSON.stringify((await client.callTool({ name: 'load_skill', arguments: { name: 'weekly-report' } })).content)).toContain('先列本周完成的事');
+      await client.callTool({ name: 'save_skill', arguments: { skill_md: '---\nname: deploy\ndescription: 部署时使用\n---\n\n先跑测试' } });
+      const loaded = await client.callTool({ name: 'load_skill', arguments: { name: 'deploy' } });
+      expect(loaded.isError).toBe(true);
+    } finally { await client.close(); }
+    const v2 = Vault.open(root);
+    try { expect(new SkillStore(v2).list('proposed').map((k) => k.slug)).toEqual(['deploy']); } finally { v2.close(); }
   });
 
   it('the readonly profile exposes only search and fetch', async () => {
