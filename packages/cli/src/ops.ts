@@ -7,6 +7,7 @@ import {
   internalize, planInternalize, planChatImport, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient,
 } from '@zhiwo/core';
+import { syncExports } from './remote.js';
 
 /**
  * Commands for the sources layer, history, the pipeline, capture and
@@ -227,6 +228,8 @@ async function processTurn(vault: Vault, o: Opts, say: Out, first: boolean): Pro
           : `  ✓ ${source.client}:${source.id} 第 ${window.start + 1}～${window.end} 轮：新增 ${created}`),
       });
       if (r.windows) say(`处理了 ${r.windows} 个窗口：新增 ${r.created} 条，加依据 ${r.reinforced}，扣住 ${r.held}，失败 ${r.failed}；约 ${wan(r.estimatedTokens)} 输入 token。`);
+      // Registered exports (USER.md, SOUL.md, …) follow the records they are made of.
+      if (r.created || r.reinforced) syncExports(vault, say);
       if (r.stoppedBy === 'limit') say('达到 --limit，剩下的下次再处理。');
       if (r.stoppedBy === 'budget') say('达到 --max-tokens，剩下的下次再处理。');
       if (r.stoppedBy || !pendingCaptures(vault.root).length) break;
@@ -381,6 +384,7 @@ export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promi
     const inbox = vault.inbox();
     const waiting = inbox.hypotheses.length + inbox.conflicts.length + inbox.review.length + inbox.held.length;
     if (waiting) out(`\nzhiwo inbox 里有 ${waiting} 条等你看：假设 ${inbox.hypotheses.length}，冲突 ${inbox.conflicts.length}，待复核 ${inbox.review.length}，待放行 ${inbox.held.length}。`);
+    syncExports(vault, out);
   } finally { release(); }
   // Hooks that fired while this held the worker lock left their sessions queued: take them now.
   if (pendingCaptures(vault.root).length) await processCommand(vault, { quiet: true }, out);

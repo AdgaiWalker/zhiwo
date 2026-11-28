@@ -437,6 +437,20 @@ describe('remote clients', () => {
     expect(skill).toMatch(/^---\nname: zhiwo\n/);
     expect(skill).toContain('https://zw.example.com/v1/ingest');
     expect(run(['connect', '--remote', '--url', 'https://zw.example.com'])).toContain('https://zw.example.com/mcp/readonly');
+    // SOUL.md, and auto-sync that never overwrites a file someone edited.
+    expect(run(['export', 'soul-md'])).toContain('# 和我相处');
+    const soul = join(tmp, 'agent', 'SOUL.md');
+    run(['export', 'soul-md', '--out', soul, '--sync']);
+    expect(run(['export', 'list'])).toContain(soul);
+    run(['remember', '喜欢用表格对比方案', '--facet', 'preference']);
+    expect(run(['export', 'sync'])).toContain('已同步');
+    expect(readFileSync(soul, 'utf8')).toContain('表格对比');
+    writeFileSync(soul, readFileSync(soul, 'utf8') + '\n（agent 自己加的一行）');
+    run(['remember', '不喜欢长段落', '--facet', 'preference']);
+    expect(run(['export', 'sync'])).toContain('被改过，没有覆盖');
+    expect(readFileSync(soul, 'utf8')).toContain('agent 自己加的一行');
+    run(['export', 'unsync', soul]);
+    expect(run(['export', 'list'])).toContain('没有登记');
     // Exports are reads: the per-client detail lists them like the summary counts them.
     expect(run(['reads'])).toContain('export');
     expect(run(['reads', '--client', 'export'])).toContain('export · export');

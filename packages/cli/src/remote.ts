@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { AuthStore, cleanLabel, startHttpServer } from '@zhiwo/server';
 import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
 
@@ -169,6 +170,71 @@ Zhiwo 保存用户的偏好、习惯、知识、决定和正在做的事。它�
 连接 ${url}/mcp（同一个 token），用 get_me / get_context / recall / checkpoint 代替上面的 HTTP 调用。checkpoint 交要点和用户原话摘录；每天结束时那一次，conversation_id 填当天日期。
 `;
 
+export type ExportKind = 'user-md' | 'soul-md' | 'instructions';
+const EXPORT_KINDS: ExportKind[] = ['user-md', 'soul-md', 'instructions'];
+
+/** The text of one static export, for `client`'s view of the vault. */
+export function renderExport(vault: Vault, kind: ExportKind, client: string, opts: { limit?: number; receipt?: boolean } = {}): string {
+  const receipt = opts.receipt ?? true;
+  if (kind === 'user-md') return `# 关于我\n\n${profileText(vault, client, 4000, receipt) || '（还没有内容。）'}\n`;
+  if (kind === 'soul-md') {
+    // How to be with this person: only what is about them as a person — voice, preferences, habits, thinking.
+    const base = vault.policy(client);
+    const policy = { ...base, spaces: base.spaces.includes('*') || base.spaces.includes('personal') ? ['personal'] : [],
+      facets: ['voice', 'preference', 'behavior', 'thinking'].filter((f) => base.facets.includes('*') || base.facets.includes(f)) };
+    const me = compileMe(vault, policy, { budgetTokens: 3000, tool: 'export', receipt });
+    return `# 和我相处\n\n这是 Zhiwo 根据我的记录整理的：我说话的方式、希望你怎么回答、做事和想问题的习惯。照这个来；和我当下说的冲突时，以我当下说的为准。\n\n${me.text || '（还没有内容。）'}\n`;
+  }
+  // ChatGPT's custom-instructions boxes hold 1,500 characters each.
+  const limit = opts.limit ?? 1500;
+  let budget = 1000;
+  // Find the budget without receipts, then record one read for what is actually exported.
+  let text = profileText(vault, client, budget, false);
+  while (text.length > limit && budget > 100) { budget = Math.floor(budget * 0.7); text = profileText(vault, client, budget, false); }
+  if (receipt) text = profileText(vault, client, budget);
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+interface SyncTarget { kind: ExportKind; path: string; client: string; limit?: number; hash?: string; at?: string }
+const hashOf = (t: string) => createHash('sha256').update(t).digest('hex').slice(0, 16);
+const syncFile = (vault: Vault) => join(vault.root, '.zhiwo', 'exports.json');
+function readTargets(vault: Vault): SyncTarget[] {
+  try { return (JSON.parse(readFileSync(syncFile(vault), 'utf8')) as { targets: SyncTarget[] }).targets ?? []; } catch { return []; }
+}
+function writeTargets(vault: Vault, targets: SyncTarget[]): void {
+  writeFileSync(syncFile(vault), `${JSON.stringify({ targets }, null, 2)}\n`);
+}
+
+/**
+ * Re-render every registered export and rewrite the ones whose content
+ * changed. A file someone edited since Zhiwo last wrote it (an agent keeps its
+ * own notes in USER.md, say) is left alone and reported, never overwritten.
+ */
+export function syncExports(vault: Vault, out: Out = () => {}): { updated: string[]; skipped: string[] } {
+  const targets = readTargets(vault);
+  const updated: string[] = [];
+  const skipped: string[] = [];
+  for (const t of targets) {
+    const current = existsSync(t.path) ? readFileSync(t.path, 'utf8') : null;
+    if (current !== null && t.hash && hashOf(current) !== t.hash) {
+      skipped.push(t.path);
+      out(`${t.path} 在上次同步后被改过，没有覆盖（zhiwo export ${t.kind} --out ${t.path} --sync 强制重写）`);
+      continue;
+    }
+    const preview = renderExport(vault, t.kind, t.client, { limit: t.limit, receipt: false });
+    if (current === preview) continue;
+    const text = renderExport(vault, t.kind, t.client, { limit: t.limit });
+    mkdirSync(dirname(t.path), { recursive: true });
+    writeFileSync(t.path, text);
+    t.hash = hashOf(text);
+    t.at = new Date().toISOString();
+    updated.push(t.path);
+    out(`已同步 ${t.path}`);
+  }
+  if (updated.length) writeTargets(vault, targets);
+  return { updated, skipped };
+}
+
 export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): void {
   const what = args[0];
   const client = typeof o.client === 'string' ? o.client : 'export';
@@ -179,25 +245,44 @@ export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): 
       copyFileSync(file, `${file}.bak-zhiwo`);
       out(`原来的 ${file} 已备份为 ${file}.bak-zhiwo`);
     }
+    mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
     out(`已写入 ${file}`);
   };
-  if (what === 'user-md') {
-    const text = `# 关于我\n\n${profileText(vault, client, 4000) || '（还没有内容。）'}\n`;
-    if (target) write(target, text); else out(text);
+  if (what === 'sync') { const r = syncExports(vault, out); if (!r.updated.length && !r.skipped.length) out('登记的导出都已是最新。'); return; }
+  if (what === 'list') {
+    const targets = readTargets(vault);
+    if (!targets.length) { out('没有登记自动同步的导出。导出时加 --sync 登记。'); return; }
+    for (const t of targets) out(`${t.kind.padEnd(13)} ${t.path}  （客户端 ${t.client}${t.at ? `，上次同步 ${t.at.slice(0, 16).replace('T', ' ')}` : ''}）`);
     return;
   }
-  if (what === 'instructions') {
-    // ChatGPT's custom-instructions boxes hold 1,500 characters each.
-    const limit = o.limit ? Number.parseInt(String(o.limit), 10) : 1500;
-    let budget = 1000;
-    // Find the budget without receipts, then record one read for what is actually exported.
-    let text = profileText(vault, client, budget, false);
-    while (text.length > limit && budget > 100) { budget = Math.floor(budget * 0.7); text = profileText(vault, client, budget, false); }
-    text = profileText(vault, client, budget);
-    if (text.length > limit) text = `${text.slice(0, limit - 1)}…`;
-    if (target) write(target, text); else out(text);
-    if (!target) out(`\n（${text.length} 字。这是一份快照，记录变了要重新导出。）`);
+  if (what === 'unsync') {
+    const path = args[1] ? resolve(args[1]) : '';
+    const targets = readTargets(vault);
+    const left = targets.filter((t) => t.path !== path);
+    if (left.length === targets.length) throw new Error('zhiwo export unsync <路径>（zhiwo export list 查看）');
+    writeTargets(vault, left);
+    out(`不再自动同步 ${path}（文件本身留着）。`);
+    return;
+  }
+  if ((EXPORT_KINDS as string[]).includes(what ?? '')) {
+    const kind = what as ExportKind;
+    const limit = o.limit ? Number.parseInt(String(o.limit), 10) : undefined;
+    const text = renderExport(vault, kind, client, { limit });
+    if (!target) {
+      out(text);
+      if (o.sync) throw new Error('--sync 要配 --out <路径>');
+      if (kind === 'instructions') out(`\n（${text.length} 字。这是一份快照；要随记录自动更新，用 --out <路径> --sync。）`);
+      return;
+    }
+    write(target, text);
+    if (o.sync) {
+      const path = resolve(target);
+      const targets = readTargets(vault).filter((t) => t.path !== path);
+      targets.push({ kind, path, client, limit, hash: hashOf(text), at: new Date().toISOString() });
+      writeTargets(vault, targets);
+      out(`已登记自动同步：记录变化后（抽取、消化之后，或 zhiwo export sync）会重写这个文件；你或 agent 改过它就不会覆盖。`);
+    }
     return;
   }
   if (what === 'agent-skill') {
@@ -208,5 +293,5 @@ export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): 
     out(`再为这个 agent 创建 token：zhiwo token create <名字>，并设成环境变量 ZHIWO_TOKEN。`);
     return;
   }
-  throw new Error('zhiwo export user-md|instructions|agent-skill [--out 路径] [--client 名字] [--url 服务地址]');
+  throw new Error('zhiwo export user-md|soul-md|instructions|agent-skill [--out 路径] [--sync] [--client 名字]；zhiwo export sync|list|unsync');
 }

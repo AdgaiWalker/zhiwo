@@ -56,7 +56,8 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
                                      启动 HTTP 服务（远程 MCP + OAuth + /v1/ingest），供网页端和个人 agent 接入
   zhiwo token [list|create <客户端名>|revoke <编号|客户端名>]   管理 HTTP 服务的访问 token
   zhiwo connect --remote [--url 地址]  各个网页端 / 个人 agent 的接入步骤
-  zhiwo export user-md|instructions|agent-skill [--out 路径] [--client c]   导出给接不了 MCP 的客户端
+  zhiwo export user-md|soul-md|instructions|agent-skill [--out 路径] [--sync] [--client c]
+                                     导出给接不了 MCP 的客户端；--sync 登记后随记录自动更新（zhiwo export sync|list|unsync）
   zhiwo hook session-start --client c  会话开始钩子（由 AI 工具调用）
   zhiwo hook capture --client c      会话采集钩子（由 AI 工具调用）
 
@@ -155,6 +156,7 @@ async function main(argv: string[]): Promise<void> {
       write: { type: 'boolean' },
       accept: { type: 'string' },
       alias: { type: 'string', multiple: true },
+      sync: { type: 'boolean' },
       host: { type: 'string' },
       'public-url': { type: 'string' },
       out: { type: 'string' },
