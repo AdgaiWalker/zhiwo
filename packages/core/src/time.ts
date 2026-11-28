@@ -50,11 +50,16 @@ export function readReceipts(vault: Vault, filter: ReceiptFilter = {}): Receipt[
   return out;
 }
 
+/** Receipts of these tools are reads (deliveries to an AI); the rest are writes. */
+export const READ_TOOLS: readonly string[] = [
+  'session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source', 'search', 'fetch', 'export',
+];
+
 /** Per client: how many deliveries and how many distinct records, most active first. */
 export function readsByClient(vault: Vault, since?: string): { client: string; reads: number; records: number; last: string }[] {
   const by = new Map<string, { reads: number; ids: Set<string>; last: string }>();
   for (const r of readReceipts(vault, { since, limit: 100_000 })) {
-    if (!['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source', 'search', 'fetch', 'export'].includes(r.tool)) continue;
+    if (!READ_TOOLS.includes(r.tool)) continue;
     const e = by.get(r.client) ?? { reads: 0, ids: new Set<string>(), last: r.ts };
     e.reads += 1;
     for (const id of r.ids) e.ids.add(id);
@@ -71,6 +76,9 @@ export function readsByClient(vault: Vault, since?: string): { client: string; r
 export const whenOf = (i: Item): string => i.eventDate ?? i.validFrom ?? i.created;
 
 export interface TimeOptions {
+  /** Narrow to these facets / spaces (within what the policy allows). */
+  facets?: string[];
+  spaces?: string[];
   tool?: string;
   context?: string;
   limit?: number;
@@ -84,7 +92,7 @@ export async function recallAsOf(
   vault: Vault, policy: ClientPolicy, query: string, asOf: Date, opts: TimeOptions = {},
 ): Promise<Delivery & { degraded?: string }> {
   const r = await hybridRecall(vault, query, servedFilter(policy, {
-    statuses: ['active', 'superseded'], limit: (opts.limit ?? 8) * 3,
+    facets: opts.facets, spaces: opts.spaces, statuses: ['active', 'superseded'], limit: (opts.limit ?? 8) * 3,
   }), opts.embedder ?? null);
   const d = deliver(vault, policy, r.hits, {
     tool: opts.tool ?? 'recall', query: `${query} @ ${asOf.toISOString().slice(0, 10)}`, context: opts.context,
@@ -101,7 +109,7 @@ export async function timeline(
   vault: Vault, policy: ClientPolicy, topic: string, opts: TimeOptions = {},
 ): Promise<Delivery & { degraded?: string }> {
   const r = await hybridRecall(vault, topic, servedFilter(policy, {
-    statuses: ['active', 'superseded'], limit: opts.limit ?? 30,
+    facets: opts.facets, spaces: opts.spaces, statuses: ['active', 'superseded'], limit: opts.limit ?? 30,
   }), opts.embedder ?? null);
   // Follow supersede chains so the old and new versions of a fact appear together.
   const byId = new Map(r.hits.map((h) => [h.item.id, h]));

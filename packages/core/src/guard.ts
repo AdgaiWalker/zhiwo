@@ -35,7 +35,7 @@ export interface Permissions {
 }
 
 /** Tools `zhiwo connect` sets up on the user's own machine, plus the CLI itself. */
-export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', 'claude-code', 'codex', 'cursor']);
+export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', 'claude-code', 'codex', 'cursor', 'gemini-cli']);
 
 export const PERMISSION_NAMES = ['read', 'propose', 'write', 'delete'] as const;
 

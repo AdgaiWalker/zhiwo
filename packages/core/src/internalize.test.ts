@@ -203,6 +203,25 @@ describe('consolidation', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('a long CJK title survives listing (envelope read by bytes, not by chunk)', () => {
+    const title = '关于部署流程的长篇讨论'.repeat(200); // well over 4 KB of UTF-8
+    vault.sources.ingest({ id: 'long', client: 'chatgpt', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2025-01-01T00:00:00Z', space: 'personal', title, ended: true, extract: false }, [user('你好')]);
+    const listed = vault.sources.list({ client: 'chatgpt' });
+    expect(listed).toHaveLength(1);
+    expect(listed[0]!.title).toBe(title);
+  });
+
+  it('Gemini CLI is a trusted local tool: what it captures is not held', async () => {
+    vault.sources.ingest({ id: 'g', client: 'gemini-cli', channel: 'hook', kind: 'session', fidelity: 'verbatim',
+      occurredAt: '2025-01-01T00:00:00Z', space: 'personal', ended: true }, [user('以后都用 Go 写后端，记住。')]);
+    const llm: LlmCall = async () => ({ memories: [{ content: '用 Go 写后端', facet: 'preference', basis: 'stated', relation: 'new', source_excerpt: '以后都用 Go 写后端' }] });
+    const r = await processSources(vault, { llm, onlyKeys: new Set(['gemini-cli:g']) });
+    expect(r).toMatchObject({ created: 1, held: 0 });
+  });
+});
+
 describe('Gemini Takeout activity', () => {
   const entry = (time: string, prompt: string, html: string) => ({
     header: 'Gemini Apps', title: `Prompted ${prompt}`, time, products: ['Gemini Apps'], safeHtmlItem: [{ html }],

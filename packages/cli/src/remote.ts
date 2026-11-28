@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuthStore, cleanLabel, startHttpServer } from '@zhiwo/server';
-import { compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
 
 /**
  * Clients that do not run on this machine (plan step 2): the HTTP server,
@@ -104,7 +104,7 @@ export function tokenCommand(home: string, args: string[], out: Out): void {
       out(`已为 ${label} 创建 token（编号 ${id}）。只显示这一次，请现在复制：`);
       out(`  ${token}`);
       out(`在请求里带上：Authorization: Bearer ${token.slice(0, 8)}…`);
-      if (['cli', 'claude-code', 'codex', 'cursor'].includes(label)) {
+      if (BUILTIN_TRUSTED.has(label)) {
         out(`注意：${label} 是本机工具的名字，默认受信任，用这个 token 写入的内容会直接生效。给远程客户端请换个名字。`);
       } else {
         out(`这个客户端默认不受信任；要让它的写入直接生效：zhiwo trust ${label} trusted`);

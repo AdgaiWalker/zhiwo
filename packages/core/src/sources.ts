@@ -174,16 +174,24 @@ function readEnvelope(abs: string, rel: string): Source | null {
   let fd: number | undefined;
   try {
     fd = openSync(abs, 'r');
-    let head = '';
-    const buf = Buffer.alloc(4096);
-    for (let pos = 0; pos < 65_536; pos += buf.length) {
+    // Search the BYTES for the closing marker and decode once: decoding chunk by chunk would split
+    // a multi-byte character (any CJK title) at a chunk boundary.
+    const chunks: Buffer[] = [];
+    const marker = Buffer.from('\n---');
+    for (let pos = 0; pos < 65_536;) {
+      const buf = Buffer.alloc(4096);
       const n = readSync(fd, buf, 0, buf.length, pos);
       if (n <= 0) break;
-      head += buf.subarray(0, n).toString('utf8');
-      const end = head.indexOf('\n---', 4);
-      if (end > 0) return parseSource(head.slice(0, end + 4), rel);
+      chunks.push(buf.subarray(0, n));
+      pos += n;
+      const head = Buffer.concat(chunks);
+      const end = head.indexOf(marker, 4);
+      if (end > 0) return parseSource(head.subarray(0, end + marker.length).toString('utf8'), rel);
     }
-    return parseSource(head, rel);
+    // No end of envelope in the first 64 KB (a very long one): read the whole file rather than parse half of it.
+    const text = readFileSync(abs, 'utf8');
+    const end = text.indexOf('\n---', 4);
+    return parseSource(end > 0 ? text.slice(0, end + 4) : text, rel);
   } catch {
     return null;
   } finally {

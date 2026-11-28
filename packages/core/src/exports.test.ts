@@ -173,6 +173,22 @@ describe('import', () => {
     expect(pipelineStatus(vault).parked).toBe(1);
   });
 
+  it('reads Gemini activity from a Takeout zip and from the innermost "Gemini Apps" folder', async () => {
+    const activity = JSON.stringify([{ header: 'Gemini Apps', title: 'Prompted 我喜欢先看结论', time: '2025-03-01T10:00:00Z',
+      products: ['Gemini Apps'], safeHtmlItem: [{ html: '<p>好的</p>' }] }]);
+    const zip = join(root, 'takeout.zip');
+    writeZip(zip, { 'Takeout/My Activity/Gemini Apps/MyActivity.json': activity, 'Takeout/gemini-notes/readme.json': '[]' });
+    const fromZip: string[] = [];
+    for await (const c of readExport(zip)) fromZip.push(c.id); // eslint-disable-line no-await-in-loop
+    expect(fromZip).toEqual(['gemini-20250301100000']);
+    const inner = join(root, 'Takeout', 'My Activity', 'Gemini Apps');
+    mkdirSync(inner, { recursive: true });
+    writeFileSync(join(inner, 'MyActivity.json'), activity);
+    const fromFolder: string[] = [];
+    for await (const c of readExport(inner)) fromFolder.push(c.id); // eslint-disable-line no-await-in-loop
+    expect(fromFolder).toEqual(['gemini-20250301100000']);
+  });
+
   it('honours --since', async () => {
     const file = join(root, 'conversations.json');
     writeFileSync(file, JSON.stringify([claudeConversation, claudeVariant]));

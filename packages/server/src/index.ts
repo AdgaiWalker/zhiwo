@@ -4,7 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
   LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
-  rememberSemantic, renderItem, resolveProject, sanitizeQuery, searchSources, servedFilter, timeline,
+  redact, rememberSemantic, renderItem, resolveProject, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -120,7 +120,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     if (as_of) {
       const at = new Date(as_of.length <= 10 ? `${as_of}T23:59:59Z` : as_of);
       if (Number.isNaN(at.getTime())) return fail('as_of 需要日期，例如 2026-03-01');
-      const d = await recallAsOf(vault, policy, q.query, at, { context, limit: limit ?? 8, embedder });
+      const d = await recallAsOf(vault, policy, q.query, at, { facets, spaces, context, limit: limit ?? 8, embedder });
       if (!d.items.length) return text(`在 ${as_of} 那时没有找到相关记录。`);
       const now = new Date();
       return text([DATA_NOTICE, `以下是 ${as_of} 那时成立的记录：`,
@@ -184,15 +184,21 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ limit }) => {
     const reads = readReceipts(vault, { client, limit: (limit ?? 10) * 3 })
-      .filter((r) => ['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool))
+      .filter((r) => READ_TOOLS.includes(r.tool))
       .slice(0, limit ?? 10);
     if (!reads.length) return text('Zhiwo 还没有给过这个客户端任何记录。');
     const now = new Date();
+    // What was given then is shown only as far as it may be given NOW: through deliver(), so a record the
+    // user has since forgotten, retracted or replaced is named by id, never shown again.
+    const ids = [...new Set(reads.flatMap((r) => r.ids.slice(0, 12)).filter((id) => !id.includes('#')))];
+    const hits = ids.flatMap((id) => { const f = vault.get(id); return f ? [{ item: f.item, path: f.path, score: 1 }] : []; });
+    const allowed = new Map(deliver(vault, policy, hits, { tool: 'explain_usage', receipt: false, budgetTokens: 1_000_000 })
+      .items.map((i) => [i.id, i] as const));
     const lines = reads.map((r) => {
       const titles = r.ids.slice(0, 12).map((id) => {
-        const hit = id.includes('#') ? null : vault.get(id);
-        if (!hit) return `  - ${id}`;
-        return canServe(policy, hit.item) ? `  ${renderItem(hit.item, { max: 120, now })}` : `  - ${id}（现在已不可见）`;
+        if (id.includes('#')) return `  - ${id}`;
+        const item = allowed.get(id);
+        return item ? `  ${renderItem(item, { max: 120, now })}` : `  - ${id}（现在已不可见）`;
       });
       return [`${r.ts.slice(0, 16).replace('T', ' ')} · ${r.tool}${r.query ? ` · “${r.query}”` : ''} · ${r.ids.length} 条`, ...titles,
         r.ids.length > 12 ? `  …另有 ${r.ids.length - 12} 条` : ''].filter(Boolean).join('\n');
@@ -377,7 +383,11 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     const turns = [...(existing?.turns ?? [])];
     // Sent again with the same content (a retry): nothing new to add.
     const seen = new Set(turns.map((t) => t.text.trim()));
-    const add = (role: 'user' | 'assistant', t: string) => { if (t.trim() && !seen.has(t.trim())) { seen.add(t.trim()); turns.push({ role, text: t, at: now }); } };
+    // Stored turns are redacted: compare the redacted form, or a retry with an email in it never matches.
+    const add = (role: 'user' | 'assistant', t: string) => {
+      const key = redact(t).text.trim();
+      if (key && !seen.has(key)) { seen.add(key); turns.push({ role, text: t, at: now }); }
+    };
     for (const q of user_quotes ?? []) add('user', q);
     add('assistant', `要点：${summary}${observations?.length ? `\n观察：${observations.join('；')}` : ''}`);
     const r = vault.sources.ingest({

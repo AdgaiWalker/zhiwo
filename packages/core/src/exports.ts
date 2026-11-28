@@ -260,7 +260,11 @@ export function exportFiles(path: string): ExportFile[] {
   const st = statSync(path);
   if (st.isDirectory()) {
     return walkFiles(path).map((p) => ({ p, name: relative(path, p).split('\\').join('/') }))
-      .flatMap(({ p, name }) => { const kind = kindOf(name); return kind ? [{ name, kind, open: () => createReadStream(p) }] : []; })
+      .flatMap(({ p, name }) => {
+        // Judge Gemini by the full path too: the user may hand over the innermost "Gemini Apps" folder.
+        const kind = kindOf(name) ?? (isGeminiFile(p.split('\\').join('/')) ? 'gemini' : null);
+        return kind ? [{ name, kind, open: () => createReadStream(p) }] : [];
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
   if (/\.zip$/i.test(path)) {

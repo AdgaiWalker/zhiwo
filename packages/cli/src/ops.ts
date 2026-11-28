@@ -378,6 +378,8 @@ export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promi
     const waiting = inbox.hypotheses.length + inbox.conflicts.length + inbox.review.length + inbox.held.length;
     if (waiting) out(`\nzhiwo inbox 里有 ${waiting} 条等你看：假设 ${inbox.hypotheses.length}，冲突 ${inbox.conflicts.length}，待复核 ${inbox.review.length}，待放行 ${inbox.held.length}。`);
   } finally { release(); }
+  // Hooks that fired while this held the worker lock left their sessions queued: take them now.
+  if (pendingCaptures(vault.root).length) await processCommand(vault, { quiet: true }, out);
 }
 
 /**

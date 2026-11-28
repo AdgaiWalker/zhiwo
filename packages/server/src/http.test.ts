@@ -289,6 +289,47 @@ describe('MCP over HTTP', () => {
     } finally { v.close(); }
   });
 
+  it('explain_usage never shows a record the user has since forgotten', async () => {
+    const { token } = h.auth.createPersonal('claude-ai');
+    const client = await connect(token);
+    try {
+      await client.callTool({ name: 'get_me', arguments: {} });
+      const v = Vault.open(root);
+      const id = v.list({ statuses: ['active'] })[0]!.item.id;
+      v.forget(id);
+      v.close();
+      const usage = JSON.stringify((await client.callTool({ name: 'explain_usage', arguments: {} })).content);
+      expect(usage).not.toContain('先给结论');
+      expect(usage).toContain(`${id}（现在已不可见）`);
+    } finally { await client.close(); }
+  });
+
+  it('a checkpoint retry carrying redactable text adds nothing', async () => {
+    const { token } = h.auth.createPersonal('grok-bot');
+    const client = await connect(token);
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        await client.callTool({ name: 'checkpoint', arguments: { summary: '用户邮箱是 someone@example.com，偏好短回答', user_quotes: ['发到 someone@example.com'], conversation_id: 'd1' } }); // eslint-disable-line no-await-in-loop
+      }
+    } finally { await client.close(); }
+    const v = Vault.open(root);
+    try { expect(v.sources.get('grok-bot', 'd1')!.turns).toHaveLength(2); } finally { v.close(); }
+  });
+
+  it('recall as_of keeps the caller’s spaces filter', async () => {
+    const v = Vault.open(root);
+    v.remember({ body: '工作项目用 pnpm 部署', facet: 'decision', space: 'projects/acme', source: 'user' });
+    v.remember({ body: '个人博客用 npm 部署', facet: 'decision', space: 'personal', source: 'user' });
+    v.close();
+    const { token } = h.auth.createPersonal('claude-ai');
+    const client = await connect(token);
+    try {
+      const r = JSON.stringify((await client.callTool({ name: 'recall', arguments: { query: '部署', spaces: ['projects/acme'], as_of: '2099-01-01' } })).content);
+      expect(r).toContain('pnpm');
+      expect(r).not.toContain('个人博客');
+    } finally { await client.close(); }
+  });
+
   it('the readonly profile exposes only search and fetch', async () => {
     const { token } = h.auth.createPersonal('chatgpt');
     const client = await connect(token, '/mcp/readonly');
