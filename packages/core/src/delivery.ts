@@ -1,7 +1,7 @@
 import type { Hit } from './index-db.js';
 
 import {
-  appliesIn, confidence, isDeliverable, standing,
+  appliesIn, confidence, isDeliverable, standing, wasValidAt,
 } from './lifecycle.js';
 import { SERVABLE, type ClientPolicy, type Item } from './types.js';
 import type { Vault } from './vault.js';
@@ -55,6 +55,13 @@ export interface DeliverOptions {
   now?: Date;
   /** Set false for local previews (the CLI), which are not deliveries to an AI. */
   receipt?: boolean;
+  /**
+   * Which records count as deliverable. `current` (default): believed now.
+   * `{ asOf }`: what held at that time, superseded records included.
+   * `timeline`: everything that was ever believed, superseded included.
+   * Retracted, forgotten, held and hypothesis records are never delivered.
+   */
+  lifecycle?: 'current' | 'timeline' | { asOf: Date };
 }
 
 export interface Delivery {
@@ -89,6 +96,7 @@ export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}):
     BASIS_MARK[item.basis] && !item.confirmedAt ? BASIS_MARK[item.basis] : '',
     item.heldFor ? `待你放行：${item.heldFor}` : item.status === 'hypothesis' ? '未确认' : '',
     opts.now && standing(item, opts.now) === 'fading' ? '久未佐证' : '',
+    item.status === 'superseded' ? `已被替代${item.validTo ? `（${item.validTo.slice(0, 10)} 起）` : ''}` : '',
     item.conflicts.length ? '与其他记录有冲突' : '',
     item.needsReview ? '依据已变化，待复核' : '',
     item.appliesTo.length ? `场合：${item.appliesTo.join('、')}` : '',
@@ -96,6 +104,13 @@ export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}):
   const meta = [item.id, item.validFrom ? `自 ${item.validFrom.slice(0, 10)}` : '',
     item.eventDate ? `发生于 ${item.eventDate.slice(0, 10)}` : ''].filter(Boolean).join('，');
   return `- ${text}${marks.length ? `〔${marks.join('；')}〕` : ''} (${meta})`;
+}
+
+function lifecycleAllows(item: Item, mode: DeliverOptions['lifecycle'], now: Date): boolean {
+  if (item.heldFor) return false;
+  if (!mode || mode === 'current') return isDeliverable(item, now);
+  if (mode === 'timeline') return item.status === 'active' || item.status === 'superseded';
+  return wasValidAt(item, mode.asOf);
 }
 
 export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: DeliverOptions): Delivery {
@@ -107,7 +122,7 @@ export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: D
     if (seen.has(h.item.id)) continue;
     seen.add(h.item.id);
     if (!canServe(policy, h.item)) dropped.push({ id: h.item.id, reason: 'policy' });
-    else if (h.item.heldFor || !isDeliverable(h.item, now)) dropped.push({ id: h.item.id, reason: 'not_believed' });
+    else if (!lifecycleAllows(h.item, opts.lifecycle, now)) dropped.push({ id: h.item.id, reason: 'not_believed' });
     else if (!appliesIn(h.item.appliesTo, opts.context)) dropped.push({ id: h.item.id, reason: 'not_applicable' });
     else admitted.push(h);
   }

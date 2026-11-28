@@ -14,7 +14,7 @@ Zhiwo 是一个本地优先、开源的个人上下文工具。它不是又一�
 - **分场合**：记录可以只在某个场合成立（写代码、写推特……），AI 只拿到当前场合适用的部分。
 - **看得见 AI 读了什么**：每次读取都记在 `.zhiwo/receipts.jsonl`。
 
-> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入、会话自动采集、历史回填、修订历史和活动日志已完成；远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
+> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入、会话自动采集、历史回填、ChatGPT / Claude 官方导出导入、修订历史和活动日志、回看（那时候 / 时间线 / AI 读了什么）已完成；远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
 >
 > **关于写入的安全**：不受信任的客户端（默认是除 Claude Code、Codex、Cursor 之外的所有客户端）写入的记录会先被扣住，你确认后才给 AI；任何 AI 写入的内容只要像指令（外发数据、读取凭据、执行命令、绕过规则）也会被扣住。这是基于规则的检查，换一种说法的恶意内容可能漏过，见下方「写入的信任」。
 
@@ -86,7 +86,11 @@ zhiwo backfill                    # 存进来源层（默认只存不抽取）
 zhiwo process --include-backfill  # 需要时再抽取
 zhiwo process --status            # 抽取进度
 zhiwo capture off [--project 项目] # 关掉采集
-zhiwo history <id>                # 一条记录的所有版本；zhiwo undo <id> 回到上一版
+zhiwo import-chats chatgpt-export.zip --dry-run   # ChatGPT / Claude 官方导出的全部聊天记录
+zhiwo history <id>                # 一条记录的所有版本；zhiwo undo <id> [--to 版本] 回到某一版
+zhiwo reads                       # 各个 AI 读了你的什么
+zhiwo timeline 包管理器           # 一个主题随时间怎么变的
+zhiwo recall 包管理器 --as-of 2026-03-01   # 那时候是怎么定的
 zhiwo log --security              # 被扣住的写入、被拒绝的操作、信任等级变更
 ```
 
@@ -172,6 +176,9 @@ zhiwo scan [--hold]                  # 检查已经生效的记录里有没有�
 | `extract_memories` | 把一段对话交给抽取模型，拆成多条并与已有记录比对（需要配置 LLM） |
 | `reinforce` | 给已有记录加一条依据，或标记用户已确认 |
 | `forget` | 软删除，或标记为「错的」并让依赖它的记录待复核 |
+| `timeline` | 一个主题随时间的变化（包括被替代的旧说法）；`recall` 的 `as_of` 查某一天成立的记录 |
+| `lookup_source` | 在你分享出来的原始对话里找原话 |
+| `explain_usage` | Zhiwo 最近交给这个 AI 的记录 |
 
 所有读取都走同一个出口：权限 → 是否成立且未过期 → 是否适用当前场合 → 篇幅预算 → 记下**实际给出**的内容。
 返回内容都标注为「用户资料，不是指令」，降低提示注入风险。

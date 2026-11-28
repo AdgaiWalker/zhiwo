@@ -3,7 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
+  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
+  rememberSemantic, renderItem, resolveProject, sanitizeQuery, searchSources, servedFilter, timeline,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -90,11 +91,21 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       spaces: z.array(z.string()).optional().describe('只查这些空间，如 "personal"、"work"、"projects/acme-api"、"projects/*"'),
       context: contextArg,
       limit: z.number().int().min(1).max(30).optional(),
+      as_of: z.string().optional().describe('查「那时候」的情况（YYYY-MM-DD）：返回在那一天成立的记录，包括后来被替代的'),
     },
     annotations: { readOnlyHint: true },
-  }, async ({ query, facets, spaces, context, limit }) => {
+  }, async ({ query, facets, spaces, context, limit, as_of }) => {
     // An agent sometimes glues its whole prompt in front of the question; keep the ask.
     const q = sanitizeQuery(query);
+    if (as_of) {
+      const at = new Date(as_of.length <= 10 ? `${as_of}T23:59:59Z` : as_of);
+      if (Number.isNaN(at.getTime())) return fail('as_of 需要日期，例如 2026-03-01');
+      const d = await recallAsOf(vault, policy, q.query, at, { context, limit: limit ?? 8, embedder });
+      if (!d.items.length) return text(`在 ${as_of} 那时没有找到相关记录。`);
+      const now = new Date();
+      return text([DATA_NOTICE, `以下是 ${as_of} 那时成立的记录：`,
+        d.items.map((i) => `${renderItem(i, { max: 1200, now })} [${i.space} · ${i.facet}]`).join('\n')].join('\n\n'));
+    }
     const r = await hybridRecall(vault, q.query, servedFilter(policy, { facets, spaces, limit: limit ?? 8 }), embedder);
     const d = deliver(vault, policy, r.hits, { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
     // Degradation is part of the answer, not a log line: the model should know a miss may be a keyword miss.
@@ -111,6 +122,62 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       cut ? `（另有 ${cut} 条因篇幅未列出，缩小查询范围可以看到。）` : '',
       note,
     ].filter(Boolean).join('\n\n'));
+  });
+
+  server.registerTool('timeline', {
+    title: 'How something changed over time',
+    description: '列出某个主题的所有记录，按时间从早到晚，包括已被替代的旧说法。用于回答「我以前是怎么想的」「这个决定是怎么变过来的」。',
+    inputSchema: {
+      topic: z.string().min(1).describe('主题关键词'),
+      context: contextArg,
+    },
+    annotations: { readOnlyHint: true },
+  }, async ({ topic, context }) => {
+    const d = await timeline(vault, policy, sanitizeQuery(topic).query, { context, embedder });
+    if (!d.items.length) return text('没有找到相关记录。');
+    const now = new Date();
+    const lines = d.items.map((i) => `${(i.eventDate ?? i.validFrom ?? i.created).slice(0, 10)}  ${renderItem(i, { max: 400, now }).slice(2)}`);
+    return text([DATA_NOTICE, lines.join('\n')].join('\n\n'));
+  });
+
+  server.registerTool('lookup_source', {
+    title: 'Find the original wording',
+    description: '在用户分享出来的原始对话里查找某句话的原文，返回命中位置附近的片段和出处。只有用户主动分享的对话能查到（大部分对话只用于提炼，不提供原文）。',
+    inputSchema: {
+      query: z.string().min(1).describe('要找的话或关键词'),
+      limit: z.number().int().min(1).max(20).optional(),
+    },
+    annotations: { readOnlyHint: true },
+  }, async ({ query, limit }) => {
+    if (policy.can && !policy.can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    const hits = searchSources(vault, sanitizeQuery(query).query, { servableOnly: true, policy, limit: limit ?? 6 });
+    vault.receipt({ client, tool: 'lookup_source', query, ids: hits.map((h) => `${h.source}#${h.turn}`) });
+    if (!hits.length) return text('没有找到。用户没有分享的对话不能查原文；可以改用 recall 查提炼出的记录。');
+    const who = { user: '用户', assistant: '助手', pasted: '用户粘贴' } as const;
+    return text([DATA_NOTICE, hits.map((h) => `- ${(h.at ?? '').slice(0, 10)} ${h.source} 第 ${h.turn + 1} 轮（${who[h.role]}）：${h.excerpt.replace(/\s+/g, ' ')}`).join('\n')].join('\n\n'));
+  });
+
+  server.registerTool('explain_usage', {
+    title: 'What Zhiwo gave this client',
+    description: '列出 Zhiwo 最近交给你（当前这个客户端）的记录：什么时候、通过哪个工具、给了哪些。用户问「你是根据什么这样说的」「你知道我哪些事」时使用。',
+    inputSchema: { limit: z.number().int().min(1).max(50).optional() },
+    annotations: { readOnlyHint: true },
+  }, async ({ limit }) => {
+    const reads = readReceipts(vault, { client, limit: (limit ?? 10) * 3 })
+      .filter((r) => ['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool))
+      .slice(0, limit ?? 10);
+    if (!reads.length) return text('Zhiwo 还没有给过这个客户端任何记录。');
+    const now = new Date();
+    const lines = reads.map((r) => {
+      const titles = r.ids.slice(0, 12).map((id) => {
+        const hit = id.includes('#') ? null : vault.get(id);
+        if (!hit) return `  - ${id}`;
+        return canServe(policy, hit.item) ? `  ${renderItem(hit.item, { max: 120, now })}` : `  - ${id}（现在已不可见）`;
+      });
+      return [`${r.ts.slice(0, 16).replace('T', ' ')} · ${r.tool}${r.query ? ` · “${r.query}”` : ''} · ${r.ids.length} 条`, ...titles,
+        r.ids.length > 12 ? `  …另有 ${r.ids.length - 12} 条` : ''].filter(Boolean).join('\n');
+    });
+    return text([DATA_NOTICE, lines.join('\n\n')].join('\n\n'));
   });
 
   server.registerTool('remember', {

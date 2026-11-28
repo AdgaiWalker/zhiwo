@@ -223,7 +223,10 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
       const plan = planSource(source, row, opts);
       if (plan.state !== 'ready') continue;
       const policy = vault.policy(source.client);
-      const heldFor = policy.can?.write === false ? `untrusted-client:${source.client}` : undefined;
+      // Trust is about who WROTE the record. Sources the user brought in themselves (an export they
+      // downloaded, a backfill they ran) are theirs; only what a client pushed is judged by that client.
+      const userInitiated = source.channel === 'import' || source.channel === 'backfill' || source.channel === 'manual';
+      const heldFor = !userInitiated && policy.can?.write === false ? `untrusted-client:${source.client}` : undefined;
       let attempts = row?.attempts ?? 0;
       for (const w of plan.windows) {
         if (!w.closed) break;

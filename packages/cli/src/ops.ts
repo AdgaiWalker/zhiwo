@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
-  renderItem, runBackfill, tryLock, type TranscriptClient,
+  planChatImport, readReceipts, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
+  type TranscriptClient,
 } from '@zhiwo/core';
 
 /**
@@ -40,7 +41,7 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     out(`\n共 ${size.count} 份，${kb(size.bytes)}。`);
     return;
   }
-  if (!ref) throw new Error(`zhiwo sources ${sub} <来源>（写成 客户端:id，或 id 的开头）`);
+  if (!ref && sub !== 'search') throw new Error(`zhiwo sources ${sub} <来源>（写成 客户端:id，或 id 的开头）`);
   if (sub === 'show') {
     const s = vault.sources.find(ref);
     if (!s) throw new Error(`没有找到来源 ${ref}`);
@@ -57,6 +58,26 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     const s = vault.sources.remove(ref);
     vault.activity({ action: 'source-remove', detail: `${s.client}:${s.id}` });
     out(`已删除来源 ${s.client}:${s.id}。从它抽取出的记录还在，用 zhiwo log 能查到是哪些。`);
+    return;
+  }
+  if (sub === 'search') {
+    const query = rest.slice(1).join(' ').trim();
+    if (!query) throw new Error('zhiwo sources search <关键词>');
+    const hits = searchSources(vault, query, { limit: num(o.limit) ?? 10, client: typeof o.client === 'string' ? o.client : undefined });
+    if (!hits.length) { out('没有找到。'); return; }
+    const who = { user: '你', assistant: '助手', pasted: '粘贴' } as const;
+    for (const h of hits) {
+      out(`${(h.at ?? '').slice(0, 16).replace('T', ' ')}  ${h.source}  第 ${h.turn + 1} 轮（${who[h.role]}）${h.visibility === 'derive' ? '' : `  〔${h.visibility}〕`}`);
+      out(`  ${h.excerpt.replace(/\s+/g, ' ')}`);
+    }
+    return;
+  }
+  if (sub === 'share' || sub === 'unshare') {
+    const s = vault.sources.update(ref, { visibility: sub === 'share' ? 'agents' : 'derive' });
+    vault.activity({ action: 'source-visibility', detail: `${s.client}:${s.id} → ${s.visibility}`, security: sub === 'share' });
+    out(sub === 'share'
+      ? `${s.client}:${s.id} 的原文现在可以被 AI 用 lookup_source 查到（仍受各客户端能看的空间限制）。`
+      : `${s.client}:${s.id} 的原文不再提供给 AI，只用于提炼。`);
     return;
   }
   if (sub === 'extract' || sub === 'park') {
@@ -241,6 +262,58 @@ export async function backfillCommand(vault: Vault, o: Opts, out: Out): Promise<
   } else {
     out('这些会话只存不抽取。要抽取：zhiwo process --include-backfill（或逐个 zhiwo sources extract <来源>）。');
   }
+}
+
+export function readsCommand(vault: Vault, o: Opts, out: Out): void {
+  const since = typeof o.since === 'string' ? new Date(o.since).toISOString() : undefined;
+  if (!o.client && !o.id && !o.all) {
+    const by = readsByClient(vault, since);
+    if (!by.length) { out('还没有 AI 读过你的资料。'); return; }
+    out(`${since ? `${since.slice(0, 10)} 以来` : '全部时间'}，各个 AI 读了你的什么：\n`);
+    for (const b of by) out(`  ${b.client.padEnd(16)} ${String(b.reads).padStart(5)} 次读取，涉及 ${b.records} 条记录，最近一次 ${day(b.last)}`);
+    out('\n看某一个：zhiwo reads --client <名字>；看某一条记录被谁读过：zhiwo reads --id <id>');
+    return;
+  }
+  const list = readReceipts(vault, {
+    client: typeof o.client === 'string' ? o.client : undefined,
+    id: typeof o.id === 'string' ? o.id : undefined,
+    since, limit: num(o.limit) ?? 30,
+  }).filter((r) => ['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool));
+  if (!list.length) { out('没有找到读取记录。'); return; }
+  const now = new Date();
+  for (const r of list) {
+    out(`${day(r.ts)}  ${r.client} · ${r.tool}${r.query ? ` · “${r.query}”` : ''} · 给了 ${r.ids.length} 条${r.dropped?.length ? `，${r.dropped.length} 条因篇幅或场合没给` : ''}`);
+    if (o.id) continue;
+    for (const v of (r.versions ?? r.ids).slice(0, num(o.limit) ? 50 : 8)) {
+      const [id, rev] = v.split('@');
+      const hit = id && !id.includes('#') ? vault.get(id) : null;
+      out(hit ? `    ${renderItem(hit.item, { max: 100, now }).slice(2)}${rev && hit.item.rev && String(hit.item.rev) !== rev ? `（当时是第 ${rev} 版，现在第 ${hit.item.rev} 版）` : ''}` : `    ${v}`);
+    }
+  }
+}
+
+export async function importChatsCommand(vault: Vault, path: string, o: Opts, out: Out): Promise<void> {
+  const since = typeof o.since === 'string' ? Date.parse(o.since) : undefined;
+  if (since !== undefined && !Number.isFinite(since)) throw new Error('--since 需要日期，例如 2026-01-01');
+  const plan = await planChatImport(path, { since });
+  if (!plan.conversations && !plan.empty && !plan.skipped) {
+    out('没有找到对话。支持 ChatGPT 和 Claude 的官方数据导出（zip、解压后的文件夹或 conversations.json）。');
+    return;
+  }
+  const names = { chatgpt: 'ChatGPT', claude: 'Claude' } as const;
+  out(`${plan.formats.map((f) => names[f]).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
+    `${plan.range.from ? `（${plan.range.from.slice(0, 10)} ～ ${plan.range.to!.slice(0, 10)}）` : ''}`);
+  if (plan.empty) out(`另有 ${plan.empty} 段没有可保留的文字（例如只有图片）。`);
+  if (plan.skipped) out(`${plan.skipped} 段在 --since 之前，跳过。`);
+  out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息。`);
+  out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
+  if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
+  const r = await runChatImport(vault, path, { since, extract: o.extract === true });
+  const created = r.results.filter((x) => x.created).length;
+  const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
+  out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);
+  if (o.extract) { out('开始抽取……'); await processCommand(vault, { 'include-backfill': true }, out); }
+  else out('这些对话只存不抽取。要抽取：zhiwo process --include-backfill（或逐个 zhiwo sources extract <来源>）。');
 }
 
 export function readStdinSync(): string {

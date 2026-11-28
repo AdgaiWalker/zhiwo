@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import YAML from 'yaml';
@@ -169,14 +169,25 @@ export function parseSource(text: string, path: string): Source | null {
   };
 }
 
-/** Read only the envelope (stops at the closing `---`), for listings. */
+/** Read only the envelope (the file's head up to the closing `---`), for listings. */
 function readEnvelope(abs: string, rel: string): Source | null {
+  let fd: number | undefined;
   try {
-    const text = readFileSync(abs, 'utf8');
-    const end = text.indexOf('\n---', 4);
-    return parseSource(end > 0 ? text.slice(0, end + 4) : text, rel);
+    fd = openSync(abs, 'r');
+    let head = '';
+    const buf = Buffer.alloc(4096);
+    for (let pos = 0; pos < 65_536; pos += buf.length) {
+      const n = readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      head += buf.subarray(0, n).toString('utf8');
+      const end = head.indexOf('\n---', 4);
+      if (end > 0) return parseSource(head.slice(0, end + 4), rel);
+    }
+    return parseSource(head, rel);
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -239,6 +250,26 @@ export class SourceStore {
 
   private rel(abs: string): string { return relative(this.root, abs).split(sep).join('/'); }
 
+  /** client → conversation → source ids, built on first use and kept current by ingest. */
+  private conversations?: Map<string, Map<string, Set<string>>>;
+
+  private byConversation(client: string, conversation: string): { client: string; id: string }[] {
+    if (!this.conversations) {
+      this.conversations = new Map();
+      for (const s of this.list()) if (s.conversation) this.noteConversation(s.client, s.conversation, s.id);
+    }
+    return [...(this.conversations.get(client)?.get(conversation) ?? [])].map((id) => ({ client, id }));
+  }
+
+  private noteConversation(client: string, conversation: string, id: string): void {
+    if (!this.conversations) return;
+    const byConv = this.conversations.get(client) ?? new Map<string, Set<string>>();
+    const ids = byConv.get(conversation) ?? new Set<string>();
+    ids.add(id);
+    byConv.set(conversation, ids);
+    this.conversations.set(client, byConv);
+  }
+
   /**
    * Store a conversation. Redacts every turn, then: new id → create; stored
    * turns are a prefix of the submitted ones → append the tail; otherwise the
@@ -272,9 +303,11 @@ export class SourceStore {
       }
       // A new file of a conversation already stored (resume, fork): find how much of it is a copy.
       let copiedTurns = old?.copiedTurns ?? 0;
-      if (!old && input.conversation) {
-        for (const other of this.list({ client: input.client })) {
-          if (other.conversation !== input.conversation || other.id === input.id) continue;
+      // Only a file whose id differs from its conversation can be a second file of one (an export's
+      // conversation IS its file), and only those are looked up — once per store, not per ingest.
+      if (!old && input.conversation && input.conversation !== input.id) {
+        for (const other of this.byConversation(input.client, input.conversation)) {
+          if (other.id === input.id) continue;
           const full = this.get(other.client, other.id);
           if (full) copiedTurns = Math.max(copiedTurns, commonPrefix(full.turns, turns));
         }
@@ -309,6 +342,7 @@ export class SourceStore {
       source.path = this.rel(abs);
       writeFileSync(tmp, serializeSource(source), 'utf8');
       renameSync(tmp, abs);
+      if (source.conversation) this.noteConversation(source.client, source.conversation, source.id);
       return { source, created: !old, added, replaced, grew: rel.grew, redactions: reds };
     });
   }

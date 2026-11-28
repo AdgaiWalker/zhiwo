@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   BASES, FACETS, LLM_CONFIG, Vault, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
-  embedConfigFromEnv, embedderFromEnv, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
+  embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 import {
-  backfillCommand, captureCommand, historyCommand, hookCapture, logCommand, processCommand, sourcesCommand, spawnWorker,
+  backfillCommand, captureCommand, historyCommand, hookCapture, importChatsCommand, logCommand, processCommand, readsCommand,
+  sourcesCommand,
+  spawnWorker,
 } from './ops.js';
 
 // node:sqlite prints an ExperimentalWarning on some Node versions. It goes to
@@ -25,7 +27,9 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
   zhiwo context [--client c] [--cwd dir]  预览会话开始时 AI 会看到什么
   zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
-  zhiwo recall <关键词> [--facet f] [--space s] [--context 场合]
+  zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]
+  zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）
+  zhiwo reads [--client c] [--since 日期] [--id id]   AI 读了你的什么
   zhiwo show <id>                    查看一条记录的依据、可信度和状态
   zhiwo inbox                        待你处理的：假设、冲突、依据变化
   zhiwo confirm <id>                 确认一条记录是对的（也用来放行被扣住的记录）
@@ -46,9 +50,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
   zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
+  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract]
+                                     导入 ChatGPT / Claude 官方数据导出的全部聊天记录（默认只存不抽取）
   zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun]
                                      从来源层抽取记录（需要 LLM）
-  zhiwo sources [list|show|rm|extract|park] [来源]   查看和管理来源层
+  zhiwo sources [list|show|search|rm|extract|park|share|unshare] [来源|关键词]   查看和管理来源层
 
 历史和审计：
   zhiwo history <id>                 一条记录的所有版本
@@ -108,6 +114,8 @@ async function main(argv: string[]): Promise<void> {
       source: { type: 'string' },
       limit: { type: 'string' },
       'max-tokens': { type: 'string' },
+      'as-of': { type: 'string' },
+      all: { type: 'boolean' },
       'include-backfill': { type: 'boolean' },
       security: { type: 'boolean' },
       id: { type: 'string' },
@@ -207,6 +215,16 @@ async function main(argv: string[]): Promise<void> {
       if (!q.query) fail('要找什么？zhiwo recall "关键词"');
       const vault = openVault(home);
       const policy = vault.policy(client);
+      if (o['as-of']) {
+        const at = new Date(String(o['as-of']).length <= 10 ? `${o['as-of']}T23:59:59Z` : String(o['as-of']));
+        if (Number.isNaN(at.getTime())) fail('--as-of 需要日期，例如 2026-03-01');
+        const d = await recallAsOf(vault, policy, q.query, at, { context: o.context, limit: 20, receipt: false, embedder: embedderFromEnv() });
+        if (!d.items.length) { console.log(`在 ${o['as-of']} 那时没有找到相关记录。`); return; }
+        const now = new Date();
+        console.log(`在 ${o['as-of']} 那时成立的记录：`);
+        for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);
+        return;
+      }
       const r = await hybridRecall(vault, q.query, servedFilter(policy, {
         facets: o.facet ? [o.facet] : undefined,
         spaces: o.space ? [o.space] : undefined,
@@ -217,6 +235,31 @@ async function main(argv: string[]): Promise<void> {
       if (!d.items.length) { console.log('没有找到。'); return; }
       const now = new Date();
       for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);
+      return;
+    }
+
+    case 'timeline': {
+      const topic = rest.join(' ').trim();
+      if (!topic) fail('zhiwo timeline <主题>');
+      const vault = openVault(home);
+      const d = await timeline(vault, vault.policy(client), topic, { context: o.context, receipt: false, embedder: embedderFromEnv() });
+      if (!d.items.length) { console.log('没有找到相关记录。'); return; }
+      const now = new Date();
+      for (const i of d.items) console.log(`${whenOf(i).slice(0, 10)}  ${renderItem(i, { max: 160, now }).slice(2)}  [${i.space}]`);
+      return;
+    }
+
+    case 'import-chats': {
+      const src = rest[0];
+      if (!src) fail('zhiwo import-chats <导出的 zip | 文件夹 | conversations.json> [--since 日期] [--dry-run] [--extract]');
+      const vault = openVault(home);
+      vault.via = 'import';
+      await importChatsCommand(vault, resolve(src), o, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'reads': {
+      readsCommand(openVault(home), o, (l = '') => console.log(l));
       return;
     }
 

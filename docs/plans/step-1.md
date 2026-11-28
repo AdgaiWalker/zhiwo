@@ -48,6 +48,15 @@ M1～M6 已完成，代码在 `packages/core/src/{sources,redact,transcripts,his
 
 和计划不同的地方：会话原文不加密、不设每日 token 上限（按你的决定）；Codex 没有会话结束事件，靠 30 分钟无新内容判断结束。
 
+## M9、M10 的结果（2026-11-29）
+
+| | 做了什么 | 怎么验证的 |
+| --- | --- | --- |
+| M9 | `zhiwo reads`（按客户端汇总 / 明细 / 某条记录被谁读过）和 MCP `explain_usage`；`recall --as-of`；`zhiwo timeline` 和 MCP `timeline`（顺着替代链）；MCP `lookup_source` 和 `zhiwo sources search`、`sources share / unshare` | 自动化测试，含 MCP 端到端；3000 份来源上全文查找 3.8 秒 |
+| M10 | `zhiwo import-chats`：zip / 文件夹 / 单个 JSON；ChatGPT（只取可见分支，拆分成多个文件的导出也认）和 Claude（两种字段写法、附件） | 按社区记录的格式做的样例和合成的 274 MB 导出（预览 2.8 秒、导入 6 秒、峰值约 170 MB、重复导入无变化）。没有真实导出包可验证 |
+
+做的过程中发现并修掉的：导入时每段新对话都要把所有已存的来源读一遍（为了找「同一对话的旧文件」），3000 段要十分钟以上；现在只在文件 id 和对话 id 不同时才找，且只建一次索引，列表也只读文件头。
+
 ## 目标
 
 做完第一步，应该能说出这句话：**装好 Zhiwo、接上 Claude Code 和 Codex，正常用一周，什么都不用手动记，打开新对话时 AI 已经知道这一周发生了什么，而且你能查到每一条是从哪次对话来的。**

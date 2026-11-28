@@ -216,6 +216,30 @@ redactions:
 
 token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词和已有记录」算，输出按 600～4000 算（推理模型的思考也算输出）。用真实的推理模型在 6 段样例对话上核对过：输入估算偏低约 14%，实际总量落在估算区间内。
 
+### 回看：那时候、时间线、原文
+
+- **那时候**（`recall --as-of`、MCP `recall` 的 `as_of`）：返回在那一天成立的记录——那天之前已经记下、那天还没被替代的。被撤回、忘掉、扣住的和假设永远不返回。内容取的是记录现在的文字；那天之后的手动修改不会倒回去（要看当时的文字用 `zhiwo history`）。
+- **时间线**（`zhiwo timeline`、MCP `timeline`）：一个主题的所有记录，按事情发生的时间（`event_date`，没有就用生效时间）从早到晚排，顺着替代关系把同一件事的新旧版本都带上，旧的标「已被替代」。
+- **查原文**（MCP `lookup_source`）：在原始对话里找原话，返回命中位置附近约 400 字的片段和出处（哪份对话、第几轮、谁说的）。来源默认的可见级别是 `derive`——原文只用来提炼、不提供给 AI——所以 AI 只能查到你用 `zhiwo sources share` 分享过的对话，并且仍受这个客户端能看的空间限制。你自己在命令行里用 `zhiwo sources search` 不受这些限制。
+
+这些读取都经过统一出口：客户端权限、可见级别、回执照常生效。
+
+### 导入官方数据导出
+
+| 导出 | 怎么拿到 | 存成的客户端 |
+| --- | --- | --- |
+| ChatGPT | 设置 → 数据控制 → 导出数据，邮件里下载 zip | `chatgpt` |
+| Claude | 设置 → 隐私 → 导出数据，邮件里下载 zip | `claude-ai` |
+
+`zhiwo import-chats` 接受 zip、解压后的文件夹或单个 `conversations.json`（大账号的 `conversations-0.json`、`-1` … 也认）。两家都没有公开格式说明，解析器兼容社区记录过的几种写法，认不出的对话跳过而不是报错：
+
+- **ChatGPT** 的对话是一棵树：编辑过的消息和重新生成的回答是分支。只取你最后看到的那条（从 `current_node` 往回走到根）；隐藏的系统消息、发给工具的调用、思考过程、图片都不存。
+- **Claude** 的附件里如果有提取出的文字，存成「粘贴的内容」，不算你说的话。
+
+导入的对话存在 `personal` 空间，标为已结束、默认只存不抽取（和回填一样，先 `--dry-run` 看看规模和 token 估算）。同一个账号以后再导出一次、再导入，只会追加有变化的部分。这些对话是你自己导出的，所以抽取时不按「不受信任的客户端」扣住，但内容检查照常进行。
+
+大文件逐段流式读取：实测一个 274 MB 的 3000 段对话导出，预览 2.8 秒、导入 6 秒，峰值内存约 170 MB。
+
 ## 修订历史和活动日志
 
 **修订历史**（`.zhiwo/history.sqlite`）：每条记录被修改、替代、确认、撤回、忘掉、扣住之前，旧版本的完整文件先存进历史，再改文件；存历史失败则不改文件。你手改或手删文件，下次读取时也会补记一版（标为 `hand-edit` / `hand-delete`）。`zhiwo history <id>` 查看，`zhiwo undo <id>` 回到上一版（也能恢复 `--hard` 删除的记录；撤销本身也可以再撤销）。撤销只改这一条记录，不会连带撤销它参与的替代关系。
@@ -234,6 +258,8 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `denied` | 客户端的操作被拒绝（不能写、不能确认、不能删除） |
 | `trust` / `capture-config` | 信任等级、采集开关的变更 |
 | `source-remove` | 删除了一份来源 |
+| `source-visibility` | 分享或取消分享一份来源的原文（分享算安全事件） |
+| `import-chats` | 导入了一个官方数据导出 |
 
 带 ⚠ 的是安全事件：`held`、`denied`、`trust`、`scan-hold`。`zhiwo log --security` 只看这些。
 
@@ -337,7 +363,10 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo context [--client c] [--cwd 目录] [--context 场合]` | 预览会话开始时 AI 会看到什么。不写回执 |
 | `zhiwo me` / `zhiwo now` | 分别预览「你是谁」和「当下」两部分 |
 | `zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--title t] [--supersedes id]` | 记一条。在 git 仓库里，`decision` / `convention` / `fact` 默认记到当前项目，其余默认 `personal` |
-| `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合]` | 查找 |
+| `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]` | 查找；`--as-of` 查那一天成立的记录（包括后来被替代的） |
+| `zhiwo timeline <主题>` | 一个主题随时间的变化：所有曾经成立过的记录，从早到晚，顺着替代关系把新旧版本连起来 |
+| `zhiwo reads [--client c] [--since 日期] [--id id] [--limit n]` | AI 读了你的什么。不带参数时按客户端汇总；`--client` 看某一个的明细（含当时给出的版本）；`--id` 看某条记录被谁读过 |
+| `zhiwo import-chats <导出 zip \| 文件夹 \| conversations.json> [--since 日期] [--dry-run] [--extract]` | 导入 ChatGPT / Claude 官方数据导出的全部聊天记录到来源层，默认只存不抽取 |
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
 | `zhiwo inbox` | 待你处理的：待放行（被扣住的）、假设、冲突、待复核 |
 | `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突、待复核和扣住状态 |
@@ -353,7 +382,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo capture [on\|off] [--project 项目]` | 查看或开关会话采集；显示每个工具最近一次采集的时间 |
 | `zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]` | 把磁盘上的历史会话存进来源层。默认最近 30 天、只存不抽取 |
 | `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens` |
-| `zhiwo sources [list\|show\|rm\|extract\|park] [来源]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`extract` / `park` 切换是否抽取 |
+| `zhiwo sources [list\|show\|search\|rm\|extract\|park\|share\|unshare] [来源\|关键词]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`search` 在原文里找（只在本机，不受可见级别限制）；`extract` / `park` 切换是否抽取；`share` / `unshare` 切换 AI 能否用 `lookup_source` 查到这份的原文 |
 | `zhiwo history <id>` | 一条记录的所有版本 |
 | `zhiwo undo <id> [--to 版本号]` | 回到上一版，或 `zhiwo history` 里列出的任意一版 |
 | `zhiwo log [--security] [--id id] [--limit n]` | 活动日志 |
@@ -369,7 +398,10 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | --- | --- | --- |
 | `get_me` | `context?` | `me.md` + 按维度整理的自我模型 |
 | `get_context` | `project?` `context?` | `now.md` + 当前项目的约定、决定、事实、笔记 + 最近 14 天的更新 |
-| `recall` | `query` `facets?` `spaces?` `context?` `limit?` | 关键词 + 语义查找 |
+| `recall` | `query` `facets?` `spaces?` `context?` `limit?` `as_of?` | 关键词 + 语义查找；`as_of` 查那一天成立的记录 |
+| `timeline` | `topic` `context?` | 一个主题随时间的变化，包括被替代的旧说法 |
+| `lookup_source` | `query` `limit?` | 在你分享出来的原始对话里找原文片段（见下方「查原文」） |
+| `explain_usage` | `limit?` | Zhiwo 最近交给这个客户端的记录：时间、工具、给了哪些 |
 | `remember` | `content` `facet` `basis?` `kind?` `quote?` `applies_to?` `event_date?` `space?` `title?` `tags?` `supersedes?` `visibility?` | 记一条。返回相似记录和冲突提示 |
 | `extract_memories` | `text` `space?` `date?` `dry_run?` | 把一段对话拆成多条并与已有记录比对。需要 LLM |
 | `reinforce` | `id` `quote?` `confirmed?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |

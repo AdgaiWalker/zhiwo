@@ -127,7 +127,8 @@ describe('mcp server over stdio', () => {
     try {
       expect(client.getInstructions()).toContain('Zhiwo');
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(['extract_memories', 'forget', 'get_context', 'get_me', 'recall', 'reinforce', 'remember']);
+      expect(tools).toEqual(['explain_usage', 'extract_memories', 'forget', 'get_context', 'get_me', 'lookup_source', 'recall',
+        'reinforce', 'remember', 'timeline']);
 
       const saved = await client.callTool({
         name: 'remember', arguments: { content: '写推特时喜欢用短句和反问', facet: 'voice' },
@@ -158,6 +159,17 @@ describe('mcp server over stdio', () => {
 
       const receipts = readFileSync(join(vault, '.zhiwo', 'receipts.jsonl'), 'utf8');
       expect(receipts).toContain('"tool":"recall"');
+
+      // M9: what was this client given, how did a topic change, original wording
+      const usage = JSON.stringify((await client.callTool({ name: 'explain_usage', arguments: {} })).content);
+      expect(usage).toContain('recall');
+      expect(usage).toContain('深夜提交代码');
+      const tl = JSON.stringify((await client.callTool({ name: 'timeline', arguments: { topic: '深夜提交代码' } })).content);
+      expect(tl).toMatch(/\d{4}-\d{2}-\d{2} {2}经常在深夜提交代码/);
+      const asOf = JSON.stringify((await client.callTool({ name: 'recall', arguments: { query: '深夜提交代码', as_of: '2000-01-01' } })).content);
+      expect(asOf).toContain('那时没有找到');
+      const src = JSON.stringify((await client.callTool({ name: 'lookup_source', arguments: { query: '深夜' } })).content);
+      expect(src).toContain('没有找到');
     } finally {
       await client.close();
     }

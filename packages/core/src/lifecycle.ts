@@ -106,3 +106,15 @@ export function appliesIn(appliesTo: string[], context: string | undefined): boo
   if (!appliesTo.length || !context) return true;
   return appliesTo.some((a) => context === a || context.startsWith(`${a}/`) || a.startsWith(`${context}/`));
 }
+
+/**
+ * Whether a record held at time `at`: it existed and was believed then, and had
+ * not yet been replaced. Retracted, forgotten and held records never qualify —
+ * they were wrong or withdrawn, not merely old.
+ */
+export function wasValidAt(item: Item, at: Date): boolean {
+  if (item.heldFor || (item.status !== 'active' && item.status !== 'superseded')) return false;
+  const from = Date.parse(item.validFrom ?? item.created);
+  if (Number.isFinite(from) && from > at.getTime()) return false;
+  return !item.validTo || Date.parse(item.validTo) > at.getTime();
+}

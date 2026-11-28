@@ -11,9 +11,9 @@
 | A2 | **已完成**：Claude Code / Codex 钩子 → 队列 → 后台 `zhiwo process` | 最大的缺口。现在只能靠 AI 想起来调用工具 | `packages/commonly-hooks/`（Claude Code / Codex / Cursor 钩子 + outbox，约 2100 行，零依赖） | A1 |
 | A3 | **已完成**：`.zhiwo/ops.sqlite`，按窗口记进度和提示词版本 | 采集后自动抽取必须可恢复、可重跑，不能重复写 | 旧项目审计里的 durable operation 设计；`capture_extraction_windows` 表的思路 | A1 |
 | A4 | **已完成**：`history.sqlite`、`rev`、`zhiwo history` / `undo`、回执记 `id@rev` | 现在原地修改不留痕迹，无法回答「AI 当时看到的是什么」，也无法撤销 | `memory_revisions` 表、`recall_events` 里按修订记录的做法 | 无 |
-| A5 | **查看 AI 看了什么**：`zhiwo receipts`（按时间、按客户端）和 MCP 的 `explain_usage` | 回执已经在记，只差入口。「用户决定什么可见」要能核对 | `explain_memory_usage`、`TracePage.tsx` 的展示逻辑 | A4 更准，但可先做 |
-| A6 | **时间点查询**：`recall(as_of=日期)` 和 `timeline(主题)` | 生效 / 失效时间已经在数据里，只差查询入口 | `recall_as_of` | A4（原地修改的历史靠它） |
-| A7 | **查原文片段**：`lookup_source`，返回命中位置附近的窗口和出处 | 需要原话时用；这是唯一「像 RAG」的地方，单独成工具 | `get_source_window`、`list_sources`；`serving.ts` 的窗口逻辑已经搬了 | A1 |
+| A5 | **已完成**：`zhiwo reads`、MCP `explain_usage`；回执里有当时给出的版本 | 回执已经在记，只差入口。「用户决定什么可见」要能核对 | `explain_memory_usage`、`TracePage.tsx` 的展示逻辑 | A4 更准，但可先做 |
+| A6 | **已完成**：`recall --as-of`、`zhiwo timeline` / MCP `timeline` | 生效 / 失效时间已经在数据里，只差查询入口 | `recall_as_of` | A4（原地修改的历史靠它） |
+| A7 | **已完成**：MCP `lookup_source`（只查分享过的对话）、`zhiwo sources search` | 需要原话时用；这是唯一「像 RAG」的地方，单独成工具 | `get_source_window`、`list_sources`；`serving.ts` 的窗口逻辑已经搬了 | A1 |
 | A8 | **向量存储换成 `sqlite-vec`**（见下方评估）：向量放进 SQLite 的向量表，由扩展做最近邻查询；仍是可删可重建的缓存。同时把「全文索引」和「向量存储」各收成一个接口 | 现在每次查询逐条取向量再用 JS 比对，记录到几万条会变慢；给原始来源建向量后会到几十万条，撑不住 | 无（新写）；旧项目 `embeddingConfigService.ts` 的「维度锁定」思路可参考 | 给 A1 的原文建向量之前必须完成 |
 | A9 | **已完成**：`activity.jsonl`、`zhiwo log [--security]` | 现在只有 AI 的读取和 MCP 写入有记录；命令行操作、改信任等级、手改文件都不留痕迹 | 旧项目的 `auditService.ts`、`AuditPage.tsx`；与 A4 的修订历史共用「谁在什么时候改了什么」 | 和 A4 一起做 |
 
@@ -36,7 +36,7 @@
 | E1 | **已完成**：`SourceStore.ingest`，按会话文件名幂等，只追加 | 通道会很多，落点只能有一个 | `captureIngressService.ts` 的入口思路 | A1 |
 | E2 | **已完成**：`zhiwo backfill`，默认 30 天、只存不抽取 | 把装 Zhiwo 之前的历史也补进来，全是原文 | `captureService.ts` 的 JSONL 解析 | A1 |
 | E3 | **`checkpoint` 工具 + HTTP 入口**（`POST /v1/ingest`、`GET /v1/context`） | 网页端和个人 agent 只能靠模型主动提交；自建 bot 没有 MCP | 旧项目的 `checkpoint` 工具 | B1 |
-| E4 | **官方导出的导入器**：ChatGPT、Claude，之后 Grok、Gemini | 网页端全部历史的原文，可靠 | 无（新写） | A1 |
+| E4 | **已完成**：`zhiwo import-chats`：ChatGPT、Claude（Grok、Gemini 未做） | 网页端全部历史的原文，可靠 | 无（新写） | A1 |
 | E5 | **个人 agent 的技能和常驻指令模板**：Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包 | 这类 agent 常驻且能定时执行，写入不再靠模型临时想起来 | 无（新写） | E3 |
 | E6 | **日志代理**：OpenAI 兼容的本地代理，转发时记录对话 | 自建 bot 和所有能改接口地址的客户端，原文 | 无（新写） | A1 |
 | E7 | **浏览器扩展**：读网页端对话页面发给本机，也能注入上下文 | 网页端实时原文；覆盖不支持 connector 的产品 | 无（新写） | E3 |

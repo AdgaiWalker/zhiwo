@@ -51,6 +51,9 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   the file; any new mutation must go through `write` (with an action name) and log to the activity log.
 - **Hooks only enqueue.** A capture hook writes `.zhiwo/queue/` and spawns a detached `zhiwo process`; parsing
   and extraction never run inside the hook. One worker at a time (`process.lock`, liveness-based).
+- **Sources are not handed out verbatim unless shared.** `lookup_source` returns only sources with
+  visibility `agents`/`public` (set by `zhiwo sources share`), within the client's spaces. Every other
+  look-back (`as_of`, `timeline`) still goes through `deliver()` with a lifecycle mode.
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -65,7 +68,8 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
   Kernel (`delivery.ts`), write-side defences (`guard.ts`), the vault write lock (`lock.ts`), the sources layer (`sources.ts`, `redact.ts`,
   `transcripts.ts`), revision history and activity log (`history.ts`), the processing pipeline (`pipeline.ts`),
-  capture queue (`capture.ts`) and backfill (`backfill.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
+  capture queue (`capture.ts`), backfill (`backfill.ts`), looking back — receipts, as-of, timeline, source
+  lookup (`time.ts`) — and official export import (`exports.ts`, `zip.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
   `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
   import services).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
@@ -75,7 +79,8 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   `extract_memories`, `reinforce`, `forget`.
 - `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
   `confirm`, `retract`, `forget`, `trust`, `scan`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
-  `capture`, `backfill`, `process`, `sources`, `history`, `undo`, `log`, `hook capture`,
+  `capture`, `backfill`, `process`, `sources`, `history`, `undo`, `log`, `hook capture`, `reads`, `timeline`,
+  `import-chats`,
   `hook session-start`.
 
 ## Commands
