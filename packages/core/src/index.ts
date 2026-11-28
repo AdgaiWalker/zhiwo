@@ -14,6 +14,7 @@ export * from './redact.js';
 export * from './sources.js';
 export * from './transcripts.js';
 export * from './lock.js';
+export * from './layout.js';
 export * from './history.js';
 export * from './pipeline.js';
 export * from './capture.js';

@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Hit, SearchFilter } from './index-db.js';
 import type { Embedder } from './lib/embedClient.js';
 import type { Item } from './types.js';
 import type { RememberInput, RememberResult, Vault } from './vault.js';
+import { statePath } from './layout.js';
 
 /**
  * The vector lane. Markdown stays the source of truth; vectors are a second
@@ -144,7 +145,7 @@ export class VectorCache {
   }
 
   static for(vault: Vault): VectorCache {
-    return new VectorCache(join(vault.root, '.zhiwo', 'vectors.sqlite'));
+    return new VectorCache(statePath(vault.root, 'vectors.sqlite'));
   }
 
   close(): void { this.db.close(); }

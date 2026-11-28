@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault, statePath } from '@zhiwo/core';
 import type { Opts, Out } from './command.js';
 
 /**
@@ -198,7 +198,7 @@ export function renderExport(vault: Vault, kind: ExportKind, client: string, opt
 
 interface SyncTarget { kind: ExportKind; path: string; client: string; limit?: number; hash?: string; at?: string }
 const hashOf = (t: string) => createHash('sha256').update(t).digest('hex').slice(0, 16);
-const syncFile = (vault: Vault) => join(vault.root, '.zhiwo', 'exports.json');
+const syncFile = (vault: Vault) => statePath(vault.root, 'exports.json');
 function readTargets(vault: Vault): SyncTarget[] {
   try { return (JSON.parse(readFileSync(syncFile(vault), 'utf8')) as { targets: SyncTarget[] }).targets ?? []; } catch { return []; }
 }

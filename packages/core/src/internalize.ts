@@ -1,6 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
 import { extractArray, type LlmCall } from './extract.js';
 import { completeJSON, isLlmConfigured } from './lib/llmClient.js';
 import type { Embedder } from './lib/embedClient.js';
@@ -9,6 +8,7 @@ import type { Source } from './sources.js';
 import { SELF_FACETS, type Facet, type Item } from './types.js';
 import type { Vault } from './vault.js';
 import { TRAIT_MIN_CONVERSATIONS } from './lifecycle.js';
+import { statePath } from './layout.js';
 
 /**
  * Internalizing a history (docs/internalize.md): choose which conversations are
@@ -132,7 +132,7 @@ export interface ConsolidateResult {
 
 interface ConsolidateState { [facet: string]: { signature: string; at: string } }
 
-function stateFile(vault: Vault): string { return join(vault.root, '.zhiwo', 'consolidate.json'); }
+function stateFile(vault: Vault): string { return statePath(vault.root, 'consolidate.json'); }
 function readState(vault: Vault): ConsolidateState {
   try { return JSON.parse(readFileSync(stateFile(vault), 'utf8')) as ConsolidateState; } catch { return {}; }
 }

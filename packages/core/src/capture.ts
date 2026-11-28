@@ -7,6 +7,7 @@ import {
   TRANSCRIPT_CLIENTS, findCodexSession, parseTranscript, type TranscriptClient,
 } from './transcripts.js';
 import type { Vault } from './vault.js';
+import { statePath } from './layout.js';
 
 /**
  * Session capture (plan step 1, M4).
@@ -42,7 +43,7 @@ export function failedCaptures(root: string): string[] {
   }
 }
 
-const queueDir = (root: string) => join(root, '.zhiwo', 'queue');
+const queueDir = (root: string) => statePath(root, 'queue');
 
 export function isCaptureClient(v: unknown): v is TranscriptClient {
   return typeof v === 'string' && (TRANSCRIPT_CLIENTS as readonly string[]).includes(v);

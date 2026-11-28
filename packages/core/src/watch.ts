@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exportFiles } from './exports.js';
+import { statePath } from './layout.js';
 
 /**
  * Noticing new data exports in a folder (Downloads, a Drive-synced Takeout
@@ -51,7 +52,7 @@ export class WatchState {
   constructor(private readonly file: string) {
     try { this.seen = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>; } catch { this.seen = {}; }
   }
-  static for(root: string): WatchState { return new WatchState(join(root, '.zhiwo', 'watch.json')); }
+  static for(root: string): WatchState { return new WatchState(statePath(root, 'watch.json')); }
   isNew(e: Pick<FoundExport, 'path' | 'stamp'>): boolean { return this.seen[e.path] !== e.stamp; }
   mark(e: FoundExport): void {
     this.seen[e.path] = e.stamp;

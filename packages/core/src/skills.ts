@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { buildSkillMd, parseSkillMd, scanForInjection, slugify, type ParsedSkillMd } from './lib/skillMd.js';
 import { withFileLock } from './lock.js';
 import type { Vault } from './vault.js';
+import { writeLockPath } from './layout.js';
 
 /**
  * The skill library (roadmap C1): how the user does things, as Agent Skills
@@ -113,7 +114,7 @@ export class SkillStore {
    * proposes it. Returns the stored skill.
    */
   /** Every write holds the vault write lock (re-entrant): another process may be approving or proposing. */
-  private locked<T>(fn: () => T): T { return withFileLock(join(this.vault.root, '.zhiwo', 'write.lock'), fn); }
+  private locked<T>(fn: () => T): T { return withFileLock(writeLockPath(this.vault.root), fn); }
 
   save(text: string, by: string): Skill { return this.locked(() => this.saveUnlocked(text, by)); }
 

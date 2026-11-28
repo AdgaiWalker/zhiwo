@@ -23,6 +23,7 @@ import {
   type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Stability,
   type Visibility,
 } from './types.js';
+import { statePath, writeLockPath, STATE_DIR } from './layout.js';
 
 export function defaultHome(): string {
   const env = process.env.ZHIWO_HOME;
@@ -198,13 +199,13 @@ export class Vault {
 
   private constructor(readonly root: string) {
     protectSecrets(root);
-    loadEnvFile(join(root, '.zhiwo', '.env'));
-    this.history = new History(join(root, '.zhiwo', 'history.sqlite'));
+    loadEnvFile(statePath(root, '.env'));
+    this.history = new History(statePath(root, 'history.sqlite'));
     this.sources = new SourceStore(root);
     this.index = new VaultIndex(
       root,
-      join(root, '.zhiwo', 'index.sqlite'),
-      (fn, opts) => withFileLock(join(root, '.zhiwo', 'write.lock'), fn, opts),
+      statePath(root, 'index.sqlite'),
+      (fn, opts) => withFileLock(writeLockPath(root), fn, opts),
       (previous, rel, removed) => {
         // A file changed or vanished outside Zhiwo: keep the version we last knew.
         this.history.record({
@@ -230,7 +231,7 @@ export class Vault {
       atomicWrite(p, text);
       created.push(rel);
     };
-    for (const dir of ['spaces/personal', 'spaces/work', 'spaces/projects', '.zhiwo']) {
+    for (const dir of ['spaces/personal', 'spaces/work', 'spaces/projects', STATE_DIR]) {
       mkdirSync(join(root, dir), { recursive: true });
     }
     put('me.md', ME_TEMPLATE);
@@ -314,12 +315,12 @@ export class Vault {
   /** Append to the activity log. Never throws: logging must not break a write that already happened. */
   activity(a: Omit<Activity, 'ts' | 'actor' | 'via'> & { actor?: string; via?: string }): void {
     try {
-      appendActivity(join(this.root, '.zhiwo', 'activity.jsonl'), { actor: this.actor, via: this.via, ...a });
+      appendActivity(statePath(this.root, 'activity.jsonl'), { actor: this.actor, via: this.via, ...a });
     } catch { /* see above */ }
   }
 
   readActivity(filter: { security?: boolean; id?: string; limit?: number; since?: string } = {}): Activity[] {
-    return readActivity(join(this.root, '.zhiwo', 'activity.jsonl'), filter);
+    return readActivity(statePath(this.root, 'activity.jsonl'), filter);
   }
 
   /**
@@ -327,7 +328,7 @@ export class Vault {
    * goes through this, and reads the record afresh inside it.
    */
   private locked<T>(fn: () => T): T {
-    return withFileLock(join(this.root, '.zhiwo', 'write.lock'), fn);
+    return withFileLock(writeLockPath(this.root), fn);
   }
 
   // Config and client policy live in config.ts; here they get the write lock and the activity log.
@@ -778,7 +779,7 @@ export class Vault {
 
   receipt(r: Omit<Receipt, 'ts'>): void {
     try {
-      appendFileSync(join(this.root, '.zhiwo', 'receipts.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...r })}\n`);
+      appendFileSync(statePath(this.root, 'receipts.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...r })}\n`);
     } catch { /* receipts are best-effort */ }
   }
 }

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { atomicWrite } from './fsutil.js';
 import { resolvePermissions, type ClientConfig } from './guard.js';
 import type { ClientPolicy } from './types.js';
+import { statePath } from './layout.js';
 
 /**
  * `.zhiwo/config.json`: who may read and write what (client policies, trust)
@@ -35,7 +35,7 @@ export const DEFAULT_CONFIG: VaultConfig = {
   defaultPolicy: { spaces: ['*'], facets: ['*'], write: true },
 };
 
-export const configPath = (root: string): string => join(root, '.zhiwo', 'config.json');
+export const configPath = (root: string): string => statePath(root, 'config.json');
 
 /** The config as stored, with defaults filled in. An unreadable file reads as the defaults (`zhiwo doctor` reports it). */
 export function readConfig(root: string): VaultConfig {

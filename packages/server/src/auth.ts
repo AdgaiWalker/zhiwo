@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { statePath } from '@zhiwo/core';
 
 /**
  * Credentials for the HTTP server (`zhiwo serve`), in `.zhiwo/auth.sqlite`.
@@ -62,8 +62,8 @@ export class AuthStore {
   private readonly db: DatabaseSync;
 
   constructor(root: string) {
-    mkdirSync(join(root, '.zhiwo'), { recursive: true });
-    this.db = new DatabaseSync(join(root, '.zhiwo', 'auth.sqlite'));
+    mkdirSync(statePath(root), { recursive: true });
+    this.db = new DatabaseSync(statePath(root, 'auth.sqlite'));
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(`

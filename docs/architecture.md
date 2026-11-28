@@ -26,7 +26,7 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 0 基础 | `types` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 0 基础 | `types` `layout` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
 | 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` `config` | 记录和来源怎么读写、怎么判断成立 |
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
@@ -48,13 +48,14 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | 一条记录现在能不能交给这个客户端（策略、成立性、场合） | `refusal()`（`delivery.ts`） | `deliver()`；需要先挑出 N 条能交付的候选的调用方（`recall()`） |
 | 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
 | 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
+| `.zhiwo/` 这个目录名、写锁的路径 | `statePath()` / `writeLockPath()`（`layout.ts`） | 所有读写状态文件的模块 |
 | 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`） | `Vault.policy` / `setTrust` / `setCapture` |
 | 先写临时文件再改名的原子写入 | `atomicWrite()`（`fsutil.ts`） | 记录、来源、采集队列、配置 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
 | `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |
 | 命令行选项 | `FLAGS`（`cli/command.ts`） | 所有命令 |
 
-前五行、`config.json` 的位置、`atomicWrite`、`cleanConversationId` 和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
+前五行、状态目录名、写锁路径、`config.json` 的位置、`atomicWrite`、`cleanConversationId` 和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
 
 ## 状态归谁管
 
@@ -95,6 +96,6 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | 一条写入路径 | 走 `Vault.remember` / `extract`，不可信的调用方必须传 `heldFor` |
 | 一种对话导出格式 | `core/exports.ts` 里加解析函数 |
 | 一个要接入的工具 | `cli/connect.ts` 加一个 target；会话文件解析加在 `core/transcripts.ts` |
-| `.zhiwo/` 下的一个新文件 | 先在上面的表里写清归属和能否重建，再写代码 |
+| `.zhiwo/` 下的一个新文件 | 先在上面的表里写清归属和能否重建，再写代码；路径用 `statePath(root, '文件名')` |
 
 治理的进度、任务池和等你定的事在 [plans/entropy-progress.md](plans/entropy-progress.md)。

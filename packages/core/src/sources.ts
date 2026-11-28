@@ -9,6 +9,7 @@ import { withFileLock } from './lock.js';
 import { parseFrontmatter } from './markdown.js';
 import { mergeRedactions, redact, type Redaction } from './redact.js';
 import { isVisibility, type Visibility } from './types.js';
+import { writeLockPath } from './layout.js';
 
 /**
  * The sources layer (L0, plan step 1 M1): what was actually said, kept apart
@@ -230,7 +231,7 @@ export class SourceStore {
   constructor(private readonly root: string) {}
 
   private lock<T>(fn: () => T): T {
-    return withFileLock(join(this.root, '.zhiwo', 'write.lock'), fn);
+    return withFileLock(writeLockPath(this.root), fn);
   }
 
   private dir(): string { return join(this.root, 'sources'); }

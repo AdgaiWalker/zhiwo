@@ -11,6 +11,7 @@ import type { ClientPolicy, Item } from './types.js';
 import type { Vault } from './vault.js';
 import { withFileLock } from './lock.js';
 import { nameSlug } from './skills.js';
+import { writeLockPath } from './layout.js';
 
 /**
  * Entities and pages (roadmap C2): the people, projects, tools and places the
@@ -69,7 +70,7 @@ export class EntityStore {
     return this.list().find((e) => [e.name, ...e.aliases].some((a) => a.toLowerCase() === n)) ?? null;
   }
 
-  private locked<T>(fn: () => T): T { return withFileLock(join(this.vault.root, '.zhiwo', 'write.lock'), fn); }
+  private locked<T>(fn: () => T): T { return withFileLock(writeLockPath(this.vault.root), fn); }
 
   save(input: { name: string; kind?: EntityKind; aliases?: string[]; notes?: string }): Entity {
     return this.locked(() => this.saveUnlocked(input));

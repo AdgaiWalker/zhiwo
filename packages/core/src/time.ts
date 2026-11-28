@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { deliver, policyCoversSpace, type Delivery } from './delivery.js';
 import type { Embedder } from './lib/embedClient.js';
 import { hybridRecall } from './semantic.js';
@@ -7,6 +6,7 @@ import { SERVABLE, type ClientPolicy, type Item } from './types.js';
 import type { Receipt, Vault } from './vault.js';
 import { servedFilter } from './compile.js';
 import type { Source, TurnRole } from './sources.js';
+import { statePath } from './layout.js';
 
 /**
  * Looking back (plan step 1, M9; backlog A5–A7):
@@ -34,7 +34,7 @@ export interface ReceiptFilter {
 /** Newest first. Malformed lines are skipped. */
 export function readReceipts(vault: Vault, filter: ReceiptFilter = {}): Receipt[] {
   let text = '';
-  try { text = readFileSync(join(vault.root, '.zhiwo', 'receipts.jsonl'), 'utf8'); } catch { return []; }
+  try { text = readFileSync(statePath(vault.root, 'receipts.jsonl'), 'utf8'); } catch { return []; }
   const out: Receipt[] = [];
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0 && out.length < (filter.limit ?? 100); i -= 1) {

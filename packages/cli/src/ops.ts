@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
   internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
-  type TranscriptClient,
+  type TranscriptClient, statePath,
 } from '@zhiwo/core';
 import type { Opts, Out } from './command.js';
 import { syncExports } from './remote.js';
@@ -183,7 +182,7 @@ export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<v
   // last looked at the queue but before it let go of the lock, so after releasing, look again
   // and take another turn if something is waiting and nobody else picked it up.
   for (let turn = 0; turn < 5; turn += 1) {
-    const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
+    const release = tryLock(statePath(vault.root, 'process.lock'));
     if (!release) { if (turn === 0) say('另一个 zhiwo process 正在运行。'); return; }
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -385,7 +384,7 @@ export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promi
     if (o['dry-run']) { out('\n预览，没有读取任何对话。去掉 --dry-run 执行；--budget <token 数> 限制花费。'); return; }
   }
   if (!isLlmConfigured()) { out('没有配置 LLM，无法消化。见 zhiwo status。'); return; }
-  const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
+  const release = tryLock(statePath(vault.root, 'process.lock'));
   if (!release) { out('另一个整理进程正在运行，稍后再试。'); return; }
   try {
     let windows = 0;

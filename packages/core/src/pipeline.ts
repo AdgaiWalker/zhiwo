@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { estimateTokens } from './delivery.js';
 import { buildExtractionPrompt, extract, type LlmCall } from './extract.js';
@@ -8,6 +8,7 @@ import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, LlmNotConfiguredError } from './lib/llmClient.js';
 import { renderForExtraction, windowsOf, type Source, type Window } from './sources.js';
 import type { Vault } from './vault.js';
+import { statePath } from './layout.js';
 
 /**
  * The processing pipeline (plan step 1, M3).
@@ -81,7 +82,7 @@ export class OpsStore {
       );`);
   }
 
-  static for(vault: Vault): OpsStore { return new OpsStore(join(vault.root, '.zhiwo', 'ops.sqlite')); }
+  static for(vault: Vault): OpsStore { return new OpsStore(statePath(vault.root, 'ops.sqlite')); }
 
   close(): void { this.db.close(); }
 

@@ -1,0 +1,19 @@
+import { join } from 'node:path';
+
+/**
+ * Where Zhiwo keeps everything that is not the user's Markdown: indexes,
+ * caches, logs, locks, config. The directory name is decided here and nowhere
+ * else; what each file in it is, and which module owns it, is listed in
+ * docs/architecture.md ("状态归谁管").
+ */
+export const STATE_DIR = '.zhiwo';
+
+/** Path of a state file or directory: `statePath(root, 'index.sqlite')`, `statePath(root, 'queue', 'failed')`. */
+export function statePath(root: string, ...parts: string[]): string {
+  return join(root, STATE_DIR, ...parts);
+}
+
+/** The lock every mutation of the vault holds (see lock.ts). One path, so every writer contends on the same file. */
+export function writeLockPath(root: string): string {
+  return statePath(root, 'write.lock');
+}
