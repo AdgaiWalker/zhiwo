@@ -9,7 +9,8 @@ user is (voice, behavior, knowledge, thinking, preferences, people), what they a
 project's conventions and decisions — and hands a compiled version to AI tools at session start.
 It is deliberately **not** a RAG knowledge base. Design: [docs/design.md](docs/design.md); memory model:
 [docs/memory-architecture.md](docs/memory-architecture.md) (read it before touching `packages/core`); what is
-next and why: [docs/backlog.md](docs/backlog.md).
+next and why: [docs/backlog.md](docs/backlog.md); clients and capture channels:
+[docs/integrations.md](docs/integrations.md).
 Porting notes from the predecessor (the author's private project Rememly): [docs/history/rememly-porting-notes.md](docs/history/rememly-porting-notes.md).
 
 ## Invariants

@@ -26,6 +26,21 @@
 | B4 | **按客户端发 token**，绑定可见的空间和维度 | 现在权限按客户端名字配置，本地够用，远程必须有凭据 | `cm_*` token 只存哈希的做法 | B1 |
 | B5 | **导出给 agent 的文件**：生成并同步 `USER.md` / `SOUL.md` / 自定义指令文本 | 不支持 MCP 的地方也能用 | 无（新写） | 无 |
 
+## E. 接入与写入通道（详见 [integrations.md](integrations.md)）
+
+和 A、B 两组交叉：E1 是 A1 的一部分，E3 依赖 B1。
+
+| # | 做什么 | 为什么 | 旧项目里可搬的 | 依赖 |
+| --- | --- | --- | --- | --- |
+| E1 | **统一入口**：所有通道把内容变成同一种来源信封，带通道、客户端、保真度（原文 / 转述），按来源 id 幂等 | 通道会很多，落点只能有一个 | `captureIngressService.ts` 的入口思路 | A1 |
+| E2 | **本地会话文件回填**：扫描 Claude Code、Codex 留在磁盘上的历史会话 | 把装 Zhiwo 之前的历史也补进来，全是原文 | `captureService.ts` 的 JSONL 解析 | A1 |
+| E3 | **`checkpoint` 工具 + HTTP 入口**（`POST /v1/ingest`、`GET /v1/context`） | 网页端和个人 agent 只能靠模型主动提交；自建 bot 没有 MCP | 旧项目的 `checkpoint` 工具 | B1 |
+| E4 | **官方导出的导入器**：ChatGPT、Claude，之后 Grok、Gemini | 网页端全部历史的原文，可靠 | 无（新写） | A1 |
+| E5 | **个人 agent 的技能和常驻指令模板**：Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包 | 这类 agent 常驻且能定时执行，写入不再靠模型临时想起来 | 无（新写） | E3 |
+| E6 | **日志代理**：OpenAI 兼容的本地代理，转发时记录对话 | 自建 bot 和所有能改接口地址的客户端，原文 | 无（新写） | A1 |
+| E7 | **浏览器扩展**：读网页端对话页面发给本机，也能注入上下文 | 网页端实时原文；覆盖不支持 connector 的产品 | 无（新写） | E3 |
+| E8 | **`zhiwo connect` 扩充**：更多本地 MCP 客户端；远程 connector 的接入向导 | 接入要一条命令 | `clientConfigs.ts`、`connectToolCatalog.ts` | B1 |
+
 ## C. 自我模型：让它真的「了解你」
 
 | # | 做什么 | 为什么 | 旧项目里可搬的 | 依赖 |
