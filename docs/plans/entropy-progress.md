@@ -3,19 +3,28 @@
 目标：每条规则只有一个实现、模块边界清楚、规则由测试守住，让多个 agent 能同时改而不互相踩。
 地图见 [../architecture.md](../architecture.md)。工作在分支 `refactor/entropy`（独立 worktree）上，每批一个 commit。
 
-基线：e0f8675，429 个测试。当前：456 个测试，全部通过。
+基线：e0f8675，429 个测试。当前：458 个测试，全部通过。
 
 ## 已完成
 
 | 批 | commit | 做了什么 |
 | --- | --- | --- |
 | 1 | 441dcf9 | server 的 `index.ts` 只做导出，MCP 工具定义移到 `mcp.ts`，消掉 `index ↔ http` 循环 |
-| 2 | 1ceafdc | `recall()`、`defaultSpaceFor()`、`projectFromSlug()`、`parseAsOf()`、`policyCoversSpace()`：原来在 CLI / MCP / HTTP 各写一遍。CLI 的 `recall` 因此多了实体别名这一步（之前只有 MCP 有） |
+| 2 | 1ceafdc | `recall()`、`defaultSpaceFor()`、`projectFromSlug()`、`parseAsOf()`、`policyCoversSpace()`：原来在 CLI / MCP / HTTP 各写一遍。行为变化见下方「行为变化」 |
 | 3 | 8da2555 | CLI：800 行 `switch` 换成命令注册表，命令按组放进 `commands/*.ts`；选项类型从三份定义并成 `FLAGS` 一份；CLI 自身路径只在 `selfLaunch()` 计算 |
 | 4 | 65d61e4 | `test/architecture.test.ts`：包依赖方向、无循环、规则单一归属、文档契约；开启 `noUnusedLocals`；补上检查当场发现的缺口（`me`/`now` 不在 `--help`、6 个环境变量没有文档、「已安装的工具」判断了两遍） |
 | 5 | 8199eeb | 架构地图、本文件、AGENTS.md 的 Layout 更新 |
 | 6 | aa21f0b | `server/http.ts` 的 OAuth 端点拆到 `oauth.ts`（自带状态，对外只有 `handle()` 和 `sweep()`），共用的请求读写放 `httpUtil.ts`；`mcp.ts` 的读取权限判断统一成一种 |
-| 7 | — | 删掉 CLI 里没有调用方的 `readStdinSync` |
+| 7 | c2523d7 | 删掉 CLI 里没有调用方的 `readStdinSync` |
+| 8 | babe4f7 | 客户端给的对话 id 只在 `cleanConversationId()` 清洗（原来 checkpoint、接入 API、代理各一份正则） |
+| 9 | 本次 | 按独立复审的意见加固架构测试：命令表改为加载真实模块、`import` 不再被 `import-chats` 冒充、识别双引号和动态 import、检查每组命令都被 `bin.ts` 分发；每条都用故意违规验证过会失败 |
+
+## 行为变化
+
+其余都是原样搬移（独立复审用新旧两个构建跑了 236 次命令对比，只差新增的 `zhiwo me | now` 帮助行；MCP `recall` 的输出和回执在 4 种客户端策略、13 种查询下逐字节相同）。有意改变的只有：
+
+1. **CLI `recall` 和只读 `search` 现在也带实体别名**。之前只有 MCP `recall` 会把「用了同一实体另一个名字的记录」加进结果。候选上限因此从 N 条变成最多 2N 条（N 条检索结果 + N 条别名记录），篇幅预算不变。别名记录同样经过客户端策略和 `deliver()`，复审用 `vault` / `derive` 可见级别、被扣下的、假设状态的记录和受限客户端验证过没有多给。
+2. **只有空白的查询直接返回空**，不再写回执，也不再拿空字符串去请求嵌入接口。带 `as_of` 的路径没变。
 
 ## 任务池
 
@@ -30,6 +39,7 @@
 | T6 | `catch {` 审查：`core` 里正被主分支改动的 12 个文件还没看（约 35 处） | 等主分支 |
 | T8 | `core/src/index.ts` 用 `export *` 导出所有模块的所有符号，约 150 个符号在自己文件之外没有任何使用方（另有约 30 个只有测试在用）。给 core 定一份明确的公开接口，其余改为模块内部 | 可做；要先定哪些算公开（见 D5） |
 | T9 | `server/mcp.ts` 的 `createServer` 是一个 490 行的函数，登记 16 个工具。再长的话按「读 / 写 / 技能」拆成几个登记函数 | 暂不做，超过 600 行再拆 |
+| T10 | 复审顺带看到的旧问题（改动前就有）：MCP `recall` 在 `limit: 1` 时可能答「没有找到」，尽管有可交付的记录。推测是候选先按 `limit` 截断，再被 `deliver()` 的成立性或场合过滤掉，名额没有补上。我用简单数据没复现出来，需要拿复审的数据再查 | 可做，未开始 |
 | T7 | MCP 服务器版本号 `0.1.0` 写死在 `mcp.ts`，和 `package.json` 各一份。发布前改成读 `package.json` | 发布时做 |
 
 已审查、不需要改的：`cli`、`server`、`dsh-plugin` 和 `core` 其余文件里的 53 处 `catch {`，都是有意的容错（可选文件不存在、工具正在写的半行 JSON、钩子不能打断宿主）。

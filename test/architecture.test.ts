@@ -5,30 +5,39 @@
  * same commit and say why — see docs/architecture.md.
  */
 import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, normalize, relative } from 'node:path';
+import { dirname, join, normalize, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
+/** Repo-relative paths always use `/`, whatever the platform. */
+const posix = (p: string) => p.split(sep).join('/');
 
 /** Non-test source files of a package, relative to the repo root. */
 function sources(pkg: string): string[] {
   const dir = join(ROOT, 'packages', pkg, 'src');
   return (readdirSync(dir, { recursive: true }) as string[])
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'))
-    .map((f) => join('packages', pkg, 'src', f));
+    .map((f) => posix(join('packages', pkg, 'src', f)));
 }
 
 const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin'] as const;
 const ALL = PACKAGES.flatMap(sources);
 
-/** Every import/export-from specifier in a file (type-only ones included). */
+/**
+ * Every module specifier a file names: `from '…'`, bare `import '…'`, dynamic
+ * `import(…)`, `require(…)`, `import.meta.resolve(…)` — any quote style, type-only
+ * included. Deliberately loose: a specifier inside a comment counts too, which can only
+ * make a check stricter.
+ */
 function imports(file: string): string[] {
-  return [...read(file).matchAll(/^\s*(?:import|export)\b[^;'"]*?from\s+'([^']+)'|^\s*import\s+'([^']+)'|import\('([^']+)'\)/gm)]
-    .map((m) => m[1] ?? m[2] ?? m[3]!);
+  const q = '[\'"`]';
+  const re = new RegExp(`\\bfrom\\s*${q}([^'"\`\\n]+)${q}|\\bimport\\s*${q}([^'"\`\\n]+)${q}|\\b(?:import|require|resolve)\\(\\s*${q}([^'"\`\\n]+)${q}`, 'g');
+  return [...read(file).matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]!);
 }
-const resolveRelative = (from: string, spec: string) => normalize(join(dirname(from), spec)).replace(/\.js$/, '.ts');
+const resolveRelative = (from: string, spec: string) => posix(normalize(join(dirname(from), spec))).replace(/\.js$/, '.ts');
 
 describe('package layering', () => {
   /** What each package may import from the workspace. Dependencies point one way: cli → server → core. */
@@ -137,29 +146,46 @@ describe('one implementation per rule', () => {
   });
 });
 
-describe('the CLI', () => {
-  const registered = sources('cli').filter((f) => f.includes('/commands/'))
-    .flatMap((f) => [...read(f).matchAll(/^  '?([a-z-]+)'?: (\w+Cmd),$/gm)].map((m) => ({ name: m[1]!, fn: m[2]!, file: f })));
+describe('the CLI', async () => {
+  const groupFiles = sources('cli').filter((f) => f.includes('/commands/'));
+  /** The real tables, loaded from the modules: what `bin.ts` spreads into COMMANDS. */
+  const groups = await Promise.all(groupFiles.map(async (file) => ({
+    file,
+    commands: (await import(pathToFileURL(join(ROOT, file)).href) as { commands: Record<string, unknown> }).commands,
+  })));
+  const registered = groups.flatMap((g) => Object.entries(g.commands).map(([name, fn]) => ({ name, fn, file: g.file })));
 
-  it('has commands, each registered once', () => {
+  it('has commands, each registered once across the groups', () => {
     expect(registered.length).toBeGreaterThan(30);
     const names = registered.map((r) => r.name);
     expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
   });
 
+  it('bin.ts dispatches every command group', () => {
+    const bin = read('packages/cli/src/bin.ts');
+    const spread = /const COMMANDS[^=]*=\s*\{([^}]*)\}/.exec(bin)?.[1] ?? '';
+    for (const { file } of groups) {
+      const local = new RegExp(`import \\{ commands as (\\w+) \\} from './commands/${file.split('/').pop()!.replace(/\.ts$/, '.js')}'`).exec(bin)?.[1];
+      expect(local, `${file} is not imported by bin.ts`).toBeTruthy();
+      expect(spread, `${file} is not spread into COMMANDS`).toMatch(new RegExp(`\\.\\.\\.${local}\\b`));
+    }
+  });
+
   it('describes every command in --help and in docs/reference.md', () => {
     const help = read('packages/cli/src/bin.ts');
     const reference = read('docs/reference.md');
-    // An alias (`skills` for `skill`) shares its function with the documented name.
+    // An alias (`skills` for `skill`) is the same function under a second name; the first name is the documented one.
     const primary = registered.filter((r) => registered.find((x) => x.fn === r.fn) === r);
-    const mentioned = (text: string, name: string) => new RegExp(`zhiwo ${name}\\b|\\| ${name}\\b`).test(text);
+    // `zhiwo import` must not be satisfied by `zhiwo import-chats`.
+    const mentioned = (text: string, name: string) => new RegExp(`(?:zhiwo |\\| )${name}(?![\\w-])`).test(text);
     expect(primary.filter((r) => !mentioned(help, r.name)).map((r) => r.name)).toEqual([]);
     expect(primary.filter((r) => !mentioned(reference, r.name)).map((r) => r.name)).toEqual([]);
   });
 
   it('command groups do not import each other', () => {
-    const bad = sources('cli').filter((f) => f.includes('/commands/'))
-      .flatMap((f) => imports(f).filter((s) => s.startsWith('./')).map((s) => `${f} → ${s}`));
+    const bad = groupFiles.flatMap((f) => imports(f)
+      .filter((s) => s.startsWith('.') && resolveRelative(f, s).includes('/commands/'))
+      .map((s) => `${f} → ${s}`));
     expect(bad).toEqual([]);
   });
 });
