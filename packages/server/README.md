@@ -1,8 +1,14 @@
 # @zhiwo/server
 
-Zhiwo 的 MCP 服务。目前只有本地 stdio 方式；远程（Streamable HTTP + OAuth）在[路线图](../../docs/roadmap.md)里。
+Zhiwo 的服务端：把资料库交给 AI 工具。
 
-工具：`get_me`、`get_context`、`recall`、`remember`、`extract_memories`、`reinforce`、`forget`。参数见 [docs/reference.md](../../docs/reference.md)。
+- `src/mcp.ts`：MCP 工具（`createServer`、本地 stdio 的 `serveStdio`）。
+- `src/http.ts`：`zhiwo serve` 用的 Streamable HTTP 服务、接入 API（`/v1/ingest`、`/v1/context`）。
+- `src/oauth.ts`：HTTP 服务前面的 OAuth 2.1 授权端点。
+- `src/auth.ts`：token 和 OAuth 客户端的存储（`.zhiwo/auth.sqlite`，只存哈希）。
+- `src/proxy.ts`：`zhiwo proxy`，记录经过的对话的转发代理。
+
+工具列表、参数和 HTTP 端点见 [docs/reference.md](../../docs/reference.md)，只在那里维护。
 
 ```ts
 import { Vault } from '@zhiwo/core';
