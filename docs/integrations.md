@@ -19,13 +19,14 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 
 这条规则接在现有的抽取闸门上：`stated` / `corrected` 必须能在 `verbatim` 来源里找到引句。
 
-## 2. 七条写入通道
+## 2. 八条写入通道
 
 按「能拿到多少、多可靠」排序：
 
 | # | 通道 | 保真度 | 自动程度 | 覆盖 |
 | --- | --- | --- | --- | --- |
 | W1 | **钩子**：工具在对话结束 / 压缩前调用我们，带上会话文件路径 | 原文 | 全自动 | Claude Code、Codex；Cursor 只能做到提醒 |
+| W1b | **原生插件**：运行在 agent 进程里的插件，能直接看到每一轮对话，也能往系统提示里加内容 | 原文 | 全自动 | 有插件体系的 agent 框架：DeepSeek Harness；OpenClaw 等开源 agent |
 | W2 | **本地会话文件回填**：扫描工具留在磁盘上的历史会话（如 `~/.claude/projects/`、`~/.codex/sessions/`） | 原文 | 一条命令，可定期跑 | 所有把会话存在本地的工具；能把装 Zhiwo 之前的历史也补进来 |
 | W3 | **官方数据导出**：各家「导出我的数据」得到的压缩包 | 原文 | 手动导出，一条命令导入 | ChatGPT、Claude、Grok、Gemini 等网页端的全部历史 |
 | W4 | **浏览器扩展**：在你自己的浏览器里读对话页面，实时发给本机的 Zhiwo；也能在输入框旁注入上下文 | 原文 | 装好后全自动 | 任何网页端，包括不支持 connector 的 |
@@ -46,6 +47,7 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | Claude Code | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 读已完成；写待做（backlog A2） |
 | Codex | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 同上 |
 | Cursor | 本地 MCP + 会话开始钩子（Cursor 有时不把内容交给模型） | W6；钩子只能提醒模型调用 `checkpoint`，拿不到原文 | 读已完成 |
+| DeepSeek Harness（dsh） | 原生插件往系统提示里注入上下文；它的 MCP 客户端也能连我们（每个 MCP 服务器一个插件） | W1b：插件直接拿到每轮对话原文；它还能桥接运行已有的 Claude Code / Codex `hooks.json`，所以 W1 的钩子可能直接可用 | 待验证；目前是开发者预览版，插件接口可能变 |
 | 其他支持 MCP 的本地工具（Gemini CLI、Windsurf、Cline、Cherry Studio 等） | 本地 MCP | W6；能改接口地址的可用 W5 | `zhiwo connect` 增加条目即可 |
 
 ### 网页端和应用
@@ -66,6 +68,7 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | OpenAI Dots | ChatGPT 开发者模式里添加的 MCP 应用 | W6 + W7 | 待验证；Dots 有自己的云电脑 |
 | Meta Muse | 在对话里让 Muse 自己写一个连到我们 MCP 的自定义连接器，并存成技能 | W6 + W7 | 待验证；没有「添加服务器」的表单，凭据在它的安全输入框里填 |
 | Grok Bot | 远程 MCP | W6 + W7 | 待验证 |
+| 小豆（字节的个人 agent，独立于豆包） | 待确认：没找到它支持 MCP、连接器或技能的官方说明；豆包「工作」的自定义连接器支持 HTTP 传输的 MCP，小豆可能沿用 | 支持连接器的话是 W6 + W7；否则只能靠 W4 或导出文本 | 待验证，资料最少 |
 | OpenClaw、Hermes 等开源个人 agent | MCP + 同步 `USER.md` / `SOUL.md` | W6 + W7；能读到它们本地会话文件的用 W2 | — |
 
 这类 agent 对我们最有价值的一点：它们**常驻并且能定时执行**。给它一条常驻指令或一个技能——「每天结束时，把今天和用户的对话要点、用户做的决定、你观察到的习惯，调用 Zhiwo 的 `checkpoint` 提交」——写入就不再依赖模型临时想起来。
@@ -87,7 +90,7 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 ```yaml
 source_id: claude-code:session:6f1c…       # 通道 + 平台内的稳定 id；重复提交同一份不会重复写
 kind: session | doc | chat | digest
-channel: hook | backfill | export | extension | proxy | mcp | agent | api
+channel: hook | plugin | backfill | export | extension | proxy | mcp | agent | api
 client: claude-code | chatgpt | grok | duet | …
 fidelity: verbatim | reported
 occurred_at: 2026-11-28T…                  # 对话发生的时间
@@ -118,6 +121,7 @@ visibility: derive                         # 默认：可以用来提炼，原�
 | --- | --- | --- |
 | 1 | 统一入口 + 来源层（backlog A1、A3）| 所有通道的落点 |
 | 2 | W1 钩子 + W2 本地会话回填 | Claude Code、Codex 的全部原文，含历史 |
+| 2b | W1b DeepSeek Harness 插件（`@zhiwo/dsh-plugin`）：会话开始注入、每轮对话写入来源层、把 Zhiwo 的工具注册进去 | dsh 的读和原文写入；也是其他插件式 agent 的样板 |
 | 3 | 服务器模式 + OAuth（B1、B2）+ `checkpoint` 工具 + HTTP 入口 | claude.ai、ChatGPT、Grok、豆包、Duet、Dots、Muse、Grok Bot 的读和转述写入 |
 | 4 | W3 官方导出的导入器（先 ChatGPT、Claude） | 网页端的全部历史原文 |
 | 5 | W7 给个人 agent 的技能和常驻指令模板 | 个人 agent 的定时写入 |
@@ -128,5 +132,6 @@ visibility: derive                         # 默认：可以用来提炼，原�
 
 ## 7. 待确认
 
-- 「dsh」和「小豆」具体指哪个产品，还没对上。
+- 小豆是否支持 MCP 连接器或技能，没找到官方说明。
+- DeepSeek Harness 的插件接口要以它的官方仓库为准：目前看到的资料是第三方教程，说插件是导出 `apply(ctx)` 的模块、在 `cordis.yml` 里注册。
 - 标了「待验证」的产品，要等服务器模式做完后逐个实测，尤其是：是否允许写操作、是否每次要用户批准、对工具数量和返回长度的限制。

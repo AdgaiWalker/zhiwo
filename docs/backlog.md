@@ -40,6 +40,7 @@
 | E6 | **日志代理**：OpenAI 兼容的本地代理，转发时记录对话 | 自建 bot 和所有能改接口地址的客户端，原文 | 无（新写） | A1 |
 | E7 | **浏览器扩展**：读网页端对话页面发给本机，也能注入上下文 | 网页端实时原文；覆盖不支持 connector 的产品 | 无（新写） | E3 |
 | E8 | **`zhiwo connect` 扩充**：更多本地 MCP 客户端；远程 connector 的接入向导 | 接入要一条命令 | `clientConfigs.ts`、`connectToolCatalog.ts` | B1 |
+| E9 | **DeepSeek Harness 插件**（`@zhiwo/dsh-plugin`）：会话开始注入上下文，每轮对话原文写入来源层，注册 Zhiwo 的工具 | 插件能直接看到对话，是除钩子外唯一全自动拿原文的方式；也是其他插件式 agent 的样板 | 无（新写）；采集逻辑复用 A2 | A1、A2 |
 
 ## C. 自我模型：让它真的「了解你」
 
