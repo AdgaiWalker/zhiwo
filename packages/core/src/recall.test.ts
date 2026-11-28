@@ -20,6 +20,20 @@ describe('recall()', () => {
     expect(d.pending).toBe(0);
   });
 
+  it('a record that cannot be delivered does not use up a place: limit 1 still finds the one that can', async () => {
+    // Scoped to writing: ranked first by the search (short, all about the query), refused by deliver() when coding.
+    vault.remember({ body: '评审语气 评审语气 评审语气', facet: 'voice', space: 'personal', source: 'user', appliesTo: ['writing'] });
+    const ok = vault.remember({
+      body: `这个仓库的约定很多：提交信息用中文，分支名用英文，发布前跑完整测试，依赖升级单独提交。${'其他说明。'.repeat(20)}另外关于评审语气：直接说问题。`,
+      facet: 'convention', space: 'personal', source: 'user',
+    });
+    const policy = vault.policy('cli');
+    // The premise: on its own, the search puts the undeliverable record first.
+    expect(vault.search('评审语气', { limit: 1 })[0]!.item.id).not.toBe(ok.item.id);
+    const d = await recall(vault, policy, '评审语气', { limit: 1, context: 'coding', embedder: null });
+    expect(d.items.map((i) => i.id)).toEqual([ok.item.id]);
+  });
+
   it('an empty query delivers nothing and writes no receipt', async () => {
     const d = await recall(vault, vault.policy('cli'), '   ', { embedder: null });
     expect(d.items).toEqual([]);

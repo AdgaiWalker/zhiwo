@@ -1,5 +1,5 @@
 import { servedFilter } from './compile.js';
-import { deliver, type Delivery } from './delivery.js';
+import { deliver, refusal, type Delivery } from './delivery.js';
 import { entityNeighbours } from './entities.js';
 import type { Embedder } from './lib/embedClient.js';
 import { sanitizeQuery } from './lib/querySanitizer.js';
@@ -42,8 +42,12 @@ export async function recall(vault: Vault, policy: ClientPolicy, rawQuery: strin
   const empty: Delivery = { items: [], dropped: [], tokens: 0, has: () => false };
   if (!q.query) return { ...empty, query: '', sanitized: q.sanitized, pending: 0 };
   const filter = servedFilter(policy, { facets: opts.facets, spaces: opts.spaces, limit });
-  const r = await hybridRecall(vault, q.query, filter, opts.embedder ?? null);
-  const neighbours = entityNeighbours(vault, q.query, filter).slice(0, limit);
+  // Ask for more than `limit`: a candidate that `deliver` will refuse (wrong situation, held, expired) must
+  // not use up a place a deliverable record could have had. Then keep the best `limit` that will survive.
+  const wide = await hybridRecall(vault, q.query, { ...filter, limit: limit * 3 }, opts.embedder ?? null);
+  const admissible = (item: Parameters<typeof refusal>[1]) => !refusal(policy, item, { context: opts.context });
+  const r = { ...wide, hits: wide.hits.filter((h) => admissible(h.item)).slice(0, limit) };
+  const neighbours = entityNeighbours(vault, q.query, filter).filter((h) => admissible(h.item)).slice(0, limit);
   const d = deliver(vault, policy, [...r.hits, ...neighbours], {
     tool: opts.tool ?? 'recall', query: q.query, context: opts.context, budgetTokens: opts.budgetTokens, receipt: opts.receipt,
   });

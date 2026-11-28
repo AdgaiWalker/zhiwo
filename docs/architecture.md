@@ -45,6 +45,7 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | 「那时候」的日期含义（只有日期 = 当天结束） | `parseAsOf()`（`time.ts`） | CLI、MCP |
 | 策略是否覆盖某个空间（`*`、精确、`前缀/*`） | `policyCoversSpace()` / `policyCovers()`（`delivery.ts`） | 交付、来源查找、接入 API |
 | 交给 AI 的任何内容 | `deliver()`（`delivery.ts`） | 所有读取路径 |
+| 一条记录现在能不能交给这个客户端（策略、成立性、场合） | `refusal()`（`delivery.ts`） | `deliver()`；需要先挑出 N 条能交付的候选的调用方（`recall()`） |
 | 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
 | 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |

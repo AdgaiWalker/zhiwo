@@ -118,6 +118,20 @@ function lifecycleAllows(item: Item, mode: DeliverOptions['lifecycle'], now: Dat
   return wasValidAt(item, mode.asOf);
 }
 
+/**
+ * Why a record may not be handed to this client in this situation — or null if
+ * it may. The one admission rule: `deliver` applies it to everything, and a
+ * caller that must pick N candidates uses it to pick N that will survive.
+ */
+export function refusal(
+  policy: ClientPolicy, item: Item, opts: Pick<DeliverOptions, 'lifecycle' | 'context' | 'now'> = {},
+): Exclude<DropReason, 'budget'> | null {
+  if (!canServe(policy, item)) return 'policy';
+  if (!lifecycleAllows(item, opts.lifecycle, opts.now ?? new Date())) return 'not_believed';
+  if (!appliesIn(item.appliesTo, opts.context)) return 'not_applicable';
+  return null;
+}
+
 export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: DeliverOptions): Delivery {
   const now = opts.now ?? new Date();
   const dropped: Delivery['dropped'] = [];
@@ -126,9 +140,8 @@ export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: D
   for (const h of hits) {
     if (seen.has(h.item.id)) continue;
     seen.add(h.item.id);
-    if (!canServe(policy, h.item)) dropped.push({ id: h.item.id, reason: 'policy' });
-    else if (!lifecycleAllows(h.item, opts.lifecycle, now)) dropped.push({ id: h.item.id, reason: 'not_believed' });
-    else if (!appliesIn(h.item.appliesTo, opts.context)) dropped.push({ id: h.item.id, reason: 'not_applicable' });
+    const why = refusal(policy, h.item, { lifecycle: opts.lifecycle, context: opts.context, now });
+    if (why) dropped.push({ id: h.item.id, reason: why });
     else admitted.push(h);
   }
 
