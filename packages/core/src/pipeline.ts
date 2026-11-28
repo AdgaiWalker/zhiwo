@@ -232,7 +232,11 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
         if (!w.closed) break;
         if (opts.limit !== undefined && result.windows >= opts.limit) return { ...result, stoppedBy: 'limit' };
         if (opts.maxTokens !== undefined && result.estimatedTokens >= opts.maxTokens) return { ...result, stoppedBy: 'budget' };
-        const { text, ownWords } = renderForExtraction(source.turns.slice(w.start, w.end));
+        const rendered = renderForExtraction(source.turns.slice(w.start, w.end));
+        const { text } = rendered;
+        // A REPORTED source (a model's summary via checkpoint) holds no verbatim words of the user:
+        // nothing in it can prove "the user said so", so stated claims become inferences.
+        const ownWords = source.fidelity === 'reported' ? '' : rendered.ownWords;
         const tokens = estimateWindowTokens(text).input;
         vault.actor = `capture:${source.client}`;
         vault.via = 'process';

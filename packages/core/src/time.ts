@@ -54,7 +54,7 @@ export function readReceipts(vault: Vault, filter: ReceiptFilter = {}): Receipt[
 export function readsByClient(vault: Vault, since?: string): { client: string; reads: number; records: number; last: string }[] {
   const by = new Map<string, { reads: number; ids: Set<string>; last: string }>();
   for (const r of readReceipts(vault, { since, limit: 100_000 })) {
-    if (!['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool)) continue;
+    if (!['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source', 'search', 'fetch', 'export'].includes(r.tool)) continue;
     const e = by.get(r.client) ?? { reads: 0, ids: new Set<string>(), last: r.ts };
     e.reads += 1;
     for (const id of r.ids) e.ids.add(id);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
@@ -14,6 +15,7 @@ import {
   sourcesCommand,
   spawnWorker,
 } from './ops.js';
+import { exportCommand, remoteGuide, serveCommand, tokenCommand } from './remote.js';
 
 // node:sqlite prints an ExperimentalWarning on some Node versions. It goes to
 // stderr, but hooks and MCP hosts sometimes surface stderr as an error.
@@ -43,6 +45,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo reindex                      重建索引
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
+  zhiwo serve [--port 8787] [--host 127.0.0.1] [--public-url https://…]
+                                     启动 HTTP 服务（远程 MCP + OAuth + /v1/ingest），供网页端和个人 agent 接入
+  zhiwo token [list|create <客户端名>|revoke <编号|客户端名>]   管理 HTTP 服务的访问 token
+  zhiwo connect --remote [--url 地址]  各个网页端 / 个人 agent 的接入步骤
+  zhiwo export user-md|instructions|agent-skill [--out 路径] [--client c]   导出给接不了 MCP 的客户端
   zhiwo hook session-start --client c  会话开始钩子（由 AI 工具调用）
   zhiwo hook capture --client c      会话采集钩子（由 AI 工具调用）
 
@@ -125,6 +132,12 @@ async function main(argv: string[]): Promise<void> {
       hard: { type: 'boolean' },
       hold: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
+      port: { type: 'string' },
+      host: { type: 'string' },
+      'public-url': { type: 'string' },
+      out: { type: 'string' },
+      url: { type: 'string' },
+      remote: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -144,8 +157,12 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'connect': {
+      if (o.remote) { console.log(remoteGuide((o.url ?? 'http://127.0.0.1:8787').replace(/\/+$/, ''))); return; }
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-      const wanted = rest.includes('all') ? [...TARGETS] : rest;
+      // `all` = the tools installed here; Gemini CLI only when it has a config directory.
+      const wanted = rest.includes('all')
+        ? TARGETS.filter((t) => t !== 'gemini-cli' || existsSync(join(homedir(), '.gemini')))
+        : rest;
       if (!wanted.length) fail(`指定要接入的工具：${TARGETS.join(' | ')} | all`);
       const bin = realpathSync(fileURLToPath(import.meta.url));
       const dryRun = Boolean(o['dry-run']);
@@ -482,6 +499,24 @@ async function main(argv: string[]): Promise<void> {
       const { serveStdio } = await import('@zhiwo/server');
       const vault = openVault(home);
       await serveStdio({ vault, client: o.client ?? 'mcp', cwd: process.cwd() });
+      return;
+    }
+
+    case 'serve': {
+      if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
+      const bin = realpathSync(fileURLToPath(import.meta.url));
+      await serveCommand(home, o, (l = '') => console.log(l), () => spawnWorker(home, { node: process.execPath, bin }));
+      return;
+    }
+
+    case 'token': {
+      if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
+      tokenCommand(home, rest, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'export': {
+      exportCommand(openVault(home), rest, o, (l = '') => console.log(l));
       return;
     }
 

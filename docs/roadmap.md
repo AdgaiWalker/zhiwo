@@ -1,7 +1,7 @@
 # 路线图
 
 > 这里是进度和顺序的唯一来源。每项的理由、可参考的旧代码和依赖关系在 [backlog.md](backlog.md)，编号（A1、B2、E3…）与它对应。
-> 最后更新：2026-11-29（review 之后）。
+> 最后更新：2026-11-29（第二步的服务器模式之后）。
 
 ## 已完成
 
@@ -17,6 +17,7 @@
 | 第零步的其余项（F2、F5、F6、F7） | 资料库写锁，索引同步改为「先只读判断、有变化才加锁写」；CI（Node 22 / 24，Ubuntu / macOS）；抽取样例集和 `npm run eval`；`me.md` / `now.md` 长度上限，篇幅预算按中文重新估算；LLM 客户端对推理模型的容错（输出被截断时加倍重试、更宽容的 JSON 解析）；抽取时关于人的内容进 `personal`、项目内容进项目空间 | 自动化测试，含 8 个进程同时改同一条记录不丢更新。CI 配置已提交，**要推送后才知道在 GitHub 上是否通过** |
 | 第一步 M1～M6 | 来源层和脱敏；修订历史和活动日志（`history` / `undo` / `log`）；抽取流水线（窗口、断点续跑、提示词版本）；会话自动采集（Claude Code、Codex 钩子 → 队列 → 后台进程）；历史回填（默认 30 天、只存不抽取）；批量写入和冲突误报控制 | 自动化测试 + 本机真实数据：一次真实的 Claude Code 会话走通「钩子 → 来源层 → 抽取 → 下次会话注入」，真实历史（547 MB）回填 2.3 秒且可重复执行，1 万条记录批量写入 41 秒、会话开始 0.3～0.5 秒。逐项结果见 [plans/step-1.md](plans/step-1.md) |
 | 第一步 M9、M10 | 回看：`zhiwo reads` / MCP `explain_usage`（AI 读了什么，含当时的版本）、`recall --as-of`（那时候成立的记录）、`zhiwo timeline` / MCP `timeline`（一个主题的变化，顺着替代链）、MCP `lookup_source` 和 `zhiwo sources search`（查原话，AI 只能查分享过的对话）；导入 ChatGPT / Claude 官方数据导出（自带 zip 读取和流式解析，ChatGPT 只取可见分支，Claude 兼容两种字段写法） | 自动化测试（按社区记录的两家格式和变体做的样例）；合成的 274 MB / 3000 段对话导出：预览 2.8 秒、导入 6 秒、峰值约 170 MB、重复导入无变化。**没有用真实的导出包验证过**（本机没有） |
+| 第二步：服务器模式和接入（F3、B1～B5、E3、E5、E8 的命令部分） | `zhiwo serve`：Streamable HTTP 的 MCP、OAuth 2.1（受保护资源和授权服务器元数据、动态注册、客户端 ID 元数据文档、仅 PKCE S256、`iss`、刷新轮换和重放吊销）、批准码；`zhiwo token`；`/mcp/readonly` 的 `search` / `fetch`；`checkpoint` 工具（转述来源，抽出的「说过」降为推断）；`POST /v1/ingest`、`GET /v1/context`；HTTP 下按 MCP 会话记依据；`zhiwo export user-md / instructions / agent-skill`；`zhiwo connect gemini-cli`；`zhiwo connect --remote` 的逐个客户端接入步骤 | 自动化测试：用 MCP 官方 SDK 自带的 OAuth 客户端走通「发现 → 注册 → 授权 → 连接」；单次授权码、错误的 PKCE、外来回调地址、重放刷新 token、跨客户端借用会话、吊销后连接都被拒绝；真实启动 `zhiwo serve` 收对话。**没有接过真实的 claude.ai、ChatGPT、Grok 或任何个人 agent**：需要公网地址和各家账号 |
 
 ## 接下来（按顺序）
 
@@ -35,16 +36,14 @@
 
 ### 第二步：覆盖所有客户端
 
+服务器模式、OAuth、token、`checkpoint`、HTTP 入口、`search` / `fetch`、导出和接入步骤已完成（见上表）。剩下的：
+
 | 编号 | 内容 |
 | --- | --- |
-| F3 | 按对话 id 记依据 |
-| E9 | DeepSeek Harness 插件（从第一步挪来：先验证它能否直接跑 Claude Code 的钩子） |
-| B1、B2、B4 | 服务器模式（Streamable HTTP）、OAuth、按客户端发 token |
-| E3 | `checkpoint` 工具和 HTTP 入口 |
-| B3 | ChatGPT 的 `search` / `fetch` |
-| E8 | `zhiwo connect` 扩充和远程接入向导；逐个实测 claude.ai、ChatGPT、Grok、豆包、Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、小豆 |
-| E5 | 个人 agent 的技能和常驻指令模板 |
-| B5 | 导出 `USER.md` / `SOUL.md` / 自定义指令文本 |
+| E8 实测 | 用公网地址逐个接：claude.ai、ChatGPT、Grok、Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包、小豆。看是否允许写、是否每次要批准、对工具数量和返回长度的限制，按结果改 |
+| E9 | DeepSeek Harness：先实测它的 MCP 客户端插件挂 `zhiwo mcp --client dsh`、钩子桥接跑 Claude Code 的钩子；不够时再写原生插件。它的配置格式社区资料互相矛盾，没有官方文档可对照 |
+| B5 后半 | `SOUL.md` 和自动同步（现在是手动 `zhiwo export`，导出的是快照） |
+| W5 | 日志代理（OpenAI 兼容），给能改接口地址的客户端和自建 bot 拿原文 |
 
 ### 第三步：自我模型
 
@@ -81,7 +80,9 @@
 
 - **写入的内容检查基于规则。** 只认高风险的几种写法；换一种说法的恶意内容、看似正常的错误事实拦不住。受信任的客户端读了不可信内容后仍可能被诱导写入。手动编辑的文件不检查。
 - **会话注入取的是每个维度可信度最高、其次最新的 8 条。** 记录多了以后基本等于「最近写入的」（见 C5）。
-- **「一次对话」按进程算**，常驻的服务里假设攒不够依据（见 F3）。
+- **本地 stdio 下「一次对话」按进程算**；HTTP 服务里按 MCP 会话算。
+- **远程接入没有在任何真实客户端上验证。** 各家的要求按官方文档实现（claude.ai 的回调地址是社区记录的），只用 MCP 官方 SDK 的客户端测过。
+- **HTTP 服务是单用户的。** 批准码就是唯一的门槛：泄露了，别人就能授权自己的客户端（写入仍要你确认）。用完可以 `zhiwo token revoke` 或删掉 `.zhiwo/auth.sqlite`。
 
 - **语义矛盾只有配了 LLM 才能发现。** 确定性规则只认数字不一致和纠正措辞。
 - **向量查询逐条取向量。** 记录到几万条会变慢（见 A8）。

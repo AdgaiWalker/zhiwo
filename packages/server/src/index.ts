@@ -26,12 +26,21 @@ export interface ServerOptions {
   cwd?: string;
   /** Defaults to the embedder configured in the environment; null = keyword search only. */
   embedder?: Embedder | null;
+  /**
+   * `full` (default): all tools. `readonly`: only `search` and `fetch`, the pair
+   * ChatGPT's deep research and company-knowledge features call.
+   */
+  profile?: 'full' | 'readonly';
+  /** Conversation id for evidence (HTTP: the MCP session id). Default: one per server instance. */
+  conversation?: string;
+  /** Called after `checkpoint` stores something, e.g. to start extraction. */
+  onIngest?: (sourceRef: string) => void;
 }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true });
 
-export function createServer({ vault, client, cwd, embedder: given }: ServerOptions): McpServer {
+export function createServer({ vault, client, cwd, embedder: given, profile = 'full', conversation, onIngest }: ServerOptions): McpServer {
   const embedder = given === undefined ? embedderFromEnv() : given;
   const policy: ClientPolicy = vault.policy(client);
   const server = new McpServer(
@@ -53,7 +62,12 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
   const noWrite = (op = 'write') => deny(op, `客户端 ${client} 没有写入权限。`);
   const project = () => (cwd ? resolveProject(cwd) : null);
   /** One server process is one conversation: all its writes share one evidence ref. */
-  const sessionRef = `session:${client}:${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`;
+  const sessionRef = `session:${client}:${conversation ?? `${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`}`;
+
+  if (profile === 'readonly') {
+    registerSearchFetch(server, vault, policy, client, embedder);
+    return server;
+  }
 
   const contextArg = z.string().optional()
     .describe('当前场合，如 "coding"、"writing/twitter"、"chat"。只返回适用于该场合的内容；不填则按是否在 git 仓库内判断。');
@@ -334,10 +348,75 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     return text(`${wrong ? '已撤回' : '已忘记'} ${id}：${found.item.title}`);
   });
 
+  server.registerTool('checkpoint', {
+    title: 'Save the gist of this conversation',
+    description: '把本次对话里关于用户的要点交给 Zhiwo：用户原话摘录、要点、你观察到的。对话结束、话题切换或用户说「记一下」时调用；同一次对话可以多次调用，只会追加新的内容。Zhiwo 会在后台整理成记录，你转述的内容只当作观察，不当作用户亲口说的。',
+    inputSchema: {
+      summary: z.string().min(1).max(8000).describe('这次对话里关于用户的要点（偏好、决定、在做的事、习惯）'),
+      user_quotes: z.array(z.string().max(1000)).max(30).optional().describe('用户的原话摘录，逐句'),
+      observations: z.array(z.string().max(1000)).max(30).optional().describe('你从用户的做法里观察到的'),
+      title: z.string().max(200).optional(),
+    },
+  }, async ({ summary, user_quotes, observations, title }) => {
+    if (!can.propose) return noWrite('checkpoint');
+    const now = new Date().toISOString();
+    const id = (conversation ?? sessionRef.replace(/^session:[^:]+:/, '')).replace(/[^A-Za-z0-9._:-]/g, '-');
+    const existing = vault.sources.get(client, id);
+    const turns = [...(existing?.turns ?? [])];
+    for (const q of user_quotes ?? []) turns.push({ role: 'user', text: q, at: now });
+    turns.push({ role: 'assistant', text: `要点：${summary}${observations?.length ? `\n观察：${observations.join('；')}` : ''}`, at: now });
+    const r = vault.sources.ingest({
+      id, client, channel: 'mcp', kind: 'chat', fidelity: 'reported', occurredAt: existing?.occurredAt ?? now, updatedAt: now,
+      space: project()?.space ?? 'personal', title, conversation: id, ended: true,
+    }, turns);
+    vault.activity({ action: 'checkpoint', detail: `${client}:${id} +${r.added} 轮` });
+    vault.receipt({ client, tool: 'checkpoint', ids: [`${client}:${id}`] });
+    onIngest?.(`${client}:${id}`);
+    return text(`已收下（${r.added} 条新内容）。Zhiwo 会在后台整理${can.write ? '' : '，整理出的记录要等用户确认后才生效'}。`);
+  });
+
   return server;
+}
+
+/**
+ * The read-only pair ChatGPT expects (deep research / company knowledge):
+ * `search` returns ids, `fetch` returns one record. Both go through the
+ * Delivery Kernel like every other read.
+ */
+function registerSearchFetch(server: McpServer, vault: Vault, policy: ClientPolicy, client: string, embedder: Embedder | null): void {
+  server.registerTool('search', {
+    title: 'Search the user\'s Zhiwo records',
+    description: 'Search what Zhiwo knows about the user (preferences, decisions, knowledge, projects). Returns ids to pass to fetch.',
+    inputSchema: { query: z.string().min(1) },
+    annotations: { readOnlyHint: true },
+  }, async ({ query }) => {
+    const q = sanitizeQuery(query);
+    const r = await hybridRecall(vault, q.query, servedFilter(policy, { limit: 10 }), embedder);
+    const d = deliver(vault, policy, r.hits, { tool: 'search', query: q.query, budgetTokens: 3000 });
+    const results = d.items.map((i) => ({ id: i.id, title: i.title, url: `zhiwo://record/${i.id}` }));
+    return { content: [{ type: 'text' as const, text: JSON.stringify({ results }) }] };
+  });
+  server.registerTool('fetch', {
+    title: 'Fetch one Zhiwo record',
+    description: 'Fetch the full text of a record returned by search.',
+    inputSchema: { id: z.string().min(1) },
+    annotations: { readOnlyHint: true },
+  }, async ({ id }) => {
+    const found = vault.get(id);
+    const d = found ? deliver(vault, policy, [{ item: found.item, path: found.path, score: 1 }], { tool: 'fetch', query: id }) : null;
+    const item = d?.items[0];
+    if (!item) return { content: [{ type: 'text' as const, text: JSON.stringify({ id, title: 'not found', text: '', url: `zhiwo://record/${id}` }) }], isError: true };
+    return { content: [{ type: 'text' as const, text: JSON.stringify({
+      id: item.id, title: item.title, text: `${DATA_NOTICE}\n\n${item.body}`, url: `zhiwo://record/${item.id}`,
+      metadata: { facet: item.facet, space: item.space, basis: item.basis, updated: item.updated },
+    }) }] };
+  });
 }
 
 export async function serveStdio(opts: ServerOptions): Promise<void> {
   const server = createServer(opts);
   await server.connect(new StdioServerTransport());
 }
+
+export * from './auth.js';
+export * from './http.js';

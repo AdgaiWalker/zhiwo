@@ -3,6 +3,7 @@
 > 2026-11-29。目标有两个方向：**读**（AI 拿到关于你的上下文）和**写**（对话和观察回到 Zhiwo）。
 > 写比读难，也更重要：没有持续写入，自我模型就不会生长。
 > 各产品的能力来自公开资料，标了「待验证」的还没有实际接过。
+> **现状（2026-11-29）**：服务器模式、OAuth、`checkpoint`、`/v1/ingest`、`/v1/context`、`search` / `fetch`、导出和技能模板都已实现，`zhiwo connect --remote` 打印每个客户端的接入步骤；还没有在任何真实的网页端或个人 agent 上实测。
 
 ## 1. 先看清一个限制
 
@@ -46,21 +47,22 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 
 | 产品 | 读 | 写 | 状态 |
 | --- | --- | --- | --- |
-| Claude Code | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 读已完成；写待做（backlog A2） |
-| Codex | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 同上 |
+| Claude Code | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 已完成 |
+| Codex | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 已完成（钩子没在真实 Codex 里跑过） |
 | Cursor | 本地 MCP + 会话开始钩子（Cursor 有时不把内容交给模型） | W6；钩子只能提醒模型调用 `checkpoint`，拿不到原文 | 读已完成 |
 | DeepSeek Harness（dsh） | 原生插件往系统提示里注入上下文；它的 MCP 客户端也能连我们（每个 MCP 服务器一个插件） | W1b：插件直接拿到每轮对话原文；它还能桥接运行已有的 Claude Code / Codex `hooks.json`，所以 W1 的钩子可能直接可用 | 待验证；目前是开发者预览版，插件接口可能变 |
-| 其他支持 MCP 的本地工具（Gemini CLI、Windsurf、Cline、Cherry Studio 等） | 本地 MCP | W6；能改接口地址的可用 W5 | `zhiwo connect` 增加条目即可 |
+| Gemini CLI | 本地 MCP（`zhiwo connect gemini-cli`） | W6 | 已完成 |
+| 其他支持 MCP 的本地工具（Windsurf、Cline、Cherry Studio 等） | 本地 MCP：command `zhiwo`，args `mcp --client <名字>` | W6；能改接口地址的可用 W5 | 手动配置 |
 
 ### 网页端和应用
 
 | 产品 | 读 | 写 | 说明 |
 | --- | --- | --- | --- |
-| claude.ai / Claude 桌面版（自定义 connector） | 远程 MCP + OAuth | W6 实时；W3 补全历史；W4 实时原文 | 需要服务器模式（backlog B1、B2） |
-| ChatGPT（开发者模式的自定义 MCP 应用） | 远程 MCP；只读场景另有 `search` / `fetch` 约定 | W6；W3；W4 | 需要 B1～B3 |
+| claude.ai / Claude 桌面版（自定义 connector） | 远程 MCP + OAuth | W6 实时；W3 补全历史；W4 实时原文 | 服务端已实现，待实测 |
+| ChatGPT（开发者模式的自定义 MCP 应用） | 远程 MCP；只读场景用 `/mcp/readonly` 的 `search` / `fetch` | W6；W3；W4 | 服务端已实现，待实测 |
 | Grok（grok.com 的自定义 connector） | 远程 MCP，要求公网可达 | W6；W3；W4 | 待验证；官方文档说 Streamable HTTP 可以走隧道 |
 | 豆包（「工作」里的自定义连接器，HTTP 传输） | 远程 MCP | W6；W4 | 待验证，只看到第三方教程 |
-| Gemini、Kimi、DeepSeek 等没有自定义 connector 或不确定的 | 导出的自定义指令文本（backlog B5） | W3（有导出的）；W4 | 靠扩展兜底 |
+| Gemini、Kimi、DeepSeek 等没有自定义 connector 或不确定的 | `zhiwo export instructions` 贴进自定义指令 | W3（有导出的）；W4 | 导出已实现 |
 
 ### 个人 agent（主动找你、有自己的云电脑）
 
@@ -80,10 +82,10 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | 方式 | 给谁用 |
 | --- | --- |
 | MCP：本地 stdio，远程 Streamable HTTP + OAuth | 任何 MCP 客户端 |
-| HTTP 入口：`POST /v1/ingest`（提交对话或文档）、`GET /v1/context`（取上下文） | 自己写的 bot、脚本、自动化平台、没有 MCP 的 agent |
+| HTTP 入口：`POST /v1/ingest`（提交对话原文）、`GET /v1/context`（取上下文），Bearer token 由 `zhiwo token create` 发 | 自己写的 bot、脚本、自动化平台、没有 MCP 的 agent；`zhiwo export agent-skill` 生成教 agent 怎么调用的技能 |
 | 日志代理（W5） | 任何 OpenAI 兼容客户端 |
 | 文件：把导出文件丢进 `inbox/drop/`，或 `zhiwo ingest <文件>` | 一切能导出文件的东西 |
-| 导出：`USER.md` / `SOUL.md` / 自定义指令文本 | 只接受静态文本的地方 |
+| 导出：`zhiwo export user-md` / `instructions`（`SOUL.md` 未做） | 只接受静态文本的地方 |
 
 ## 4. 统一入口
 

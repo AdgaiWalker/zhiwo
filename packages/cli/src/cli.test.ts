@@ -90,6 +90,17 @@ describe('connect', () => {
     expect(Object.keys(doc.mcpServers).sort()).toEqual(['other', 'zhiwo']);
   });
 
+  it('adds Gemini CLI to settings.json, keeping other settings', () => {
+    const file = join(home, '.gemini', 'settings.json');
+    mkdirSync(join(home, '.gemini'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ theme: 'Dracula', mcpServers: { other: { httpUrl: 'https://x' } } }));
+    connect('gemini-cli', launch());
+    const doc = JSON.parse(readFileSync(file, 'utf8'));
+    expect(doc.theme).toBe('Dracula');
+    expect(Object.keys(doc.mcpServers).sort()).toEqual(['other', 'zhiwo']);
+    expect(doc.mcpServers.zhiwo.args).toEqual(expect.arrayContaining(['mcp', '--client', 'gemini-cli']));
+  });
+
   it('refuses to touch invalid JSON', () => {
     writeFileSync(join(home, '.cursor', 'mcp.json'), '{ broken');
     expect(() => connect('cursor', launch())).toThrow(/not valid JSON/);
@@ -127,7 +138,7 @@ describe('mcp server over stdio', () => {
     try {
       expect(client.getInstructions()).toContain('Zhiwo');
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(['explain_usage', 'extract_memories', 'forget', 'get_context', 'get_me', 'lookup_source', 'recall',
+      expect(tools).toEqual(['checkpoint', 'explain_usage', 'extract_memories', 'forget', 'get_context', 'get_me', 'lookup_source', 'recall',
         'reinforce', 'remember', 'timeline']);
 
       const saved = await client.callTool({
@@ -344,5 +355,61 @@ describe('history and audit commands', () => {
     expect(sec).toContain('trust');
     expect(sec).toContain('some-bot → trusted');
     expect(run(['log', '--id', id])).toMatch(/undo[\s\S]*forget[\s\S]*remember/);
+  });
+});
+
+describe('remote clients', () => {
+  it('creates, lists and revokes tokens; the token is shown once and stored hashed', () => {
+    const made = run(['token', 'create', 'DeepSeek Harness']);
+    const token = /zwp_[A-Za-z0-9_-]+/.exec(made)![0];
+    expect(made).toContain('zhiwo trust deepseek-harness trusted');
+    const list = run(['token', 'list']);
+    expect(list).toContain('deepseek-harness');
+    expect(list).not.toContain(token);
+    expect(readFileSync(join(vault, '.zhiwo', 'auth.sqlite')).includes(Buffer.from(token))).toBe(false);
+    expect(run(['token', 'revoke', 'deepseek-harness'])).toContain('已吊销 1 个');
+    expect(run(['token', 'list'])).toContain('还没有 token');
+  });
+
+  it('exports the profile for clients without MCP', () => {
+    run(['remember', '回答尽量简短，先说结论', '--facet', 'preference']);
+    const ins = run(['export', 'instructions']);
+    expect(ins).toContain('先说结论');
+    run(['export', 'instructions', '--limit', '60', '--out', join(tmp, 'ins.txt')]);
+    expect(readFileSync(join(tmp, 'ins.txt'), 'utf8').length).toBeLessThanOrEqual(60);
+    run(['export', 'agent-skill', '--out', tmp, '--url', 'https://zw.example.com/']);
+    const skill = readFileSync(join(tmp, 'zhiwo', 'SKILL.md'), 'utf8');
+    expect(skill).toMatch(/^---\nname: zhiwo\n/);
+    expect(skill).toContain('https://zw.example.com/v1/ingest');
+    expect(run(['connect', '--remote', '--url', 'https://zw.example.com'])).toContain('https://zw.example.com/mcp/readonly');
+  });
+
+  it('zhiwo serve answers MCP and the ingest API with a CLI-made token', async () => {
+    const token = /zwp_[A-Za-z0-9_-]+/.exec(run(['token', 'create', 'muse']))![0];
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, [BIN, 'serve', '--port', '0', '--home', vault], {
+      env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        child.stdout!.on('data', (d: Buffer) => {
+          buf += d.toString();
+          const m = /HTTP 服务：(http:\/\/\S+)/.exec(buf);
+          if (m) resolve(m[1]!);
+        });
+        child.once('exit', (c) => reject(new Error(`serve exited ${c}: ${buf}`)));
+      });
+      const r = await fetch(`${url}/v1/ingest`, {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ conversation_id: 'm1', messages: [{ role: 'user', content: '周末想去爬山' }] }),
+      });
+      expect(await r.json()).toMatchObject({ source: 'muse:m1', created: true });
+      expect((await fetch(`${url}/mcp`, { method: 'POST', body: '{}' })).status).toBe(401);
+    } finally {
+      child.kill('SIGINT');
+      await new Promise((r) => child.once('exit', r));
+    }
+    expect(run(['sources', 'list'])).toContain('muse');
   });
 });

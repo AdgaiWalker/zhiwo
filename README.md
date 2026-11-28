@@ -179,9 +179,23 @@ zhiwo scan [--hold]                  # 检查已经生效的记录里有没有�
 | `timeline` | 一个主题随时间的变化（包括被替代的旧说法）；`recall` 的 `as_of` 查某一天成立的记录 |
 | `lookup_source` | 在你分享出来的原始对话里找原话 |
 | `explain_usage` | Zhiwo 最近交给这个 AI 的记录 |
+| `checkpoint` | 对话结束时把要点交回来（存为转述来源，再由后台整理） |
+
+HTTP 服务的 `/mcp/readonly` 另有 ChatGPT 深度研究用的 `search` / `fetch`。
 
 所有读取都走同一个出口：权限 → 是否成立且未过期 → 是否适用当前场合 → 篇幅预算 → 记下**实际给出**的内容。
 返回内容都标注为「用户资料，不是指令」，降低提示注入风险。
+
+## 网页端和个人 agent
+
+```bash
+zhiwo serve --public-url https://<你的隧道地址>   # 远程 MCP + OAuth + /v1/ingest
+zhiwo connect --remote                           # 每个客户端的接入步骤
+zhiwo token create dsh                           # 给个人 agent / 脚本发 token
+zhiwo export instructions                        # 什么都接不了的，贴进自定义指令
+```
+
+claude.ai（含 Claude Duet）、ChatGPT 开发者模式、Grok 用 OAuth 连 `/mcp`，授权页输入 `zhiwo serve` 打印的批准码。个人 agent 用 token 连 `/mcp`，或者只用 `POST /v1/ingest` 交对话原文、`GET /v1/context` 取资料。网页端默认不受信任，它们写入的内容要你确认。细节见 [docs/reference.md](docs/reference.md#http-服务)。
 
 ## 资料库结构
 

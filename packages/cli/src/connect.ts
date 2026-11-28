@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
  * only our own `zhiwo` entries are added or replaced.
  */
 
-export const TARGETS = ['claude-code', 'codex', 'cursor'] as const;
+export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli'] as const;
 export type Target = (typeof TARGETS)[number];
 
 export interface Launch {
@@ -160,12 +160,27 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
   return changes;
 }
 
+/**
+ * Gemini CLI: an MCP server entry in ~/.gemini/settings.json. Its context
+ * comes through the server's instructions (get_me / get_context at the start).
+ */
+function connectGemini(l: Launch, dryRun: boolean): Change[] {
+  const file = join(homedir(), '.gemini', 'settings.json');
+  const doc = readJson(file);
+  const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>;
+  servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: false };
+  doc.mcpServers = servers;
+  backupAndWrite(file, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
+  return [{ file, action: 'set mcpServers.zhiwo (Gemini CLI asks before each tool call; /mcp shows it)' }];
+}
+
 export function connect(target: Target, launch: Launch, opts: ConnectOptions = {}): Change[] {
   const dryRun = Boolean(opts.dryRun);
   switch (target) {
     case 'claude-code': return connectClaudeCode(launch, dryRun, opts.runClaude ?? defaultRunClaude);
     case 'codex': return connectCodex(launch, dryRun);
     case 'cursor': return connectCursor(launch, dryRun);
+    case 'gemini-cli': return connectGemini(launch, dryRun);
     default: throw new Error(`unknown target ${String(target)}`);
   }
 }
