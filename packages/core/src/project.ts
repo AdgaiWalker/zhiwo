@@ -53,3 +53,19 @@ export function resolveProject(cwd: string): ProjectInfo | null {
   if (!slug) return null;
   return { space: `projects/${slug}`, slug, root, remote, repoKey: normalizeRepoKey(remote) };
 }
+
+/** A project named by its slug alone (an API caller, `--project`): no checkout to resolve. */
+export function projectFromSlug(slug: string): ProjectInfo {
+  return { space: `projects/${slug}`, slug, root: '', remote: null, repoKey: null };
+}
+
+/** Facets that describe a project rather than the person. */
+const PROJECT_FACETS: readonly string[] = ['decision', 'convention', 'fact'];
+
+/**
+ * Where a record goes when the writer did not say: project facets go to the
+ * project the writer is standing in, everything else is about the person.
+ */
+export function defaultSpaceFor(facet: string, project: ProjectInfo | null): string {
+  return project && PROJECT_FACETS.includes(facet) ? project.space : 'personal';
+}

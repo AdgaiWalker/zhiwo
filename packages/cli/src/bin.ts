@@ -5,9 +5,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
-  embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
-  renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
+  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, defaultSpaceFor, parseAsOf, recall,
+  embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, isBasis, isFacet, isKind, rememberSemantic,
+  renderItem, resolveProject, sanitizeQuery, scanMemoryText, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 import {
@@ -244,8 +244,7 @@ async function main(argv: string[]): Promise<void> {
       if (o.basis && !isBasis(o.basis)) fail(`--basis 可选：${BASES.join(', ')}`);
       if (o.kind && !isKind(o.kind)) fail('--kind 可选：fact, episode, trait');
       const vault = openVault(home);
-      const p = resolveProject(resolve(o.cwd ?? process.cwd()));
-      const space = o.space ?? (p && ['decision', 'convention', 'fact'].includes(o.facet) ? p.space : 'personal');
+      const space = o.space ?? defaultSpaceFor(o.facet, resolveProject(resolve(o.cwd ?? process.cwd())));
       const r = await rememberSemantic(vault, {
         body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
         basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
@@ -270,8 +269,7 @@ async function main(argv: string[]): Promise<void> {
       const vault = openVault(home);
       const policy = vault.policy(client);
       if (o['as-of']) {
-        const at = new Date(String(o['as-of']).length <= 10 ? `${o['as-of']}T23:59:59Z` : String(o['as-of']));
-        if (Number.isNaN(at.getTime())) fail('--as-of 需要日期，例如 2026-03-01');
+        const at = parseAsOf(o['as-of']) ?? fail('--as-of 需要日期，例如 2026-03-01');
         const d = await recallAsOf(vault, policy, q.query, at, { context: o.context, limit: 20, receipt: false, embedder: embedderFromEnv() });
         if (!d.items.length) { console.log(`在 ${o['as-of']} 那时没有找到相关记录。`); return; }
         const now = new Date();
@@ -279,13 +277,12 @@ async function main(argv: string[]): Promise<void> {
         for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);
         return;
       }
-      const r = await hybridRecall(vault, q.query, servedFilter(policy, {
+      const d = await recall(vault, policy, q.query, {
         facets: o.facet ? [o.facet] : undefined,
         spaces: o.space ? [o.space] : undefined,
-        limit: 20,
-      }), embedderFromEnv());
-      if (r.degraded) console.error(`（语义检索不可用，只按关键词查找：${r.degraded}）`);
-      const d = deliver(vault, policy, r.hits, { tool: 'recall', query: q.query, context: o.context, receipt: false });
+        context: o.context, limit: 20, receipt: false, embedder: embedderFromEnv(),
+      });
+      if (d.degraded) console.error(`（语义检索不可用，只按关键词查找：${d.degraded}）`);
       if (!d.items.length) { console.log('没有找到。'); return; }
       const now = new Date();
       for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);

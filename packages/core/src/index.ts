@@ -33,3 +33,4 @@ export * from './doctor.js';
 export * from './voice.js';
 export * from './skills.js';
 export * from './entities.js';
+export * from './recall.js';

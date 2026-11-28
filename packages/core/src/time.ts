@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliver, type Delivery } from './delivery.js';
+import { deliver, policyCoversSpace, type Delivery } from './delivery.js';
 import type { Embedder } from './lib/embedClient.js';
 import { hybridRecall } from './semantic.js';
 import { SERVABLE, type ClientPolicy, type Item } from './types.js';
@@ -86,6 +86,15 @@ export interface TimeOptions {
   budgetTokens?: number;
   receipt?: boolean;
   embedder?: Embedder | null;
+}
+
+/**
+ * The moment a user-supplied "as of" means: a bare date is the END of that day
+ * (what held by then), anything longer is taken as a timestamp. Null if unparseable.
+ */
+export function parseAsOf(input: string): Date | null {
+  const at = new Date(input.length <= 10 ? `${input}T23:59:59Z` : input);
+  return Number.isNaN(at.getTime()) ? null : at;
 }
 
 /** Records about `query` that held at `asOf` — what the user thought then. */
@@ -183,8 +192,7 @@ export function searchSources(
   const hits: SourceHit[] = [];
   for (const env of vault.sources.list({ client: opts.client })) {
     if (opts.servableOnly && !SERVABLE.has(env.visibility)) continue;
-    if (opts.policy && !(opts.policy.spaces.includes('*') || opts.policy.spaces.some((s) => (
-      s.endsWith('/*') ? env.space.startsWith(s.slice(0, -1)) : env.space === s)))) continue;
+    if (opts.policy && !policyCoversSpace(opts.policy, env.space)) continue;
     const s = vault.sources.get(env.client, env.id);
     if (!s) continue;
     s.turns.forEach((t, i) => {

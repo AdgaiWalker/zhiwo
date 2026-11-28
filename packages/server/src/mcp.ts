@@ -3,8 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  LlmNotConfiguredError, embedderFromEnv, extract, hybridRecall, isLlmConfigured, permissionsOf, readReceipts, recallAsOf,
-  redact, rememberSemantic, renderItem, resolveProject, SkillStore, EntityStore, entityNeighbours, entityPage, sanitizeQuery, searchSources, servedFilter, timeline, READ_TOOLS,
+  LlmNotConfiguredError, embedderFromEnv, extract, isLlmConfigured, permissionsOf, readReceipts, recall, recallAsOf, parseAsOf, projectFromSlug, defaultSpaceFor,
+  redact, rememberSemantic, renderItem, resolveProject, SkillStore, EntityStore, entityPage, sanitizeQuery, searchSources, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
@@ -97,7 +97,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ project: slug, context }) => {
-    const p = slug ? { space: `projects/${slug}`, slug, root: '', remote: null, repoKey: null } : project();
+    const p = slug ? projectFromSlug(slug) : project();
     const c = compileContext(vault, policy, { project: p, context });
     return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}${nudge}`);
   });
@@ -115,32 +115,26 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, facets, spaces, context, limit, as_of }) => {
-    // An agent sometimes glues its whole prompt in front of the question; keep the ask.
-    const q = sanitizeQuery(query);
     if (as_of) {
-      const at = new Date(as_of.length <= 10 ? `${as_of}T23:59:59Z` : as_of);
-      if (Number.isNaN(at.getTime())) return fail('as_of 需要日期，例如 2026-03-01');
-      const d = await recallAsOf(vault, policy, q.query, at, { facets, spaces, context, limit: limit ?? 8, embedder });
+      const at = parseAsOf(as_of);
+      if (!at) return fail('as_of 需要日期，例如 2026-03-01');
+      const d = await recallAsOf(vault, policy, sanitizeQuery(query).query, at, { facets, spaces, context, limit: limit ?? 8, embedder });
       if (!d.items.length) return text(`在 ${as_of} 那时没有找到相关记录。`);
       const now = new Date();
       return text([DATA_NOTICE, `以下是 ${as_of} 那时成立的记录：`,
         d.items.map((i) => `${renderItem(i, { max: 1200, now })} [${i.space} · ${i.facet}]`).join('\n')].join('\n\n'));
     }
-    const filter = servedFilter(policy, { facets, spaces, limit: limit ?? 8 });
-    const r = await hybridRecall(vault, q.query, filter, embedder);
-    // Entity neighbours: a query naming a known entity also finds records that use its other names.
-    const neighbours = entityNeighbours(vault, q.query, filter).slice(0, limit ?? 8);
-    const d = deliver(vault, policy, [...r.hits, ...neighbours], { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
+    const d = await recall(vault, policy, query, { facets, spaces, context, limit, budgetTokens: 3000, embedder });
     // Degradation is part of the answer, not a log line: the model should know a miss may be a keyword miss.
-    const note = r.degraded ? '（语义检索暂时不可用，本次只按关键词查找；换几个关键词可能找到更多。）'
-      : !embedder ? '' : r.pending ? `（还有 ${r.pending} 条记录没有建立语义索引，结果可能不全。）` : '';
+    const note = d.degraded ? '（语义检索暂时不可用，本次只按关键词查找；换几个关键词可能找到更多。）'
+      : !embedder ? '' : d.pending ? `（还有 ${d.pending} 条记录没有建立语义索引，结果可能不全。）` : '';
     if (!d.items.length) return text(['没有找到相关记录。', note].filter(Boolean).join('\n'));
     const now = new Date();
     const lines = d.items.map((i) => `${renderItem(i, { max: 1200, now })} [${i.space} · ${i.facet}]`);
     const cut = d.dropped.filter((x) => x.reason === 'budget').length;
     return text([
       DATA_NOTICE,
-      q.sanitized ? `（查询过长，已按最后的问题检索：${q.query}）` : '',
+      d.sanitized ? `（查询过长，已按最后的问题检索：${d.query}）` : '',
       lines.join('\n'),
       cut ? `（另有 ${cut} 条因篇幅未列出，缩小查询范围可以看到。）` : '',
       note,
@@ -230,9 +224,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (args) => {
     if (!can.propose) return noWrite();
-    const p = project();
-    const space = args.space
-      ?? (p && ['decision', 'convention', 'fact'].includes(args.facet) ? p.space : 'personal');
+    const space = args.space ?? defaultSpaceFor(args.facet, project());
     if (!policyCovers(policy, space, args.facet)) {
       return deny('remember', `客户端 ${client} 不能写入 ${space} / ${args.facet}。`);
     }
@@ -471,9 +463,7 @@ function registerSearchFetch(server: McpServer, vault: Vault, policy: ClientPoli
     inputSchema: { query: z.string().min(1) },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query }) => {
-    const q = sanitizeQuery(query);
-    const r = await hybridRecall(vault, q.query, servedFilter(policy, { limit: 10 }), embedder);
-    const d = deliver(vault, policy, r.hits, { tool: 'search', query: q.query, budgetTokens: 3000 });
+    const d = await recall(vault, policy, query, { tool: 'search', limit: 10, budgetTokens: 3000, embedder });
     const results = d.items.map((i) => ({ id: i.id, title: i.title, url: `zhiwo://record/${i.id}` }));
     return { content: [{ type: 'text' as const, text: JSON.stringify({ results }) }] };
   });

@@ -72,10 +72,15 @@ export interface Delivery {
   has(id: string): boolean;
 }
 
+/** Whether a client's policy covers a space (`*`, an exact name, or a `prefix/*` pattern). */
+export function policyCoversSpace(policy: ClientPolicy, space: string): boolean {
+  return policy.spaces.includes('*') || policy.spaces.some((s) => (
+    s.endsWith('/*') ? space.startsWith(s.slice(0, -1)) : space === s));
+}
+
 /** Whether a client's policy covers a space × facet pair (read or write). */
 export function policyCovers(policy: ClientPolicy, space: string, facet: string): boolean {
-  const spaceOk = policy.spaces.includes('*') || policy.spaces.some((s) => (
-    s.endsWith('/*') ? space.startsWith(s.slice(0, -1)) : space === s));
+  const spaceOk = policyCoversSpace(policy, space);
   const facetOk = policy.facets.includes('*') || policy.facets.includes(facet);
   return spaceOk && facetOk;
 }

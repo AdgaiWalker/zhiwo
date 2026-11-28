@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, type Embedder, type Turn } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, cleanLabel, pkceMatches, sameSecret, type OAuthClient, type TokenInfo } from './auth.js';
 import { createServer } from './mcp.js';
 
@@ -310,8 +310,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         throw new HttpError(403, 'forbidden', `client ${token.label} may not write`);
       }
       // A client may only file conversations into spaces it is allowed to see.
-      const spaceAllowed = policy.spaces.includes('*') || policy.spaces.some((x) => (x.endsWith('/*') ? space.startsWith(x.slice(0, -1)) : space === x));
-      if (!spaceAllowed) {
+      if (!policyCoversSpace(policy, space)) {
         vault.activity({ action: 'denied', detail: `ingest：客户端 ${token.label} 不能写入空间 ${space}` });
         throw new HttpError(403, 'forbidden', `client ${token.label} may not write to ${space}`);
       }
@@ -336,7 +335,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       const policy = vault.policy(token.label);
       const context = url.searchParams.get('context') ?? undefined;
       const project = url.searchParams.get('project');
-      const p = project ? { space: `projects/${project}`, slug: project, root: '', remote: null, repoKey: null } : null;
+      const p = project ? projectFromSlug(project) : null;
       const me = compileMe(vault, policy, { context });
       const now = compileContext(vault, policy, { project: p, context, exclude: me.ids });
       const text = [me.text, now.text].filter(Boolean).join('\n\n');
