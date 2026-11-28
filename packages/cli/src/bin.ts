@@ -645,6 +645,7 @@ async function main(argv: string[]): Promise<void> {
       console.log(`嵌入模型：${embedder.id}`);
       const items = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 }).map((h) => h.item);
       const cache = VectorCache.for(vault);
+      console.log(cache.indexed ? '近邻查询：sqlite-vec（在 SQLite 里做）' : '近邻查询：逐条比对（没有装 sqlite-vec；记录到几万条会变慢）');
       let done = 0;
       try {
         for (;;) {

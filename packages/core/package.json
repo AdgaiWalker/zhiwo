@@ -24,5 +24,8 @@
   },
   "dependencies": {
     "yaml": "^2.8.1"
+  },
+  "optionalDependencies": {
+    "sqlite-vec": "^0.1.9"
   }
 }

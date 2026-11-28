@@ -250,3 +250,32 @@ describe('vectorCut (scores measured on bge-m3, 2026-11-29)', () => {
     expect(kept([0.6, 0.5, 0.3])).toEqual([0.6, 0.5]);
   });
 });
+
+describe('sqlite-vec index (A8)', () => {
+  it('when installed, neighbours come from SQLite and match the in-JS ranking; edits re-index', async () => {
+    seed();
+    const cache = VectorCache.for(vault);
+    const indexed = cache.indexed;
+    cache.close();
+    if (!indexed) return; // sqlite-vec not installed on this platform: the JS path is covered above
+    const emb = fakeEmbedder();
+    const viaVec = (await hybridRecall(vault, '怎么跟我沟通', servedFilter(all, { limit: 3 }), emb)).hits.map((h) => h.item.id);
+    process.env.ZHIWO_VEC = 'off';
+    try {
+      const viaJs = (await hybridRecall(vault, '怎么跟我沟通', servedFilter(all, { limit: 3 }), emb)).hits.map((h) => h.item.id);
+      expect(viaVec).toEqual(viaJs);
+    } finally { delete process.env.ZHIWO_VEC; }
+    // Editing a record changes its text: the neighbour index follows.
+    const target = vault.list({ statuses: ['active'], limit: 10 }).find((h) => h.item.body.includes('订单号'))!.item;
+    vault.remember({ body: '订单号前缀改成 ZW-9 了，以后测试环境也用这个', facet: 'fact', space: 'work', source: 'user', supersedes: target.id });
+    const c2 = VectorCache.for(vault);
+    try {
+      const items = vault.list({ statuses: ['active'], limit: 10 }).map((h) => h.item);
+      await ensureEmbedded(c2, emb, items);
+      const q = (await emb.embed(['测试环境']))[0]!;
+      const near = c2.nearest(emb.id, q, 10).map((n) => n.rid);
+      const newest = items.find((i) => i.body.includes('ZW-9'))!;
+      expect(near[0]).toBe(newest.id);
+    } finally { c2.close(); }
+  });
+});

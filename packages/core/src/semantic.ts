@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Hit, SearchFilter } from './index-db.js';
@@ -20,7 +21,26 @@ import type { RememberInput, RememberResult, Vault } from './vault.js';
  *   by reciprocal rank. Rememly's "vector selects, keywords only re-score"
  *   lost exact names, ids and numbers; neither lane gates the other here.
  * - Every failure degrades to keyword search and SAYS SO in the result.
+ * - Nearest-neighbour search runs inside SQLite through the `sqlite-vec`
+ *   extension when it is installed (an optional dependency with prebuilt
+ *   binaries; roadmap A8). Without it — or with ZHIWO_VEC=off — vectors are
+ *   compared in JS, as before. Same results up to 4,096 candidates; beyond
+ *   that only the 4,096 nearest are considered.
  */
+
+const require = createRequire(import.meta.url);
+/** Up to this many neighbours per query (sqlite-vec's own limit). */
+export const VEC_MAX_K = 4096;
+
+/** Load sqlite-vec into a database if it is installed and allowed. Never throws. */
+function loadVec(db: DatabaseSync): boolean {
+  if (process.env.ZHIWO_VEC === 'off') return false;
+  try {
+    const vec = require('sqlite-vec') as { load(db: unknown): void };
+    vec.load(db);
+    return true;
+  } catch { return false; }
+}
 
 export function embedText(item: Pick<Item, 'title' | 'body' | 'tags'>): string {
   const body = item.body.trim() === item.title.trim() ? '' : item.body.trim();
@@ -32,12 +52,64 @@ const hashOf = (embedderId: string, text: string): string => (
 
 export class VectorCache {
   private readonly db: DatabaseSync;
+  /** sqlite-vec is loaded: records are indexed for nearest-neighbour search in SQLite. */
+  readonly indexed: boolean;
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync(path, { allowExtension: true });
     this.db.exec(`PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL);`);
+    this.indexed = loadVec(this.db);
+    this.db.enableLoadExtension(false);
+    if (this.indexed) {
+      // Which record holds which row of which vector table, and for which text (an edit changes the key).
+      this.db.exec(`CREATE TABLE IF NOT EXISTS vec_rows (
+        n INTEGER PRIMARY KEY, rid TEXT NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL, UNIQUE (rid, tbl));`);
+    }
+  }
+
+  /** One vec0 table per (embedder, dimension): switching model never mixes vector spaces. */
+  private table(embedderId: string, dim: number): string {
+    const name = `vec_${createHash('sha256').update(embedderId).digest('hex').slice(0, 10)}_${dim}`;
+    this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING vec0(embedding float[${dim}] distance_metric=cosine)`);
+    return name;
+  }
+
+  /** Put a record's vector into the nearest-neighbour index (no-op without sqlite-vec). */
+  index(embedderId: string, rid: string, text: string, vec: Float32Array): void {
+    if (!this.indexed) return;
+    const tbl = this.table(embedderId, vec.length);
+    const key = hashOf(embedderId, text);
+    const row = this.db.prepare('SELECT n, key FROM vec_rows WHERE rid = ? AND tbl = ?').get(rid, tbl) as { n: number | bigint; key: string } | undefined;
+    if (row?.key === key) return;
+    const blob = new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength);
+    if (row) {
+      this.db.prepare(`UPDATE ${tbl} SET embedding = ? WHERE rowid = ?`).run(blob, BigInt(row.n));
+      this.db.prepare('UPDATE vec_rows SET key = ? WHERE n = ?').run(key, BigInt(row.n));
+      return;
+    }
+    const n = BigInt(this.db.prepare('INSERT INTO vec_rows (rid, tbl, key) VALUES (?, ?, ?)').run(rid, tbl, key).lastInsertRowid);
+    // node:sqlite binds JS numbers as REAL; vec0 rowids must be integers, hence BigInt.
+    this.db.prepare(`INSERT INTO ${tbl} (rowid, embedding) VALUES (?, ?)`).run(n, blob);
+  }
+
+  /** Whether `rid` is indexed with the vector of exactly this text. */
+  isIndexed(embedderId: string, rid: string, text: string, dim: number): boolean {
+    if (!this.indexed) return false;
+    const tbl = this.table(embedderId, dim);
+    const row = this.db.prepare('SELECT key FROM vec_rows WHERE rid = ? AND tbl = ?').get(rid, tbl) as { key: string } | undefined;
+    return row?.key === hashOf(embedderId, text);
+  }
+
+  /** The `k` nearest records to `q`, with cosine similarity. */
+  nearest(embedderId: string, q: Float32Array, k: number): { rid: string; sim: number }[] {
+    if (!this.indexed) return [];
+    const tbl = this.table(embedderId, q.length);
+    const rows = this.db.prepare(`SELECT r.rid AS rid, v.distance AS distance FROM ${tbl} v JOIN vec_rows r ON r.n = v.rowid
+      WHERE v.embedding MATCH ? AND k = ? ORDER BY v.distance`)
+      .all(new Uint8Array(q.buffer, q.byteOffset, q.byteLength), Math.max(1, Math.min(VEC_MAX_K, k))) as { rid: string; distance: number }[];
+    return rows.map((r) => ({ rid: r.rid, sim: 1 - r.distance }));
   }
 
   static for(vault: Vault): VectorCache {
@@ -86,11 +158,21 @@ export async function ensureEmbedded(
   max = 200,
 ): Promise<EmbedProgress> {
   const allowed = items.filter(embeddable);
-  const missing = allowed.filter((i) => !cache.get(embedder.id, embedText(i)));
+  const missing: Item[] = [];
+  for (const i of allowed) {
+    const text = embedText(i);
+    const v = cache.get(embedder.id, text);
+    if (!v) { missing.push(i); continue; }
+    // Cached but not yet in the neighbour index (index added later, or the record was edited back).
+    if (cache.indexed && !cache.isIndexed(embedder.id, i.id, text, v.length)) cache.index(embedder.id, i.id, text, v);
+  }
   const batch = missing.slice(0, max);
   if (batch.length) {
     const vecs = await embedder.embed(batch.map(embedText));
-    batch.forEach((item, i) => cache.put(embedder.id, embedText(item), vecs[i]!));
+    batch.forEach((item, i) => {
+      cache.put(embedder.id, embedText(item), vecs[i]!);
+      cache.index(embedder.id, item.id, embedText(item), vecs[i]!);
+    });
   }
   return { embedded: batch.length, pending: missing.length - batch.length, skipped: items.length - allowed.length };
 }
@@ -170,11 +252,19 @@ export async function hybridRecall(
     const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => embeddable(h.item));
     pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item))).pending;
     const [q] = await embedder.embed([query]);
-    const scored = candidates
-      .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
-      .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
-      .map(({ h, v }) => ({ ...h, score: dot(q!, v) }))
-      .sort((a, b) => b.score - a.score);
+    let scored: Hit[];
+    if (cache.indexed) {
+      // Nearest neighbours inside SQLite, then only those this filter allows.
+      const allowedIds = new Map(candidates.map((h) => [h.item.id, h]));
+      scored = cache.nearest(embedder.id, q!, Math.min(VEC_MAX_K, Math.max(candidates.length, limit)))
+        .flatMap(({ rid, sim }) => { const h = allowedIds.get(rid); return h ? [{ ...h, score: sim }] : []; });
+    } else {
+      scored = candidates
+        .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
+        .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
+        .map(({ h, v }) => ({ ...h, score: dot(q!, v) }))
+        .sort((a, b) => b.score - a.score);
+    }
     const cut = vectorCut(scored.map((x) => x.score));
     vector = scored.filter((x) => x.score >= cut).slice(0, limit);
   } catch (err) {
