@@ -29,10 +29,10 @@ function alive(pid: number): boolean {
   }
 }
 
-function stale(path: string): boolean {
+function stale(path: string, staleMs: number): boolean {
   try {
     const age = Date.now() - statSync(path).mtimeMs;
-    if (age > STALE_MS) return true;
+    if (age > staleMs) return true;
     const pid = Number.parseInt(readFileSync(path, 'utf8'), 10);
     return Number.isFinite(pid) && pid > 0 && !alive(pid);
   } catch {
@@ -40,30 +40,63 @@ function stale(path: string): boolean {
   }
 }
 
+function tryCreate(path: string): boolean {
+  try {
+    const fd = openSync(path, 'wx');
+    try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    return false;
+  }
+}
+
+/**
+ * Take a lock without waiting, for long-running single-instance work (the
+ * processing pipeline). Staleness is judged ONLY by whether the owner process
+ * is alive — a long job legitimately holds this lock for minutes. Returns a
+ * release function, or null when another live process holds it.
+ */
+export function tryLock(path: string): (() => void) | null {
+  mkdirSync(dirname(path), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (tryCreate(path)) return () => rmSync(path, { force: true });
+    if (!stale(path, Infinity)) return null;
+    rmSync(path, { force: true });
+  }
+  return null;
+}
+
+/** The lock is held by another live process and the caller asked not to wait. */
+export class LockBusyError extends Error {
+  constructor(path: string) {
+    super(`Zhiwo vault is busy (${path})`);
+    this.name = 'LockBusyError';
+  }
+}
+
 const held = new Map<string, number>();
 
-/** Run `fn` holding the lock at `path`. Re-entrant within a process. */
-export function withFileLock<T>(path: string, fn: () => T): T {
+/**
+ * Run `fn` holding the lock at `path`. Re-entrant within a process.
+ * `waitMs: 0` fails fast with LockBusyError instead of waiting.
+ */
+export function withFileLock<T>(path: string, fn: () => T, opts: { waitMs?: number } = {}): T {
   const depth = held.get(path) ?? 0;
   if (depth > 0) {
     held.set(path, depth + 1);
     try { return fn(); } finally { held.set(path, depth); }
   }
   mkdirSync(dirname(path), { recursive: true });
-  const deadline = Date.now() + WAIT_MS;
+  const deadline = Date.now() + (opts.waitMs ?? WAIT_MS);
   let wait = 2;
   for (;;) {
-    try {
-      const fd = openSync(path, 'wx');
-      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      if (stale(path)) { rmSync(path, { force: true }); continue; }
-      if (Date.now() > deadline) throw new Error(`Zhiwo vault is locked by another process (${path}). If nothing is running, delete that file.`);
-      sleep(wait);
-      wait = Math.min(wait * 2, 50);
-    }
+    if (tryCreate(path)) break;
+    if (stale(path, STALE_MS)) { rmSync(path, { force: true }); continue; }
+    if (opts.waitMs === 0) throw new LockBusyError(path);
+    if (Date.now() > deadline) throw new Error(`Zhiwo vault is locked by another process (${path}). If nothing is running, delete that file.`);
+    sleep(wait);
+    wait = Math.min(wait * 2, 50);
   }
   held.set(path, 1);
   try {

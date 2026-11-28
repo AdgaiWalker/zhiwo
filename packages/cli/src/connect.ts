@@ -31,8 +31,9 @@ export interface ConnectOptions {
 
 const defaultRunClaude = (args: string[]) => { execFileSync('claude', args, { stdio: 'ignore' }); };
 
-/** Our hook commands always contain this, which is how we find and replace them. */
-const HOOK_MARK = 'hook session-start --client';
+/** Our hook commands always contain one of these, which is how we find and replace them. */
+const HOOK_MARKS = { 'session-start': 'hook session-start --client', capture: 'hook capture --client' } as const;
+type HookKind = keyof typeof HOOK_MARKS;
 
 function args(l: Launch, ...rest: string[]): string[] {
   return [l.bin, ...rest, '--home', l.home];
@@ -40,8 +41,8 @@ function args(l: Launch, ...rest: string[]): string[] {
 
 const shellQuote = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
-function hookCommand(l: Launch, client: string): string {
-  return [l.node, ...args(l, 'hook', 'session-start', '--client', client)].map(shellQuote).join(' ');
+function hookCommand(l: Launch, client: string, kind: HookKind = 'session-start'): string {
+  return [l.node, ...args(l, 'hook', kind, '--client', client)].map(shellQuote).join(' ');
 }
 
 function readJson(file: string): Record<string, unknown> {
@@ -65,10 +66,11 @@ function backupAndWrite(file: string, text: string, dryRun: boolean): void {
 type HookGroup = { matcher?: string; hooks?: { type?: string; command?: string }[]; command?: string };
 
 /** Add our hook to a `{ hooks: { [event]: group[] } }` document, replacing any earlier zhiwo entry. */
-function upsertHook(doc: Record<string, unknown>, event: string, group: HookGroup): void {
+function upsertHook(doc: Record<string, unknown>, event: string, group: HookGroup, kind: HookKind = 'session-start'): void {
+  const mark = HOOK_MARKS[kind];
   const hooks = (doc.hooks && typeof doc.hooks === 'object' ? doc.hooks : {}) as Record<string, HookGroup[]>;
-  const ours = (g: HookGroup) => (g.command ?? '').includes(HOOK_MARK)
-    || (g.hooks ?? []).some((h) => (h.command ?? '').includes(HOOK_MARK));
+  const ours = (g: HookGroup) => (g.command ?? '').includes(mark)
+    || (g.hooks ?? []).some((h) => (h.command ?? '').includes(mark));
   hooks[event] = [...(Array.isArray(hooks[event]) ? hooks[event] : []).filter((g) => !ours(g)), group];
   doc.hooks = hooks;
 }
@@ -97,8 +99,12 @@ function connectClaudeCode(l: Launch, dryRun: boolean, runClaude: (args: string[
     matcher: 'startup|resume|clear|compact',
     hooks: [{ type: 'command', command: hookCommand(l, 'claude-code') }],
   });
+  // Capture: every finished turn (cheap: it only queues), before compaction, and at the end.
+  for (const event of ['Stop', 'PreCompact', 'SessionEnd']) {
+    upsertHook(doc, event, { hooks: [{ type: 'command', command: hookCommand(l, 'claude-code', 'capture') }] }, 'capture');
+  }
   backupAndWrite(settings, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
-  changes.push({ file: settings, action: 'added SessionStart hook' });
+  changes.push({ file: settings, action: 'added SessionStart hook and capture hooks (Stop, PreCompact, SessionEnd)' });
   return changes;
 }
 
@@ -128,8 +134,10 @@ function connectCodex(l: Launch, dryRun: boolean): Change[] {
     matcher: 'startup|resume',
     hooks: [{ type: 'command', command: hookCommand(l, 'codex') }],
   });
+  // Codex has no session-end event: a session is treated as over after 30 idle minutes.
+  upsertHook(doc, 'Stop', { hooks: [{ type: 'command', command: hookCommand(l, 'codex', 'capture') }] }, 'capture');
   backupAndWrite(hooksFile, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
-  changes.push({ file: hooksFile, action: 'added SessionStart hook (approve it once with /hooks in Codex)' });
+  changes.push({ file: hooksFile, action: 'added SessionStart and Stop (capture) hooks — approve them once with /hooks in Codex' });
   return changes;
 }
 

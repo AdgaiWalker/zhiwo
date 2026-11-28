@@ -22,8 +22,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         node: ['22', '24']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -31,3 +31,8 @@ jobs:
       - run: npm run build
       # No model is configured in CI: tests use fake LLM / embedding implementations and never reach the network.
       - run: npm test
+      - name: Scale test (10,000 records)
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: npx vitest run packages/core/src/perf.test.ts
+        env:
+          ZHIWO_PERF: '1'

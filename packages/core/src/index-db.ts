@@ -8,7 +8,11 @@ import type { Item } from './types.js';
  * A derived, disposable SQLite index over the Markdown vault. The files are the
  * source of truth: deleting `.zhiwo/index.sqlite` loses nothing.
  */
-const SCHEMA_VERSION = 2;
+/**
+ * 3: the full-text table is keyed by the items table's rowid. (2 deleted from it
+ * by an unindexed `id` column: a full scan per write, 9 ms each at 10k records.)
+ */
+const SCHEMA_VERSION = 3;
 
 interface Row {
   id: string; path: string; updated: string; data: string;
@@ -74,7 +78,9 @@ export class VaultIndex {
   constructor(
     private readonly root: string,
     dbPath: string,
-    private readonly exclusive: <T>(fn: () => T) => T = (fn) => fn(),
+    private readonly exclusive: <T>(fn: () => T, opts?: { waitMs?: number }) => T = (fn) => fn(),
+    /** Told about files changed or removed outside Zhiwo (hand edits), with the version the index last saw. */
+    private readonly onExternalChange?: (previous: Item, rel: string, removed: boolean) => void,
   ) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
@@ -96,7 +102,7 @@ export class VaultIndex {
           CREATE TABLE evidence (item_id TEXT NOT NULL, ref TEXT NOT NULL);
           CREATE INDEX evidence_ref_idx ON evidence(ref);
           CREATE INDEX evidence_item_idx ON evidence(item_id);
-          CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title, body, tags, tokenize='trigram');
+          CREATE VIRTUAL TABLE items_fts USING fts5(title, body, tags, tokenize='trigram');
           PRAGMA user_version = ${SCHEMA_VERSION};
         `);
       });
@@ -132,13 +138,36 @@ export class VaultIndex {
     if (!plan.upserts.length && !plan.removals.length) {
       return { added: 0, updated: 0, removed: 0, skipped: plan.skipped };
     }
+    try {
+      return this.applyPlan();
+    } catch (err) {
+      // Another process is in the middle of a long write (an import, a backfill): read the index
+      // as it is rather than stall — the next call picks the changes up.
+      if ((err as Error).name === 'LockBusyError') return { added: 0, updated: 0, removed: 0, skipped: plan.skipped };
+      throw err;
+    }
+  }
+
+  private applyPlan(): { added: number; updated: number; removed: number; skipped: string[] } {
     return this.exclusive(() => {
       // Re-plan inside the lock: another process may have applied the same changes meanwhile.
       const fresh = this.plan();
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        for (const path of fresh.removals) this.removePath(path);
-        for (const u of fresh.upserts) this.upsert(u.item, u.rel, u.mtime);
+        const previous = (rel: string) => {
+          const r = this.db.prepare('SELECT id, path, updated, data FROM items WHERE path = ?').get(rel) as Row | undefined;
+          return r ? rowToItem(r) : null;
+        };
+        for (const path of fresh.removals) {
+          const old = previous(path);
+          if (old && this.onExternalChange) this.onExternalChange(old, path, true);
+          this.removePath(path);
+        }
+        for (const u of fresh.upserts) {
+          const old = u.isNew ? null : previous(u.rel);
+          if (old && this.onExternalChange) this.onExternalChange(old, u.rel, false);
+          this.upsert(u.item, u.rel, u.mtime);
+        }
         this.db.exec('COMMIT');
       } catch (err) {
         this.db.exec('ROLLBACK');
@@ -150,7 +179,7 @@ export class VaultIndex {
         removed: fresh.removals.length,
         skipped: fresh.skipped,
       };
-    });
+    }, { waitMs: 0 });
   }
 
   /** Read-only: what the files say versus what the index holds. */
@@ -192,18 +221,37 @@ export class VaultIndex {
   upsert(item: Item, rel: string, mtime: number): void {
     this.removePath(rel);
     this.removeId(item.id);
-    this.db.prepare('INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
       item.id, rel, item.space, item.kind, item.facet, item.visibility, item.status, item.title, item.body,
       item.updated, mtime, JSON.stringify(item),
     );
-    this.db.prepare('INSERT INTO items_fts (id, title, body, tags) VALUES (?,?,?,?)')
-      .run(item.id, item.title, item.body, [...item.tags, ...item.appliesTo].join(' '));
+    this.db.prepare('INSERT INTO items_fts (rowid, title, body, tags) VALUES (?,?,?,?)')
+      .run(lastInsertRowid, item.title, item.body, [...item.tags, ...item.appliesTo].join(' '));
     const ins = this.db.prepare('INSERT INTO evidence (item_id, ref) VALUES (?,?)');
     for (const ref of new Set(item.evidence.map((e) => e.ref))) ins.run(item.id, ref);
   }
 
+  private txOpen = false;
+
+  /** Group many index writes into one transaction (batch mode); `commit` closes it. */
+  begin(): void {
+    if (this.txOpen) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    this.txOpen = true;
+  }
+
+  commit(): void {
+    if (!this.txOpen) return;
+    this.txOpen = false;
+    this.db.exec('COMMIT');
+  }
+
+  /** Drop a record from the index after its file was deleted by Zhiwo itself. */
+  removeById(id: string): void { this.removeId(id); }
+
   private removeId(id: string): void {
-    this.db.prepare('DELETE FROM items_fts WHERE id = ?').run(id);
+    const row = this.db.prepare('SELECT rowid FROM items WHERE id = ?').get(id) as { rowid: number } | undefined;
+    if (row) this.db.prepare('DELETE FROM items_fts WHERE rowid = ?').run(row.rowid);
     this.db.prepare('DELETE FROM evidence WHERE item_id = ?').run(id);
     this.db.prepare('DELETE FROM items WHERE id = ?').run(id);
   }
@@ -256,15 +304,20 @@ export class VaultIndex {
     return rows.map((r) => ({ item: rowToItem(r), path: r.path, score: 0 }));
   }
 
-  search(query: string, f: SearchFilter): Hit[] {
+  /**
+   * @param opts.fallback the near-miss pass for short and CJK terms (LIKE scans). On by
+   *   default for interactive recall; write-time duplicate checks turn it off — it is a full
+   *   table scan per term and dominated write time at 10k records.
+   */
+  search(query: string, f: SearchFilter, opts: { fallback?: boolean } = {}): Hit[] {
     const limit = f.limit ?? 10;
     const { fts, short } = buildQuery(query);
     const w = this.where(f);
     const scores = new Map<string, { row: Row; score: number }>();
     if (fts) {
       const rows = this.db.prepare(`
-        SELECT i.id, i.path, i.updated, i.data, bm25(items_fts, 0, 3.0, 1.0, 2.0) AS rank FROM items_fts
-        JOIN items i ON i.id = items_fts.id
+        SELECT i.id, i.path, i.updated, i.data, bm25(items_fts, 3.0, 1.0, 2.0) AS rank FROM items_fts
+        JOIN items i ON i.rowid = items_fts.rowid
         WHERE items_fts MATCH ? AND ${w.sql}
         ORDER BY rank LIMIT ?`).all(fts, ...w.params, limit * 4) as unknown as (Row & { rank: number })[];
       for (const r of rows) scores.set(r.id, { row: r, score: -r.rank });
@@ -272,7 +325,7 @@ export class VaultIndex {
     // Each short-term hit adds 1; a lone bigram match is too weak to count when
     // the query had several, so require at least half of them to match.
     const likeHits = new Map<string, { row: Row; n: number }>();
-    for (const term of [...new Set(short)]) {
+    for (const term of opts.fallback === false ? [] : [...new Set(short)]) {
       const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
       const rows = this.db.prepare(`
         SELECT i.id, i.path, i.updated, i.data FROM items i

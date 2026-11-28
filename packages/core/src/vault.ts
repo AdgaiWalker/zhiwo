@@ -5,11 +5,14 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { withFileLock } from './lock.js';
+import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
+import { SourceStore } from './sources.js';
+import { DEFAULT_CAPTURE, type CaptureConfig } from './capture.js';
 import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, PROMOTE_AT_EVIDENCE } from './lifecycle.js';
-import { serializeItem } from './markdown.js';
+import { parseItem, serializeItem } from './markdown.js';
 import { ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
   isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
@@ -28,6 +31,8 @@ export interface VaultConfig {
   /** Per-client read/write policy; clients not listed get `defaultPolicy`. */
   clients: Record<string, ClientConfig>;
   defaultPolicy: ClientConfig;
+  /** Session capture switches (plan step 1, M4). */
+  capture?: Partial<CaptureConfig>;
 }
 
 const DEFAULT_CONFIG: VaultConfig = {
@@ -95,6 +100,8 @@ export interface Receipt {
   ids: string[];
   /** Retrieved but not delivered: over budget or not applicable. */
   dropped?: string[];
+  /** `id@rev` of what was delivered: which VERSION the client saw. */
+  versions?: string[];
 }
 
 /**
@@ -128,7 +135,10 @@ export function stripPrivate(text: string): string {
   return current.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-const GITIGNORE_LINES = ['.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/write.lock'];
+const GITIGNORE_LINES = [
+  '.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/ops.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/*.lock',
+  '.zhiwo/queue/', 'sources/',
+];
 
 /** Ceiling on what me.md / now.md contribute to a session. */
 export const DOC_MAX_CHARS = { me: 6000, now: 3000 } as const;
@@ -174,14 +184,30 @@ function atomicWrite(path: string, text: string): void {
 
 export class Vault {
   readonly index: VaultIndex;
+  readonly history: History;
+  readonly sources: SourceStore;
+  /** Who is acting, for history and the activity log: `user`, `agent:<client>`, `capture:<client>`. */
+  actor = 'user';
+  /** Through which surface: `cli`, `mcp`, `hook`, `process`, `api`. */
+  via = 'cli';
 
   private constructor(readonly root: string) {
     protectSecrets(root);
     loadEnvFile(join(root, '.zhiwo', '.env'));
+    this.history = new History(join(root, '.zhiwo', 'history.sqlite'));
+    this.sources = new SourceStore(root);
     this.index = new VaultIndex(
       root,
       join(root, '.zhiwo', 'index.sqlite'),
-      (fn) => withFileLock(join(root, '.zhiwo', 'write.lock'), fn),
+      (fn, opts) => withFileLock(join(root, '.zhiwo', 'write.lock'), fn, opts),
+      (previous, rel, removed) => {
+        // A file changed or vanished outside Zhiwo: keep the version we last knew.
+        this.history.record({
+          id: previous.id, rev: previous.rev ?? 1, ts: new Date().toISOString(), actor: 'user', via: 'file',
+          action: removed ? 'hand-delete' : 'hand-edit', text: serializeItem(previous), path: rel,
+        });
+        this.activity({ action: removed ? 'hand-delete' : 'hand-edit', ids: [previous.id], actor: 'user', via: 'file' });
+      },
     );
     this.index.sync();
   }
@@ -217,7 +243,76 @@ export class Vault {
     return new Vault(root);
   }
 
-  close(): void { this.index.close(); }
+  close(): void { this.index.close(); this.history.close(); }
+
+  /**
+   * Re-read changed files into the index before a read. Skipped inside a batch
+   * (the batch synced once and every write updates the index itself), and
+   * within `syncTtlMs` of the last sync — long-running readers such as the MCP
+   * server and the session-start hook set it so one compile does not walk the
+   * vault a dozen times.
+   */
+  syncTtlMs = 0;
+  private lastSync = 0;
+  private sync(): void {
+    if (this.batchIds) return;
+    if (this.syncTtlMs > 0 && Date.now() - this.lastSync < this.syncTtlMs) return;
+    this.index.sync();
+    this.lastSync = Date.now();
+  }
+
+  private batchIds?: Set<string>;
+  private batchWrites = 0;
+  /** Contradiction-guard hits not recorded as conflicts during the last batch (see conflictPlausible). */
+  lastBatchSuppressed = 0;
+
+  /**
+   * Many writes under one lock and one index sync — for imports and backfill.
+   * Re-entrant. Inside a batch, records written by the same batch are never
+   * flagged as conflicting with each other: a list of runs or expenses has the
+   * same sentence shape with different numbers by nature.
+   */
+  batch<T>(fn: () => T): T {
+    return this.locked(() => {
+      if (this.batchIds) return fn();
+      this.index.sync();
+      this.lastSync = Date.now();
+      this.batchIds = new Set();
+      this.lastBatchSuppressed = 0;
+      this.index.begin();
+      try {
+        return fn();
+      } finally {
+        this.batchIds = undefined;
+        // Commit even on failure: the files already written must stay indexed.
+        this.index.commit();
+      }
+    });
+  }
+
+  /**
+   * Whether a contradiction-guard hit between two records can be a real
+   * contradiction. Not when either is an episode (two runs of different
+   * lengths both happened), not when both are dated to different days, and
+   * not between records written by the same batch.
+   */
+  private conflictPlausible(a: Item, b: Item): boolean {
+    if (a.kind === 'episode' || b.kind === 'episode') return false;
+    if (a.eventDate && b.eventDate && a.eventDate.slice(0, 10) !== b.eventDate.slice(0, 10)) return false;
+    if (this.batchIds?.has(b.id)) return false;
+    return true;
+  }
+
+  /** Append to the activity log. Never throws: logging must not break a write that already happened. */
+  activity(a: Omit<Activity, 'ts' | 'actor' | 'via'> & { actor?: string; via?: string }): void {
+    try {
+      appendActivity(join(this.root, '.zhiwo', 'activity.jsonl'), { actor: this.actor, via: this.via, ...a });
+    } catch { /* see above */ }
+  }
+
+  readActivity(filter: { security?: boolean; id?: string; limit?: number; since?: string } = {}): Activity[] {
+    return readActivity(join(this.root, '.zhiwo', 'activity.jsonl'), filter);
+  }
 
   /**
    * Hold the vault's write lock for a read-modify-write. Every public mutation
@@ -250,6 +345,30 @@ export class Vault {
     };
   }
 
+  captureConfig(): CaptureConfig {
+    const c = this.config().capture ?? {};
+    const off = process.env.ZHIWO_CAPTURE_OFF === '1';
+    return {
+      enabled: !off && c.enabled !== false,
+      excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : DEFAULT_CAPTURE.excludeProjects,
+    };
+  }
+
+  /** Turn capture on or off, globally or for one project slug. */
+  setCapture(on: boolean, project?: string): CaptureConfig {
+    this.locked(() => {
+      const file = join(this.root, '.zhiwo', 'config.json');
+      const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
+      const cur: Partial<CaptureConfig> = raw.capture ?? {};
+      const exclude = new Set(cur.excludeProjects ?? []);
+      if (project) { if (on) exclude.delete(project); else exclude.add(project); }
+      raw.capture = { enabled: project ? cur.enabled !== false : on, excludeProjects: [...exclude] };
+      atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
+    });
+    this.activity({ action: 'capture-config', detail: `${project ?? '全局'} → ${on ? '开' : '关'}` });
+    return this.captureConfig();
+  }
+
   /** Set a client's trust level in config.json, keeping the rest of its entry. */
   setTrust(client: string, trust: 'trusted' | 'untrusted'): void {
     this.locked(() => {
@@ -258,6 +377,7 @@ export class Vault {
       raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
       atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
     });
+    this.activity({ action: 'trust', detail: `${client} → ${trust}` });
   }
 
   /** me.md / now.md with comments and private blocks removed. */
@@ -288,13 +408,33 @@ export class Vault {
     return join(this.root, 'spaces', item.space, item.facet, `${item.id}.md`);
   }
 
-  private write(item: Item, path: string): void {
+  private rel(abs: string): string { return abs.slice(this.root.length + 1).replace(/\\/g, '/'); }
+
+  /**
+   * Write a record. The version being replaced goes to history FIRST: if that
+   * fails, the record file is not touched. Sets `item.rev` to the next number.
+   */
+  private write(item: Item, path: string, action = 'update'): void {
+    let prevText: string | undefined;
+    try { prevText = readFileSync(path, 'utf8'); } catch { /* new record */ }
+    if (prevText !== undefined) {
+      const prevRev = parseItem(prevText, item.space)?.rev ?? 1;
+      this.history.record({
+        id: item.id, rev: prevRev, ts: new Date().toISOString(), actor: this.actor, via: this.via, action, text: prevText,
+        path: this.rel(path),
+      });
+      item.rev = prevRev + 1;
+    } else {
+      item.rev = item.rev ?? 1;
+    }
     atomicWrite(path, serializeItem(item));
-    this.index.upsert(item, path.slice(this.root.length + 1).replace(/\\/g, '/'), statSync(path).mtimeMs);
+    this.index.upsert(item, this.rel(path), statSync(path).mtimeMs);
+    // Inside a batch, commit in chunks so readers in other processes see progress.
+    if (this.batchIds && ++this.batchWrites % 200 === 0) { this.index.commit(); this.index.begin(); }
   }
 
   get(id: string): { item: Item; path: string } | null {
-    this.index.sync();
+    this.sync();
     return this.index.get(id);
   }
 
@@ -309,7 +449,7 @@ export class Vault {
     if (input.visibility && !isVisibility(input.visibility)) throw new Error(`invalid visibility: ${input.visibility}`);
     const appliesTo = (input.appliesTo ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean);
     for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
-    this.index.sync();
+    this.sync();
     const ts = now.toISOString();
     const kind = input.kind ?? 'fact';
     const basis = input.basis ?? 'stated';
@@ -371,7 +511,7 @@ export class Vault {
     // is ever replaced on a guard's say-so.
     const lexical = this.index.search(`${item.title} ${body.slice(0, 200)}`, {
       spaces: [item.space], statuses: ['active', 'hypothesis'], limit: 4,
-    });
+    }, { fallback: false });
     // Callers with an embedder pass semantic neighbours too (semantic.ts).
     const seenIds = new Set<string>();
     const similar: Neighbour[] = [...(opts.neighbours ?? []), ...lexical]
@@ -379,19 +519,32 @@ export class Vault {
         && ['active', 'hypothesis'].includes(h.item.status)
         && !seenIds.has(h.item.id) && seenIds.add(h.item.id))
       .slice(0, 5)
-      .map((h) => ({ ...h, verdict: judgeAgainstNeighbour(body, h.item.body) }));
+      .map((h) => {
+        const verdict = judgeAgainstNeighbour(body, h.item.body);
+        if (verdict === 'conflict' && !this.conflictPlausible(item, h.item)) {
+          if (this.batchIds) this.lastBatchSuppressed += 1;
+          return { ...h, verdict: 'none' as const };
+        }
+        return { ...h, verdict };
+      });
     item.conflicts = [...new Set([
       ...conflictsWith.filter((id) => id !== supersedesId && !!this.index.get(id)),
       ...similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id),
     ])];
 
     this.write(item, this.pathFor(item));
+    this.batchIds?.add(item.id);
     let flagged: string[] = [];
     if (superseded) {
-      this.write(superseded, join(this.root, this.index.get(superseded.id)!.path));
+      this.write(superseded, join(this.root, this.index.get(superseded.id)!.path), 'supersede');
       flagged = this.flagDependents(superseded.id, ts);
     }
     const held = heldFor ? { reason: heldFor, excerpt: finding?.excerpt } : undefined;
+    this.activity({
+      action: held ? 'held' : 'remember', actor: input.source, ids: [item.id, ...(superseded ? [superseded.id] : [])],
+      detail: [held?.reason, superseded ? `替代 ${superseded.id}` : '', item.conflicts.length ? `冲突 ${item.conflicts.join(',')}` : '']
+        .filter(Boolean).join('；') || undefined,
+    });
     return { item, similar, superseded, flagged, held };
   }
 
@@ -400,7 +553,7 @@ export class Vault {
     const out: string[] = [];
     for (const dep of this.index.dependents(`item:${id}`)) {
       if (dep.item.needsReview || !['active', 'hypothesis'].includes(dep.item.status)) continue;
-      this.write({ ...dep.item, needsReview: true, updated: ts }, join(this.root, dep.path));
+      this.write({ ...dep.item, needsReview: true, updated: ts }, join(this.root, dep.path), 'needs-review');
       out.push(dep.item.id);
     }
     return out;
@@ -439,7 +592,8 @@ export class Vault {
     const promoted = item.status === 'hypothesis' && !item.heldFor && opts.mayPromote !== false
       && independentEvidence(item) >= PROMOTE_AT_EVIDENCE;
     if (promoted) item.status = 'active';
-    this.write(item, join(this.root, found.path));
+    this.write(item, join(this.root, found.path), 'support');
+    this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: evidence.ref });
     return { item, promoted };
   }
 
@@ -451,7 +605,8 @@ export class Vault {
     const item: Item = {
       ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, heldFor: undefined, updated: ts,
     };
-    this.write(item, join(this.root, found.path));
+    this.write(item, join(this.root, found.path), 'confirm');
+    this.activity({ action: 'confirm', ids: [id], detail: found.item.heldFor ? `放行（${found.item.heldFor}）` : undefined });
     return item;
   }
 
@@ -459,7 +614,8 @@ export class Vault {
   private holdUnlocked(id: string, reason: string, now = new Date()): Item {
     const found = this.mustGet(id);
     const item: Item = { ...found.item, status: 'hypothesis', heldFor: reason, confirmedAt: undefined, updated: now.toISOString() };
-    this.write(item, join(this.root, found.path));
+    this.write(item, join(this.root, found.path), 'hold');
+    this.activity({ action: 'scan-hold', ids: [id], detail: reason });
     return item;
   }
 
@@ -468,8 +624,10 @@ export class Vault {
     const found = this.mustGet(id);
     const ts = now.toISOString();
     const item: Item = { ...found.item, status: 'retracted', validTo: found.item.validTo ?? ts, updated: ts };
-    this.write(item, join(this.root, found.path));
-    return { item, flagged: this.flagDependents(id, ts) };
+    this.write(item, join(this.root, found.path), 'retract');
+    const flagged = this.flagDependents(id, ts);
+    this.activity({ action: 'retract', ids: [id, ...flagged] });
+    return { item, flagged };
   }
 
   /** Soft-forget keeps the file (status: forgotten); hard deletes it. Dependents are flagged. */
@@ -478,15 +636,48 @@ export class Vault {
     const abs = join(this.root, found.path);
     const ts = now.toISOString();
     if (opts.hard) {
+      this.history.record({
+        id, rev: found.item.rev ?? 1, ts, actor: this.actor, via: this.via, action: 'forget-hard',
+        text: readFileSync(abs, 'utf8'), path: found.path,
+      });
       rmSync(abs, { force: true });
-      this.index.sync();
-      this.flagDependents(id, ts);
+      this.index.removeById(id);
+      const flagged = this.flagDependents(id, ts);
+      this.activity({ action: 'forget-hard', ids: [id, ...flagged] });
       return found.item;
     }
     const item: Item = { ...found.item, status: 'forgotten', updated: ts };
-    this.write(item, abs);
-    this.flagDependents(id, ts);
+    this.write(item, abs, 'forget');
+    const flagged = this.flagDependents(id, ts);
+    this.activity({ action: 'forget', ids: [id, ...flagged] });
     return item;
+  }
+
+  /** Every stored earlier version of a record, oldest first. */
+  revisions(id: string): Revision[] {
+    return this.history.list(id);
+  }
+
+  /**
+   * Go back to the previous version of one record (also restores a hard-deleted
+   * one). The version being replaced is kept in history, so undo can be undone.
+   * Only this record changes: links such as a supersede it took part in are
+   * not unwound.
+   */
+  private undoUnlocked(id: string, now = new Date()): Item {
+    const cur = this.get(id);
+    const curText = cur ? readFileSync(join(this.root, cur.path), 'utf8') : null;
+    const curHash = curText === null ? null : contentHash(curText);
+    const prev = [...this.history.list(id)].reverse().find((r) => r.hash !== curHash);
+    if (!prev) throw new Error(`no earlier version of ${id}`);
+    const relPath = cur?.path ?? prev.path;
+    const space = /^spaces\/(personal|work|projects\/[^/]+)\//.exec(relPath)?.[1] ?? 'personal';
+    const restored = parseItem(prev.text, space);
+    if (!restored) throw new Error(`stored version of ${id} is unreadable`);
+    restored.updated = now.toISOString();
+    this.write(restored, join(this.root, relPath), 'undo');
+    this.activity({ action: 'undo', ids: [id], detail: `回到第 ${prev.rev} 版` });
+    return restored;
   }
 
   // --- public mutations: each holds the vault write lock for its whole read-modify-write ---
@@ -511,6 +702,10 @@ export class Vault {
     return this.locked(() => this.forgetUnlocked(id, opts, now));
   }
 
+  undo(id: string, now = new Date()): Item {
+    return this.locked(() => this.undoUnlocked(id, now));
+  }
+
   support(
     id: string,
     evidence: Evidence,
@@ -532,12 +727,12 @@ export class Vault {
   }
 
   search(query: string, filter: SearchFilter): Hit[] {
-    this.index.sync();
+    this.sync();
     return this.index.search(query, filter);
   }
 
   list(filter: SearchFilter): Hit[] {
-    this.index.sync();
+    this.sync();
     return this.index.list(filter);
   }
 

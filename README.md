@@ -14,7 +14,7 @@ Zhiwo 是一个本地优先、开源的个人上下文工具。它不是又一�
 - **分场合**：记录可以只在某个场合成立（写代码、写推特……），AI 只拿到当前场合适用的部分。
 - **看得见 AI 读了什么**：每次读取都记在 `.zhiwo/receipts.jsonl`。
 
-> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入已完成；会话自动采集和远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
+> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入、会话自动采集、历史回填、修订历史和活动日志已完成；远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
 >
 > **关于写入的安全**：不受信任的客户端（默认是除 Claude Code、Codex、Cursor 之外的所有客户端）写入的记录会先被扣住，你确认后才给 AI；任何 AI 写入的内容只要像指令（外发数据、读取凭据、执行命令、绕过规则）也会被扣住。这是基于规则的检查，换一种说法的恶意内容可能漏过，见下方「写入的信任」。
 
@@ -72,13 +72,31 @@ zhiwo reindex
 | 依据 `basis` | `stated` 你说过（默认）· `corrected` 你纠正过 · `observed` 观察到 · `inferred` 推断 |
 | 稳定性 `stability` | `permanent` · `slow` · `medium` · `fast`，决定多久没有新依据就开始淡出 |
 
+## 会话自动采集
+
+`zhiwo connect` 装好以后，你在 Claude Code、Codex 里的对话会自动存进资料库，不用手动记：
+
+- 每轮对话结束，钩子把会话交给后台进程，自己立刻返回（实测 0.07 秒），不拖慢工具。
+- 后台进程只存你和助手说的话，工具输出不存；存之前把认得出的密钥、密码、手机号等换成 `[已隐去]`。
+- 原文存在 `sources/`（来源层），默认不给 AI、不进 git。配置了 LLM 时，会话结束或 30 分钟没动静后，从中抽取记录。
+
+```bash
+zhiwo backfill --dry-run          # 看看磁盘上最近 30 天有多少历史会话、抽取大约要多少 token
+zhiwo backfill                    # 存进来源层（默认只存不抽取）
+zhiwo process --include-backfill  # 需要时再抽取
+zhiwo process --status            # 抽取进度
+zhiwo capture off [--project 项目] # 关掉采集
+zhiwo history <id>                # 一条记录的所有版本；zhiwo undo <id> 回到上一版
+zhiwo log --security              # 被扣住的写入、被拒绝的操作、信任等级变更
+```
+
 ## 模型配置（可选，由你自己填）
 
 Zhiwo 不绑定任何模型厂商，只做接口兼容。两类模型都是可选的，不配也能用：
 
 | 模型 | 用来做什么 | 不配置时 |
 | --- | --- | --- |
-| LLM | 从对话里抽取记录、判断和已有记录是相同 / 矛盾 / 补充、拆分导入的记忆 | `remember` / `recall` / 会话注入照常；`extract` 不可用；`import` 按行拆分 |
+| LLM | 从对话里抽取记录、判断和已有记录是相同 / 矛盾 / 补充、拆分导入的记忆 | `remember` / `recall` / 会话注入照常；会话照样采集进来源层，但不抽取；`extract` 不可用；`import` 按行拆分 |
 | 嵌入模型 | 语义检索：换个说法、中英文混用也能找到；写入时发现「意思相同、用词不同」的已有记录 | `recall` 只按关键词查找 |
 
 配置写在 `~/zhiwo/.zhiwo/.env`（这个文件不会进 git；同名环境变量优先）：
@@ -168,25 +186,17 @@ zhiwo scan [--hold]                  # 检查已经生效的记录里有没有�
 │   ├── personal/<维度>/<id>.md
 │   ├── work/<维度>/<id>.md
 │   └── projects/<仓库>/<维度>/<id>.md
+├── sources/             会话原文（已脱敏，默认不进 git）
 └── .zhiwo/
-    ├── config.json      客户端权限
-    ├── index.sqlite     全文索引（可删）
-    ├── vectors.sqlite   向量缓存（可删）
-    ├── .env             API key（不进 git）
-    └── receipts.jsonl   读取回执
+    ├── config.json      客户端权限、采集开关
+    ├── .env             模型的 key（不进 git）
+    ├── history.sqlite   每条记录的历史版本
+    ├── activity.jsonl   活动日志
+    ├── receipts.jsonl   读取回执
+    └── index.sqlite、vectors.sqlite、ops.sqlite   索引、向量缓存、抽取进度（都可删）
 ```
 
-按客户端限制可见范围（`.zhiwo/config.json`）：
-
-```json
-{
-  "version": 1,
-  "defaultPolicy": { "spaces": ["*"], "facets": ["*"], "write": true },
-  "clients": {
-    "cursor": { "spaces": ["work", "projects/*"], "facets": ["*"], "write": true }
-  }
-}
-```
+完整说明见 [docs/reference.md](docs/reference.md)。
 
 ## 文档
 

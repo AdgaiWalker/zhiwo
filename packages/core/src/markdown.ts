@@ -55,6 +55,7 @@ export function parseItem(text: string, space: string): Item | null {
   const kind = isKind(data.kind) ? data.kind : 'fact';
   return {
     id,
+    rev: Number.isInteger(data.rev) && (data.rev as number) > 0 ? data.rev as number : 1,
     title: title ?? content.slice(0, 60),
     body: content,
     kind,
@@ -86,6 +87,7 @@ export function parseItem(text: string, space: string): Item | null {
 export function serializeItem(item: Item): string {
   const data: Record<string, unknown> = {
     id: item.id,
+    rev: item.rev ?? 1,
     kind: item.kind,
     facet: item.facet,
     basis: item.basis,

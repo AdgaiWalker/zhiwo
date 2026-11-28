@@ -110,7 +110,7 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 
 ## 3. 存储布局
 
-这是目标布局。目前已有的是 `me.md`、`now.md`、`spaces/`（含 `guide.md`）和 `.zhiwo/`；`self/`、`skills/`、`pages/`、`journal/`、`sources/`、`glossary.md` 还没有，「待确认」目前是 `zhiwo inbox` 命令而不是目录。
+这是目标布局。目前已有的是 `me.md`、`now.md`、`spaces/`（含 `guide.md`）、`sources/` 和 `.zhiwo/`；`self/`、`skills/`、`pages/`、`journal/`、`glossary.md` 还没有，「待确认」目前是 `zhiwo inbox` 命令而不是目录。来源层的实际格式见 [reference.md](reference.md)。
 
 ```
 ~/zhiwo/
@@ -132,7 +132,7 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 
 - Markdown 仍是唯一事实来源。`index.sqlite` 可删可重建；`ops.sqlite` 记录加工进度，丢了只会重跑（每一步按内容哈希幂等）。
 - `vectors.sqlite` 是向量缓存，可删；重建要重新调用嵌入接口。
-- `history.sqlite`（修订历史，未做）和 `receipts.jsonl`（回执）是仅有的不能从 Markdown 重建的状态。最初的设想是「修订历史交给 git」，核实后不成立：资料库默认不是 git 仓库，原地修改不留痕迹。见 [backlog.md](backlog.md) 的 A4。
+- `history.sqlite`（修订历史）、`activity.jsonl`（活动日志）和 `receipts.jsonl`（回执）是仅有的不能从 Markdown 重建的状态。最初的设想是「修订历史交给 git」，核实后不成立：资料库默认不是 git 仓库，原地修改不留痕迹。见 [backlog.md](backlog.md) 的 A4。
 
 ### 3.1 来源信封（SourceEnvelope）
 

@@ -1,0 +1,228 @@
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, embedderFromEnv, enqueueCapture,
+  isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
+  renderItem, runBackfill, tryLock, type TranscriptClient,
+} from '@zhiwo/core';
+
+/**
+ * Commands for the sources layer, history, the pipeline, capture and
+ * backfill (plan step 1, M1–M5). Kept out of bin.ts to keep that file a
+ * dispatcher.
+ */
+
+export interface Opts {
+  [k: string]: string | boolean | string[] | undefined;
+}
+
+type Out = (line?: string) => void;
+
+const num = (v: unknown): number | undefined => {
+  const n = Number(v);
+  return v !== undefined && v !== true && Number.isFinite(n) && n >= 0 ? n : undefined;
+};
+const kb = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
+const wan = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(1)} 万` : String(n));
+const day = (iso?: string) => (iso ? iso.slice(0, 16).replace('T', ' ') : '');
+
+export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out): void {
+  const [sub = 'list', ref] = rest;
+  if (sub === 'list') {
+    const list = vault.sources.list({ client: typeof o.client === 'string' ? o.client : undefined });
+    if (!list.length) { out('来源层是空的。会话采集、zhiwo backfill 和导入会往这里写。'); return; }
+    for (const s of list.slice(0, num(o.limit) ?? 50)) {
+      const flags = [s.ended ? '' : '进行中', s.extract ? '' : '只存不抽取'].filter(Boolean).join('，');
+      out(`${s.client}:${s.id}  ${day(s.updatedAt)}  ${s.space}  ${s.turnCount} 轮${flags ? `  〔${flags}〕` : ''}`);
+    }
+    const size = vault.sources.size();
+    out(`\n共 ${size.count} 份，${kb(size.bytes)}。`);
+    return;
+  }
+  if (!ref) throw new Error(`zhiwo sources ${sub} <来源>（写成 客户端:id，或 id 的开头）`);
+  if (sub === 'show') {
+    const s = vault.sources.find(ref);
+    if (!s) throw new Error(`没有找到来源 ${ref}`);
+    out(`${s.client}:${s.id}\n文件    ${s.path}\n空间    ${s.space}\n时间    ${day(s.occurredAt)} → ${day(s.updatedAt)}${s.ended ? '（已结束）' : ''}`);
+    out(`通道    ${s.channel} · ${s.fidelity === 'verbatim' ? '原文' : '转述'} · 可见级别 ${s.visibility}${s.extract ? '' : ' · 只存不抽取'}`);
+    if (s.redactions.length) out(`已隐去  ${s.redactions.map((r) => `${r.kind} ${r.count}`).join('，')}`);
+    const label = { user: '你', assistant: '助手', pasted: '粘贴' } as const;
+    out('');
+    for (const t of s.turns.slice(0, num(o.limit) ?? 20)) out(`[${label[t.role]}] ${t.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+    if (s.turns.length > (num(o.limit) ?? 20)) out(`…（共 ${s.turns.length} 轮，完整内容在 ${s.path}）`);
+    return;
+  }
+  if (sub === 'rm') {
+    const s = vault.sources.remove(ref);
+    vault.activity({ action: 'source-remove', detail: `${s.client}:${s.id}` });
+    out(`已删除来源 ${s.client}:${s.id}。从它抽取出的记录还在，用 zhiwo log 能查到是哪些。`);
+    return;
+  }
+  if (sub === 'extract' || sub === 'park') {
+    const s = vault.sources.update(ref, { extract: sub === 'extract' });
+    out(sub === 'extract' ? `${s.client}:${s.id} 会在下次 zhiwo process 时抽取。` : `${s.client}:${s.id} 只存不抽取。`);
+    return;
+  }
+  throw new Error(`未知的子命令 ${sub}。可用：list / show / rm / extract / park`);
+}
+
+export function historyCommand(vault: Vault, rest: string[], out: Out): void {
+  const id = rest[0];
+  if (!id) throw new Error('zhiwo history <id>');
+  const cur = vault.get(id);
+  const revs = vault.revisions(id);
+  if (!cur && !revs.length) throw new Error(`没有找到 ${id}`);
+  if (cur) out(`当前  第 ${cur.item.rev ?? 1} 版  ${cur.item.status}  ${renderItem(cur.item, { max: 100 })}`);
+  else out('当前  （文件已删除，可以用 zhiwo undo 恢复）');
+  for (const r of [...revs].reverse()) {
+    const title = /^# (.*)$/m.exec(r.text)?.[1] ?? '';
+    const status = /^status: (\S+)/m.exec(r.text)?.[1] ?? '';
+    out(`      第 ${r.rev} 版  ${status.padEnd(10)} ${day(r.ts)}  ${r.action} · ${r.actor} · ${r.via}  ${title.slice(0, 60)}`);
+  }
+}
+
+export function logCommand(vault: Vault, o: Opts, out: Out): void {
+  const entries = vault.readActivity({
+    security: o.security === true,
+    id: typeof o.id === 'string' ? o.id : undefined,
+    limit: num(o.limit) ?? 30,
+  });
+  if (!entries.length) { out(o.security ? '没有安全事件。' : '活动日志是空的。'); return; }
+  for (const a of entries) {
+    out(`${day(a.ts)}  ${a.security ? '⚠ ' : ''}${a.action.padEnd(12)} ${a.actor} · ${a.via}${a.ids?.length ? `  ${a.ids.join(', ')}` : ''}${a.detail ? `  ${a.detail}` : ''}`);
+  }
+}
+
+export function captureCommand(vault: Vault, rest: string[], o: Opts, out: Out): void {
+  const [sub] = rest;
+  const project = typeof o.project === 'string' ? o.project : undefined;
+  if (sub === 'on' || sub === 'off') {
+    const c = vault.setCapture(sub === 'on', project);
+    out(project ? `项目 ${project} 的会话采集已${sub === 'on' ? '打开' : '关闭'}。` : `会话采集已${c.enabled ? '打开' : '关闭'}。`);
+    return;
+  }
+  const c = vault.captureConfig();
+  out(`会话采集：${c.enabled ? '开' : '关'}${process.env.ZHIWO_CAPTURE_OFF === '1' ? '（被环境变量 ZHIWO_CAPTURE_OFF 关闭）' : ''}`);
+  if (c.excludeProjects.length) out(`不采集的项目：${c.excludeProjects.join('，')}`);
+  const last = new Map<string, string>();
+  for (const s of vault.sources.list()) if (!last.has(s.client)) last.set(s.client, s.updatedAt);
+  for (const client of TRANSCRIPT_CLIENTS) out(`  ${client.padEnd(12)} 最近一次：${last.has(client) ? day(last.get(client)) : '还没有'}`);
+  const q = pendingCaptures(vault.root).length;
+  if (q) out(`队列里还有 ${q} 个会话等待处理（zhiwo process）。`);
+}
+
+/**
+ * The hook: record the request and start a background worker. Must return in
+ * well under a second and never fail the host tool.
+ */
+export function hookCapture(home: string, client: string, stdin: string, launch: { node: string; bin: string }): void {
+  if (process.env.ZHIWO_CAPTURE_OFF === '1' || !isCaptureClient(client)) return;
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(stdin || '{}'); } catch { /* use defaults */ }
+  const sessionId = String(payload.session_id ?? payload.sessionId ?? payload.conversation_id ?? '');
+  if (!sessionId && !payload.transcript_path) return;
+  enqueueCapture(home, {
+    client,
+    sessionId: sessionId || String(payload.transcript_path),
+    transcriptPath: typeof payload.transcript_path === 'string' ? payload.transcript_path : undefined,
+    cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
+    event: captureEvent(payload.hook_event_name ?? payload.event),
+    at: new Date().toISOString(),
+  });
+  if (process.env.ZHIWO_NO_SPAWN === '1') return;
+  const child = spawn(launch.node, [launch.bin, 'process', '--quiet', '--home', home], {
+    detached: true, stdio: 'ignore', windowsHide: true, env: process.env,
+  });
+  child.unref();
+}
+
+export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<void> {
+  if (o.status) {
+    const st = pipelineStatus(vault, { includeParked: o['include-backfill'] === true });
+    const w = st.windows;
+    out(`来源 ${st.sources} 份（其中 ${st.parked} 份只存不抽取）`);
+    out(`抽取窗口：已完成 ${w.done} · 待处理 ${w.pending} · 会话还在进行 ${w.open} · 失败 ${w.failed} · 提示词已更新待重跑 ${w.outdated}`);
+    if (w.pending) out(`待处理部分约 ${wan(st.pendingTokens)} 输入 token（不含模型输出）。`);
+    if (w.failed) out('失败的窗口：zhiwo process --retry 重新尝试。');
+    if (w.outdated) out('提示词版本变了：zhiwo process --rerun 用新版本重跑已完成的窗口。');
+    out(`当前抽取版本：${st.version}`);
+    const q = pendingCaptures(vault.root).length;
+    if (q) out(`队列里还有 ${q} 个会话没进来源层。`);
+    return;
+  }
+  const quiet = o.quiet === true;
+  const say: Out = quiet ? () => {} : out;
+  // One worker at a time; a second one just leaves (the running one re-checks the queue before it exits).
+  const release = tryLock(join(vault.root, '.zhiwo', 'process.lock'));
+  if (!release) { say('另一个 zhiwo process 正在运行。'); return; }
+  try {
+    if (o.retry) {
+      const ops = OpsStore.for(vault);
+      try { say(`已把 ${ops.resetFailed()} 个失败的窗口改回待处理。`); } finally { ops.close(); }
+    }
+    for (let pass = 0; pass < 20; pass += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const drained = await drainCaptureQueue(vault);
+      for (const r of drained.ingested) if (r.created || r.added) say(`采集 ${r.source.client}:${r.source.id}：${r.created ? '新会话' : `+${r.added} 轮`}`);
+      for (const s of drained.skipped) say(`跳过 ${s.request.split('/').pop()}：${s.reason}`);
+      if (!isLlmConfigured()) {
+        if (pass === 0) say('没有配置 LLM：会话已存进来源层，但不会抽取。配置后运行 zhiwo process。');
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const r = await processSources(vault, {
+        embedder: embedderFromEnv(),
+        includeParked: o['include-backfill'] === true,
+        rerunOutdated: o.rerun === true,
+        only: typeof o.source === 'string' ? o.source : undefined,
+        limit: num(o.limit),
+        maxTokens: num(o['max-tokens']),
+        onWindow: ({ source, window, created, error }) => say(error
+          ? `  ✗ ${source.client}:${source.id} [${window.key}] ${error}`
+          : `  ✓ ${source.client}:${source.id} [${window.key}] 新增 ${created}`),
+      });
+      if (r.windows) say(`处理了 ${r.windows} 个窗口：新增 ${r.created} 条，加依据 ${r.reinforced}，扣住 ${r.held}，失败 ${r.failed}；约 ${wan(r.estimatedTokens)} 输入 token。`);
+      if (r.stoppedBy === 'limit') say('达到 --limit，剩下的下次再处理。');
+      if (r.stoppedBy === 'budget') say('达到 --max-tokens，剩下的下次再处理。');
+      if (r.stoppedBy || !pendingCaptures(vault.root).length) break;
+    }
+  } finally {
+    release();
+  }
+}
+
+export async function backfillCommand(vault: Vault, o: Opts, out: Out): Promise<void> {
+  const from = typeof o.from === 'string' ? o.from.split(',') : [...TRANSCRIPT_CLIENTS];
+  for (const f of from) if (!isCaptureClient(f)) throw new Error(`--from 只支持 ${TRANSCRIPT_CLIENTS.join(' / ')}`);
+  const days = num(o.days) ?? DEFAULT_BACKFILL_DAYS;
+  const since = typeof o.since === 'string' ? Date.parse(o.since) : Date.now() - days * 86_400_000;
+  if (!Number.isFinite(since)) throw new Error('--since 需要日期，例如 2026-11-01');
+  const plan = await planBackfill({
+    clients: from as TranscriptClient[], since, project: typeof o.project === 'string' ? o.project : undefined,
+  });
+  const t = plan.totals;
+  out(`范围：${new Date(since).toISOString().slice(0, 10)} 之后，${from.join(' + ')}${o.project ? `，项目含 “${o.project}”` : ''}`);
+  out(`找到 ${t.sessions} 个会话（另有 ${plan.empty} 个没有可保留的内容），${t.turns} 轮对话，${wan(t.chars)} 字；读取了 ${kb(t.bytesRead)} 的原始文件。`);
+  out(`会隐去 ${t.redactions} 处密钥、凭据或个人信息。`);
+  out(`如果全部抽取：${t.windows} 个窗口，输入约 ${wan(t.tokens.input)} token；连同模型输出约 ${wan(t.tokens.low)}～${wan(t.tokens.high)} token（推理模型偏高的那头）。`);
+  const byProject = new Map<string, number>();
+  for (const s of plan.sessions) byProject.set(s.space, (byProject.get(s.space) ?? 0) + 1);
+  out(`\n按空间：${[...byProject].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v}`).join('，')}`);
+  if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
+  const r = runBackfill(vault, plan, { extract: o.extract === true });
+  const created = r.results.filter((x) => x.created).length;
+  const appended = r.results.filter((x) => !x.created && x.added).length;
+  out(`\n已存入来源层：新增 ${created} 个会话，${appended} 个补上了新的轮次，其余已经在了。`);
+  if (o.extract) {
+    out('开始抽取……');
+    await processCommand(vault, { 'include-backfill': true }, out);
+  } else {
+    out('这些会话只存不抽取。要抽取：zhiwo process --include-backfill（或逐个 zhiwo sources extract <来源>）。');
+  }
+}
+
+export function readStdinSync(): string {
+  if (process.stdin.isTTY) return '';
+  try { return readFileSync(0, 'utf8'); } catch { return ''; }
+}

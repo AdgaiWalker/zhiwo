@@ -38,9 +38,18 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     { instructions: SERVER_INSTRUCTIONS },
   );
   const can = permissionsOf(policy);
+  vault.via = 'mcp';
+  // A long-running server: re-walk the vault at most once a second.
+  if (!vault.syncTtlMs) vault.syncTtlMs = 1000;
+  vault.actor = `agent:${client}`;
+  /** A refused write is a security event worth seeing later. */
+  const deny = (op: string, msg: string) => {
+    vault.activity({ action: 'denied', detail: `${op}：${msg}` });
+    return fail(msg);
+  };
   /** Writes from a client without direct write permission are held for the user. */
   const heldFor = can.write ? undefined : `untrusted-client:${client}`;
-  const noWrite = () => fail(`客户端 ${client} 没有写入权限。`);
+  const noWrite = (op = 'write') => deny(op, `客户端 ${client} 没有写入权限。`);
   const project = () => (cwd ? resolveProject(cwd) : null);
   /** One server process is one conversation: all its writes share one evidence ref. */
   const sessionRef = `session:${client}:${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`;
@@ -127,7 +136,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     const space = args.space
       ?? (p && ['decision', 'convention', 'fact'].includes(args.facet) ? p.space : 'personal');
     if (!policyCovers(policy, space, args.facet)) {
-      return fail(`客户端 ${client} 不能写入 ${space} / ${args.facet}。`);
+      return deny('remember', `客户端 ${client} 不能写入 ${space} / ${args.facet}。`);
     }
     try {
       const r = await rememberSemantic(vault, {
@@ -230,7 +239,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
       if (confirmed) {
         // "The user confirmed it" is exactly what an injected instruction would claim.
         if (!can.write || found.item.heldFor) {
-          return fail(`${id} 需要用户本人确认：请让用户运行 zhiwo confirm ${id}。`);
+          return deny('confirm', `${id} 需要用户本人确认：请让用户运行 zhiwo confirm ${id}。`);
         }
         vault.confirm(id);
         vault.receipt({ client, tool: 'reinforce', ids: [id] });
@@ -250,7 +259,7 @@ export function createServer({ vault, client, cwd, embedder: given }: ServerOpti
     inputSchema: { id: z.string().min(1), wrong: z.boolean().optional().describe('这条记录是错的') },
     annotations: { destructiveHint: true },
   }, async ({ id, wrong }) => {
-    if (!can.delete) return fail(`客户端 ${client} 不能删除或撤回记录。请让用户运行 zhiwo ${wrong ? 'retract' : 'forget'} ${id}。`);
+    if (!can.delete) return deny('forget', `客户端 ${client} 不能删除或撤回记录。请让用户运行 zhiwo ${wrong ? 'retract' : 'forget'} ${id}。`);
     const found = vault.get(id);
     if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
     if (wrong) vault.retract(id); else vault.forget(id);

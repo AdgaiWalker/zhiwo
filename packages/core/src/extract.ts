@@ -134,7 +134,12 @@ function toDate(value: unknown): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 10);
 }
 
-export function normalizeCandidates(arr: unknown[], conversationText: string): Candidate[] {
+/**
+ * @param ownWords the user's own words only (no pasted content, no assistant
+ *   text). When given, a `stated` / `corrected` claim must quote THEM — a line
+ *   from a pasted article or from the assistant is not something the user said.
+ */
+export function normalizeCandidates(arr: unknown[], conversationText: string, ownWords?: string): Candidate[] {
   const out: Candidate[] = [];
   for (const raw of arr) {
     if (!raw || typeof raw !== 'object') continue;
@@ -145,7 +150,8 @@ export function normalizeCandidates(arr: unknown[], conversationText: string): C
     const located = !!excerpt && excerpt.length <= 500 && conversationText.includes(excerpt);
     let basis: Basis = isBasis(o.basis) ? o.basis : 'inferred';
     // A claim that the user SAID something must be able to point at the words.
-    if ((basis === 'stated' || basis === 'corrected') && !located) basis = 'inferred';
+    const inOwnWords = ownWords === undefined || (located && ownWords.includes(excerpt));
+    if ((basis === 'stated' || basis === 'corrected') && (!located || !inOwnWords)) basis = 'inferred';
     const appliesTo = Array.isArray(o.applies_to)
       ? o.applies_to.map((c) => String(c).trim().toLowerCase()).filter(isValidContext).slice(0, 4) : [];
     out.push({
@@ -190,6 +196,8 @@ export interface ExtractOptions {
   embedder?: Embedder | null;
   /** Injectable for tests; defaults to the configured LLM. */
   llm?: LlmCall;
+  /** The user's own words in `conversationText`; see normalizeCandidates. */
+  ownWords?: string;
   /** Hold everything written for the user (untrusted client). */
   heldFor?: string;
   /** Preview only: return what would be written without writing. */
@@ -254,7 +262,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   const raw = await llm(buildExtractionPrompt(text, existing, opts.guide, undefined, opts.referenceDate), {
     maxTokens: 6000, timeoutMs: 120_000,
   });
-  const candidates = normalizeCandidates(extractArray(raw), text);
+  const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords);
 
   const known = new Set(vault.list({ spaces, statuses: ['active', 'hypothesis'], limit: 5000 })
     .map((h) => fingerprint(h.item.body)));

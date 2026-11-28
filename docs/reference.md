@@ -9,19 +9,26 @@
 ├── me.md                      你写给 AI 的自我介绍。Zhiwo 不会改它
 ├── now.md                     当下在忙什么。Zhiwo 不会改它
 ├── README.md                  给你自己看的说明
-├── .gitignore                 自动维护：索引、向量缓存、.env 不进 git
+├── .gitignore                 自动维护：索引、向量缓存、.env、来源层、队列不进 git
 ├── spaces/
 │   ├── personal/<维度>/<id>.md
 │   ├── work/<维度>/<id>.md
 │   └── projects/<项目>/<维度>/<id>.md
 │       └── （每个空间可以放一份 guide.md，给抽取模型的指引）
+├── sources/                   来源层：会话原文（已脱敏），见下方「来源层」
+│   └── <客户端>/<yyyy-mm>/<文件名>.md
 └── .zhiwo/
-    ├── config.json            客户端权限
+    ├── config.json            客户端权限、会话采集开关
     ├── .env                   模型的 key 和地址（你自己填）
     ├── index.sqlite           全文索引。可删，会自动重建
     ├── vectors.sqlite         向量缓存。可删，重建会重新调用嵌入接口
+    ├── ops.sqlite             抽取进度。可删，代价是全部重新抽取
+    ├── queue/                 采集钩子留下的请求，由 zhiwo process 取走
+    ├── history.sqlite         每条记录的历史版本。只追加，**不能**从别处重建
+    ├── activity.jsonl         活动日志。只追加，**不能**从别处重建
+    ├── receipts.jsonl         读取回执。只追加，**不能**从别处重建
     ├── write.lock             写锁，只在写入的瞬间存在。进程崩溃留下的会被自动接管
-    └── receipts.jsonl         读取回执。只追加，**不能**从别处重建
+    └── process.lock           抽取进程的锁，同一时间只跑一个
 ```
 
 - 记录文件可以放在所属空间目录下的任何位置，子目录只是为了好找；空间由路径决定。
@@ -59,6 +66,7 @@ evidence:
 
 | 字段 | 取值 | 默认 | 说明 |
 | --- | --- | --- | --- |
+| `rev` | 正整数 | `1` | 修订号。每次经由 Zhiwo 的修改加一；你手改文件不加，但改动会记进历史 |
 | `id` | `yyyymmdd-8位十六进制` | 必填 | 全库唯一。重复的 id 只认先索引到的那个，`zhiwo reindex` 会列出被跳过的 |
 | `facet` | `voice` `behavior` `knowledge` `thinking` `preference` `people` `fact` `decision` `convention` `note` | 必填 | 这条记录是关于什么的 |
 | `kind` | `fact` `episode` `trait` | `fact` | 层：一条陈述 / 发生过的一件事 / 跨多次经历的稳定模式 |
@@ -134,6 +142,92 @@ evidence:
 - 被 AI 读取的次数不影响可信度。
 
 稳定性的默认值：`episode` 是 `permanent`；`preference`、`knowledge`、`note` 是 `medium`；其余是 `slow`。
+
+## 来源层：`sources/`
+
+会话原文单独存放，和从中抽取出的记录分开。一份会话一个文件：
+
+```markdown
+---
+source_id: 6f1c2a…（会话文件名）
+client: claude-code
+channel: hook            # hook / backfill / import / mcp / api / manual
+kind: session
+fidelity: verbatim       # verbatim 原文 / reported 转述
+occurred_at: 2026-11-28T10:00:00Z
+updated_at: 2026-11-28T11:52:00Z
+space: projects/owner-repo
+visibility: derive       # 默认只用来提炼，原文不给 AI
+ended: true
+extract: true            # false = 只存不抽取（回填的默认）
+generation: 1
+turns: 42
+cwd: /Users/me/code/repo
+redactions:
+  secret-assignment: 2
+---
+
+<!-- zhiwo:turn user 2026-11-28T10:00:00Z -->
+用户说的话
+
+<!-- zhiwo:turn assistant 2026-11-28T10:00:05Z -->
+助手的回答
+
+<!-- zhiwo:turn pasted 2026-11-28T10:01:00Z -->
+用户粘贴进来的内容（不算用户自己的话）
+```
+
+- **只存说的话。** 工具调用和输出、思考过程、子 agent、工具注入的系统标签（任务通知、命令输出、环境说明、AGENTS.md）都不存。实测：547 MB 的原始会话文件存下来是 1.8 MB。
+- **存之前先脱敏。** 认得出格式的密钥和个人信息会换成 `[已隐去:类型]`：各家 API key 和 token、`Bearer` 令牌、私钥块、JWT、带账号密码的网址、名字里带 SECRET / TOKEN / PASSWORD / KEY 的赋值、手机号、身份证号、邮箱。随口说出的密码（「我密码是 xxx」）认不出来。
+- **按会话文件区分。** 来源的 id 是会话文件名，不是文件里记的会话 id：Claude Code 恢复或分叉的会话、Codex 的两个 rollout 文件会共用同一个内部 id。
+- **只追加。** 同一份会话再次提交只追加新的轮次；如果内容被改写（不是追加），旧版本另存为 `<文件>.gen<N>`，`generation` 加一。
+- **粘贴的内容单独成轮。** 抽取时，「用户说过」的引句必须出自用户自己的话，不能出自粘贴的内容或助手的回答，否则降为推断。
+- 来源层默认不进 git，也不加密。
+
+### 抽取窗口和进度
+
+一份会话按大约 24000 字切成窗口，切点只落在轮次之间，且只取决于之前的内容，所以会话变长不会移动已有的切点。一个窗口在以下情况算「已结束」，才会被抽取：后面已经有新窗口、会话结束（Claude Code 的 `SessionEnd`）、或 30 分钟没有新内容（Codex 没有结束事件，靠这一条）。
+
+进度记在 `.zhiwo/ops.sqlite`，每个窗口一行：状态、尝试次数、出错信息、用的是哪个版本的抽取提示词。
+
+- 处理到一半中断，下次从没完成的窗口继续；重复处理同一窗口不会产生重复记录或重复依据。
+- 同一窗口失败 3 次后不再自动重试，`zhiwo process --retry` 重新尝试。
+- 抽取提示词或窗口大小改了，已完成的窗口会显示为「提示词已更新待重跑」，`zhiwo process --rerun` 用新版本重跑。
+- 从会话抽取的记录：写入者是 `capture:<客户端>`，依据是 `source:<客户端>:<来源 id>`（同一份会话算一份依据），项目内容进会话所在的项目空间，关于你本人的进 `personal`。不受信任的客户端的会话，抽取结果一律扣住。
+
+### 会话采集
+
+`zhiwo connect` 会装上采集钩子：Claude Code 是 `Stop`、`PreCompact`、`SessionEnd`；Codex 是 `Stop`。Cursor 不给会话文件，不采集。
+
+钩子只在 `.zhiwo/queue/` 写一个小文件、在后台启动 `zhiwo process`，然后立刻返回（实测 0.07 秒）。后台进程把会话解析进来源层，配置了 LLM 就接着抽取；同一时间只跑一个，正在跑的那个结束前会再看一眼队列。
+
+关掉采集：`zhiwo capture off`（全局）、`zhiwo capture off --project <项目>`（某个项目），或环境变量 `ZHIWO_CAPTURE_OFF=1`。
+
+### 回填
+
+`zhiwo backfill` 把磁盘上已有的会话（`~/.claude/projects/`、`~/.codex/sessions/`）存进来源层。默认最近 30 天、只存不抽取（`extract: false`）。先用 `--dry-run` 看范围、会隐去几处、全部抽取大约要多少 token。
+
+token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词和已有记录」算，输出按 600～4000 算（推理模型的思考也算输出）。用真实的推理模型在 6 段样例对话上核对过：输入估算偏低约 14%，实际总量落在估算区间内。
+
+## 修订历史和活动日志
+
+**修订历史**（`.zhiwo/history.sqlite`）：每条记录被修改、替代、确认、撤回、忘掉、扣住之前，旧版本的完整文件先存进历史，再改文件；存历史失败则不改文件。你手改或手删文件，下次读取时也会补记一版（标为 `hand-edit` / `hand-delete`）。`zhiwo history <id>` 查看，`zhiwo undo <id>` 回到上一版（也能恢复 `--hard` 删除的记录；撤销本身也可以再撤销）。撤销只改这一条记录，不会连带撤销它参与的替代关系。
+
+**活动日志**（`.zhiwo/activity.jsonl`）：每行一条，记录谁（`user`、`agent:<客户端>`、`capture:<客户端>`）通过什么途径（`cli`、`mcp`、`hook`、`process`、`file`）做了什么。
+
+| 动作 | 含义 |
+| --- | --- |
+| `remember` / `held` | 新记录；`held` 表示被扣住 |
+| `support` / `promote` | 加依据；`promote` 表示因此成立 |
+| `confirm` / `retract` / `forget` / `forget-hard` / `undo` | 你的处理 |
+| `scan-hold` | `zhiwo scan --hold` 扣住了已生效的记录 |
+| `hand-edit` / `hand-delete` | 你直接改或删了文件 |
+| `capture` / `backfill` / `extract` | 采集、回填、抽取 |
+| `denied` | 客户端的操作被拒绝（不能写、不能确认、不能删除） |
+| `trust` / `capture-config` | 信任等级、采集开关的变更 |
+| `source-remove` | 删除了一份来源 |
+
+带 ⚠ 的是安全事件：`held`、`denied`、`trust`、`scan-hold`。`zhiwo log --security` 只看这些。
 
 ## 客户端权限：`.zhiwo/config.json`
 
@@ -223,6 +317,7 @@ evidence:
 | `ZHIWO_HOME` | 资料库位置，默认 `~/zhiwo` |
 | `ZHIWO_OFF=1` | 会话开始钩子不输出任何内容 |
 | `ZHIWO_DEBUG=1` | 钩子出错时把错误打到标准错误 |
+| `ZHIWO_CAPTURE_OFF=1` | 不采集会话 |
 
 ## 命令
 
@@ -246,8 +341,16 @@ evidence:
 | `zhiwo status` | 资料库位置、记录数、两类模型是否配置 |
 | `zhiwo embed` | 为还没有向量的记录补建 |
 | `zhiwo reindex` | 从文件重建全文索引 |
+| `zhiwo capture [on\|off] [--project 项目]` | 查看或开关会话采集；显示每个工具最近一次采集的时间 |
+| `zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]` | 把磁盘上的历史会话存进来源层。默认最近 30 天、只存不抽取 |
+| `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens` |
+| `zhiwo sources [list\|show\|rm\|extract\|park] [来源]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`extract` / `park` 切换是否抽取 |
+| `zhiwo history <id>` | 一条记录的所有版本 |
+| `zhiwo undo <id>` | 回到上一版 |
+| `zhiwo log [--security] [--id id] [--limit n]` | 活动日志 |
 | `zhiwo mcp [--client c]` | 启动 MCP 服务（stdio）。由 AI 工具调用 |
 | `zhiwo hook session-start --client c` | 会话开始钩子。由 AI 工具调用；出任何错都静默退出，不影响工具 |
+| `zhiwo hook capture --client c` | 会话采集钩子。由 AI 工具调用；只写队列、启动后台进程，出任何错都静默退出 |
 
 所有命令都接受 `--home <目录>`。
 
@@ -272,7 +375,9 @@ evidence:
 
 ## 并发
 
-多个进程（各个 AI 工具各自启动的 MCP 服务、钩子、命令行）可以同时使用同一个资料库。所有修改记录的操作都在 `.zhiwo/write.lock` 保护下完成「读出、修改、写回」；索引同步先只读地判断有没有变化，有变化才加锁写入。
+多个进程（各个 AI 工具各自启动的 MCP 服务、钩子、后台抽取、命令行）可以同时使用同一个资料库。所有修改记录的操作都在 `.zhiwo/write.lock` 保护下完成「读出、修改、写回」；索引同步先只读地判断有没有变化，有变化才加锁写入，锁被别的进程长时间占着（比如一次大的导入）时，读取方直接用现有的索引，不等。
+
+批量写入（导入、回填）在一个锁、一次索引同步里完成，同一批写入的记录之间不互相标冲突。实测 1 万条记录批量写入 38～41 秒，会话开始钩子在 1 万条记录时 0.3～0.5 秒。
 
 ## 抽取样例集
 
@@ -288,5 +393,6 @@ evidence:
 
 - `ids`：实际给出去的记录（经过权限、状态、场合和篇幅预算之后）。
 - `dropped`：找到了但因为篇幅或场合不适用而没给的。
+- `versions`：给出的是哪一版，写成 `id@修订号`。配合修订历史能还原 AI 当时看到的内容。
 - 写入类工具（`remember`、`reinforce`、`forget`、`extract_memories`）也各记一条，`ids` 是涉及的记录。
 - 命令行里的预览（`context`、`me`、`now`、`recall`）不写回执。

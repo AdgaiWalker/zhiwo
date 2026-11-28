@@ -133,6 +133,7 @@ export function deliver(vault: Vault, policy: ClientPolicy, hits: Hit[], opts: D
       tool: opts.tool,
       query: opts.query,
       ids: items.map((i) => i.id),
+      versions: items.map((i) => `${i.id}@${i.rev ?? 1}`),
       dropped: dropped.filter((d) => d.reason === 'budget' || d.reason === 'not_applicable').map((d) => d.id),
     });
   }

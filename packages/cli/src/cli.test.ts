@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,10 @@ describe('connect', () => {
     expect(doc.hooks.SessionStart[0].hooks[0].command).toBe('echo mine');
     expect(doc.hooks.SessionStart[1].hooks[0].command).toContain('hook session-start --client claude-code');
     expect(existsSync(`${settings}.bak-zhiwo`)).toBe(true);
+    for (const event of ['Stop', 'PreCompact', 'SessionEnd']) {
+      expect(doc.hooks[event]).toHaveLength(1);
+      expect(doc.hooks[event][0].hooks[0].command).toContain('hook capture --client claude-code');
+    }
   });
 
   it('writes and then replaces the codex TOML table', () => {
@@ -74,6 +78,7 @@ describe('connect', () => {
     expect(toml).toContain('model = "x"');
     const hooks = JSON.parse(readFileSync(join(home, '.codex', 'hooks.json'), 'utf8'));
     expect(hooks.hooks.SessionStart).toHaveLength(1);
+    expect(hooks.hooks.Stop[0].hooks[0].command).toContain('hook capture --client codex');
   });
 
   it('merges cursor mcp.json', () => {
@@ -252,5 +257,80 @@ describe('concurrent writers', () => {
   it('takes over a lock left by a dead process', () => {
     writeFileSync(join(vault, '.zhiwo', 'write.lock'), '999999');
     expect(run(['remember', '锁被遗留也能写', '--facet', 'note'])).toContain('已记住');
+  });
+});
+
+describe('session capture end to end', () => {
+  const session = (id: string) => {
+    const dir = join(home, '.claude', 'projects', 'p');
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${id}.jsonl`);
+    writeFileSync(f, [
+      JSON.stringify({ type: 'user', isSidechain: false, sessionId: id, cwd: tmp, timestamp: '2026-11-28T10:00:00Z', message: { role: 'user', content: '以后回答先给结论' } }),
+      JSON.stringify({ type: 'assistant', isSidechain: false, timestamp: '2026-11-28T10:00:05Z', message: { role: 'assistant', content: [{ type: 'text', text: '好的' }] } }),
+    ].join('\n'));
+    return f;
+  };
+  const hook = (payload: object, env: Record<string, string> = {}) => execFileSync(process.execPath,
+    [BIN, 'hook', 'capture', '--client', 'claude-code', '--home', vault], {
+      encoding: 'utf8', input: JSON.stringify(payload), env: { ...process.env, HOME: home, ...env }, cwd: tmp,
+    });
+
+  it('the hook only queues: fast, silent, and harmless on bad input', () => {
+    const f = session('E2E-1');
+    const started = Date.now();
+    expect(hook({ session_id: 'E2E-1', transcript_path: f, cwd: tmp, hook_event_name: 'Stop' }, { ZHIWO_NO_SPAWN: '1' })).toBe('');
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(readdirSync(join(vault, '.zhiwo', 'queue'))).toHaveLength(1);
+    expect(hook({}, { ZHIWO_NO_SPAWN: '1' })).toBe('');
+    expect(execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'claude-code', '--home', join(tmp, 'missing')], {
+      encoding: 'utf8', input: 'not json',
+    })).toBe('');
+  });
+
+  it('zhiwo process moves queued sessions into the sources layer (no LLM: store only)', () => {
+    const out = run(['process']);
+    expect(out).toContain('采集 claude-code:E2E-1');
+    expect(out).toContain('没有配置 LLM');
+    expect(run(['sources'])).toContain('claude-code:E2E-1');
+    expect(run(['sources', 'show', 'claude-code:E2E-1'])).toContain('[你] 以后回答先给结论');
+    expect(run(['process', '--status'])).toMatch(/待处理 1/);
+  });
+
+  it('the real hook starts a background worker that stores the session', async () => {
+    const f = session('E2E-2');
+    hook({ session_id: 'E2E-2', transcript_path: f, cwd: tmp, hook_event_name: 'SessionEnd' });
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline && !run(['sources']).includes('E2E-2')) {
+      await new Promise((r) => { setTimeout(r, 200); }); // eslint-disable-line no-await-in-loop
+    }
+    expect(run(['sources'])).toContain('E2E-2');
+    expect(existsSync(join(vault, '.zhiwo', 'process.lock'))).toBe(false);
+  }, 30_000);
+
+  it('capture can be switched off', () => {
+    expect(run(['capture', 'off'])).toContain('已关闭');
+    const f = session('E2E-3');
+    hook({ session_id: 'E2E-3', transcript_path: f, cwd: tmp, hook_event_name: 'Stop' }, { ZHIWO_NO_SPAWN: '1' });
+    run(['process']);
+    expect(run(['sources'])).not.toContain('E2E-3');
+    run(['capture', 'on']);
+    expect(run(['capture'])).toContain('会话采集：开');
+  });
+});
+
+describe('history and audit commands', () => {
+  it('history, undo and the security log', () => {
+    const id = /(\d{8}-[0-9a-f]{8})/.exec(run(['remember', '默认用 npm', '--facet', 'preference']))![1]!;
+    run(['forget', id]);
+    expect(run(['history', id])).toMatch(/当前  第 2 版  forgotten[\s\S]*第 1 版  active/);
+    expect(run(['undo', id])).toContain('第 3 版');
+    expect(run(['recall', 'npm'])).toContain('默认用 npm');
+    run(['trust', 'some-bot', 'trusted']);
+    run(['trust', 'some-bot', 'untrusted']);
+    const sec = run(['log', '--security']);
+    expect(sec).toContain('trust');
+    expect(sec).toContain('some-bot → trusted');
+    expect(run(['log', '--id', id])).toMatch(/undo[\s\S]*forget[\s\S]*remember/);
   });
 });

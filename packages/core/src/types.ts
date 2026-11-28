@@ -62,6 +62,8 @@ export interface Evidence {
 
 export interface Item {
   id: string;
+  /** Revision number, bumped on every change made through Zhiwo (hand edits are recorded in history). */
+  rev?: number;
   title: string;
   body: string;
   kind: Kind;

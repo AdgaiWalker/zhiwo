@@ -4,11 +4,14 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, FACETS, LLM_CONFIG, Vault, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
+import {
+  backfillCommand, captureCommand, historyCommand, hookCapture, logCommand, processCommand, sourcesCommand,
+} from './ops.js';
 
 // node:sqlite prints an ExperimentalWarning on some Node versions. It goes to
 // stderr, but hooks and MCP hosts sometimes surface stderr as an error.
@@ -37,11 +40,35 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
   zhiwo hook session-start --client c  会话开始钩子（由 AI 工具调用）
+  zhiwo hook capture --client c      会话采集钩子（由 AI 工具调用）
+
+会话和来源：
+  zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
+  zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
+                                     把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
+  zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun]
+                                     从来源层抽取记录（需要 LLM）
+  zhiwo sources [list|show|rm|extract|park] [来源]   查看和管理来源层
+
+历史和审计：
+  zhiwo history <id>                 一条记录的所有版本
+  zhiwo undo <id>                    回到上一版（也能恢复 --hard 删除的记录）
+  zhiwo log [--security] [--id id] [--limit n]   活动日志
 
 维度 facet: ${FACETS.join(', ')}
 依据 basis: ${BASES.join(', ')}（observed / inferred 先作为假设，不会给 AI）
 空间 space: personal | work | projects/<slug>
 `;
+
+/**
+ * Every command is one short-lived process: sync the index once when it opens,
+ * then let reads within the command reuse it instead of re-walking the vault.
+ */
+function openVault(home: string): Vault {
+  const v = Vault.open(home);
+  v.syncTtlMs = 2000;
+  return v;
+}
 
 function fail(msg: string): never {
   console.error(`zhiwo: ${msg}`);
@@ -70,6 +97,20 @@ async function main(argv: string[]): Promise<void> {
       kind: { type: 'string' },
       context: { type: 'string' },
       from: { type: 'string' },
+      days: { type: 'string' },
+      since: { type: 'string' },
+      project: { type: 'string' },
+      extract: { type: 'boolean' },
+      status: { type: 'boolean' },
+      retry: { type: 'boolean' },
+      rerun: { type: 'boolean' },
+      quiet: { type: 'boolean' },
+      source: { type: 'string' },
+      limit: { type: 'string' },
+      'max-tokens': { type: 'string' },
+      'include-backfill': { type: 'boolean' },
+      security: { type: 'boolean' },
+      id: { type: 'string' },
       date: { type: 'string' },
       'applies-to': { type: 'string', multiple: true },
       hard: { type: 'boolean' },
@@ -112,7 +153,7 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'context': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const policy = vault.policy(client);
       const cwd = resolve(o.cwd ?? process.cwd());
       const s = compileSession(vault, policy, { cwd, context: o.context, receipt: false });
@@ -122,13 +163,13 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'me': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       process.stdout.write(`${compileMe(vault, vault.policy(client), { context: o.context, receipt: false }).text}\n`);
       return;
     }
 
     case 'now': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       process.stdout.write(`${compileContext(vault, vault.policy(client), { cwd: resolve(o.cwd ?? process.cwd()), context: o.context, receipt: false }).text}\n`);
       return;
     }
@@ -139,7 +180,7 @@ async function main(argv: string[]): Promise<void> {
       if (!o.facet || !isFacet(o.facet)) fail(`--facet 必填，可选：${FACETS.join(', ')}`);
       if (o.basis && !isBasis(o.basis)) fail(`--basis 可选：${BASES.join(', ')}`);
       if (o.kind && !isKind(o.kind)) fail('--kind 可选：fact, episode, trait');
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const p = resolveProject(resolve(o.cwd ?? process.cwd()));
       const space = o.space ?? (p && ['decision', 'convention', 'fact'].includes(o.facet) ? p.space : 'personal');
       const r = await rememberSemantic(vault, {
@@ -163,7 +204,7 @@ async function main(argv: string[]): Promise<void> {
     case 'recall': {
       const q = sanitizeQuery(rest.join(' ').trim());
       if (!q.query) fail('要找什么？zhiwo recall "关键词"');
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const policy = vault.policy(client);
       const r = await hybridRecall(vault, q.query, servedFilter(policy, {
         facets: o.facet ? [o.facet] : undefined,
@@ -181,7 +222,7 @@ async function main(argv: string[]): Promise<void> {
     case 'show': {
       const id = rest[0];
       if (!id) fail('zhiwo show <id>');
-      const found = Vault.open(home).get(id);
+      const found = openVault(home).get(id);
       if (!found) fail(`没有找到 ${id}`);
       const i = found.item;
       const now = new Date();
@@ -205,7 +246,7 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'inbox': {
-      const box = Vault.open(home).inbox();
+      const box = openVault(home).inbox();
       const now = new Date();
       const print = (title: string, items: Item[], hint: string) => {
         if (!items.length) return;
@@ -223,7 +264,7 @@ async function main(argv: string[]): Promise<void> {
     case 'confirm': {
       const id = rest[0];
       if (!id) fail('zhiwo confirm <id>');
-      const item = Vault.open(home).confirm(id);
+      const item = openVault(home).confirm(id);
       console.log(`已确认 ${item.id}：${item.title}`);
       return;
     }
@@ -231,7 +272,7 @@ async function main(argv: string[]): Promise<void> {
     case 'retract': {
       const id = rest[0];
       if (!id) fail('zhiwo retract <id>');
-      const r = Vault.open(home).retract(id);
+      const r = openVault(home).retract(id);
       console.log(`已撤回 ${r.item.id}：${r.item.title}`);
       if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
       return;
@@ -240,13 +281,13 @@ async function main(argv: string[]): Promise<void> {
     case 'forget': {
       const id = rest[0];
       if (!id) fail('zhiwo forget <id>');
-      const item = Vault.open(home).forget(id, { hard: Boolean(o.hard) });
+      const item = openVault(home).forget(id, { hard: Boolean(o.hard) });
       console.log(`${o.hard ? '已删除' : '已忘记'} ${item.id}：${item.title}`);
       return;
     }
 
     case 'trust': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const [name, level] = rest;
       if (name && level) {
         if (level !== 'trusted' && level !== 'untrusted') fail('信任等级只能是 trusted 或 untrusted');
@@ -269,7 +310,7 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'scan': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const active = vault.list({ statuses: ['active'], limit: 100_000 }).map((h) => h.item);
       let hits = 0;
       for (const i of active) {
@@ -286,10 +327,15 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'status': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const live = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 });
       console.log(`资料库    ${home}（${live.length} 条记录）`);
-      console.log(`配置文件  ${home}/.zhiwo/.env（不进 git；环境变量优先）\n`);
+      console.log(`配置文件  ${home}/.zhiwo/.env（不进 git；环境变量优先）`);
+      const src = vault.sources.size();
+      const st = pipelineStatus(vault);
+      console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.windows.pending} 个窗口，只存不抽取 ${st.parked} 份${st.windows.failed ? `，失败 ${st.windows.failed} 个` : ''}`);
+      captureCommand(vault, [], {}, (l = '') => console.log(l.startsWith('  ') ? `  ${l.trim()}` : `采集      ${l.replace(/^会话采集：/, '')}`));
+      console.log('');
       const provider = LLM_CONFIG.provider;
       console.log(`LLM（抽取、导入、归纳）  ${isLlmConfigured() ? `已配置：${provider}${LLM_CONFIG.model ? ` / ${LLM_CONFIG.model}` : '（默认模型）'}${LLM_CONFIG.baseUrl ? ` @ ${LLM_CONFIG.baseUrl}` : ''}` : '未配置'}`);
       if (!isLlmConfigured()) {
@@ -314,7 +360,7 @@ async function main(argv: string[]): Promise<void> {
       const src = rest[0];
       if (!src) fail('zhiwo extract <文件|-> ，- 表示从标准输入读');
       const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       if (!isLlmConfigured()) fail('抽取需要 LLM。运行 zhiwo status 查看怎么配置。');
       const p = resolveProject(resolve(o.cwd ?? process.cwd()));
       const space = o.space ?? p?.space ?? 'personal';
@@ -341,7 +387,7 @@ async function main(argv: string[]): Promise<void> {
       if (!src) fail('zhiwo import <文件|-> --from chatgpt|claude|text');
       if (!['chatgpt', 'claude', 'text'].includes(from)) fail('--from 可选：chatgpt, claude, text');
       const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const space = o.space ?? 'personal';
       const parsed = await parseImport(from as never, body);
       console.log(`${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行 / 段落拆分（未配置 LLM）'}：${parsed.drafts.length} 条`);
@@ -356,7 +402,7 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'embed': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       const cfg = embedConfigFromEnv();
       if (!cfg) {
         console.log('语义检索未开启。运行 zhiwo status 查看怎么配置嵌入模型。');
@@ -380,7 +426,7 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case 'reindex': {
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       vault.index.db.exec('DELETE FROM items; DELETE FROM items_fts; DELETE FROM evidence;');
       const r = vault.index.sync();
       console.log(`索引了 ${r.added} 条记录。`);
@@ -390,19 +436,73 @@ async function main(argv: string[]): Promise<void> {
 
     case 'mcp': {
       const { serveStdio } = await import('@zhiwo/server');
-      const vault = Vault.open(home);
+      const vault = openVault(home);
       await serveStdio({ vault, client: o.client ?? 'mcp', cwd: process.cwd() });
       return;
     }
 
+    case 'sources': {
+      const out = (l = '') => console.log(l);
+      sourcesCommand(openVault(home), rest, o, out);
+      return;
+    }
+
+    case 'history': {
+      historyCommand(openVault(home), rest, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'undo': {
+      const id = rest[0];
+      if (!id) fail('zhiwo undo <id>');
+      const item = openVault(home).undo(id);
+      console.log(`已回到上一版：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；再 undo 一次可以撤销这次撤销）`);
+      return;
+    }
+
+    case 'log': {
+      logCommand(openVault(home), o, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'capture': {
+      captureCommand(openVault(home), rest, o, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'process': {
+      const vault = openVault(home);
+      vault.via = 'process';
+      await processCommand(vault, o, (l = '') => console.log(l));
+      return;
+    }
+
+    case 'backfill': {
+      const vault = openVault(home);
+      vault.via = 'backfill';
+      await backfillCommand(vault, o, (l = '') => console.log(l));
+      return;
+    }
+
     case 'hook': {
-      if (rest[0] !== 'session-start') fail('未知的 hook，目前只有 session-start');
+      if (rest[0] === 'capture') {
+        // Never fail or slow the host tool: any error is swallowed.
+        try {
+          if (Vault.exists(home)) {
+            hookCapture(home, client, readStdin(), { node: process.execPath, bin: realpathSync(fileURLToPath(import.meta.url)) });
+          }
+        } catch (err) {
+          if (process.env.ZHIWO_DEBUG) console.error(err);
+        }
+        return;
+      }
+      if (rest[0] !== 'session-start') fail('未知的 hook：session-start 或 capture');
       // A hook must never break the host tool: on any error, print nothing and exit 0.
       try {
         if (process.env.ZHIWO_OFF) return;
         const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
         const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
-        const vault = Vault.open(home);
+        const vault = openVault(home);
         const s = compileSession(vault, vault.policy(client), { cwd });
         const out = client === 'cursor'
           ? { additional_context: s.text }

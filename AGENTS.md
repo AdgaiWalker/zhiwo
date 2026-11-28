@@ -44,6 +44,13 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - **Every mutation holds the vault write lock** (`lock.ts`, via `Vault.locked`) for its whole
   read-modify-write, and re-reads the record inside it: several processes share one vault. Index sync must
   stay read-only unless something changed, and write only inside the lock in an IMMEDIATE transaction.
+- **Sources are redacted before they touch the disk** (`redact.ts`) and keep only what was said: no tool output,
+  no injected tags. A source's id is the session FILE name, never the id recorded inside it (both tools reuse
+  inner ids across files). Ingest is append-only; a rewrite keeps the previous file as `.gen<N>`.
+- **History before change.** `Vault.write` stores the version being replaced in `history.sqlite` before touching
+  the file; any new mutation must go through `write` (with an action name) and log to the activity log.
+- **Hooks only enqueue.** A capture hook writes `.zhiwo/queue/` and spawns a detached `zhiwo process`; parsing
+  and extraction never run inside the hook. One worker at a time (`process.lock`, liveness-based).
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -56,7 +63,9 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 
 - `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
-  Kernel (`delivery.ts`), write-side defences (`guard.ts`), the vault write lock (`lock.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
+  Kernel (`delivery.ts`), write-side defences (`guard.ts`), the vault write lock (`lock.ts`), the sources layer (`sources.ts`, `redact.ts`,
+  `transcripts.ts`), revision history and activity log (`history.ts`), the processing pipeline (`pipeline.ts`),
+  capture queue (`capture.ts`) and backfill (`backfill.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
   `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
   import services).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
@@ -66,6 +75,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   `extract_memories`, `reinforce`, `forget`.
 - `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
   `confirm`, `retract`, `forget`, `trust`, `scan`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
+  `capture`, `backfill`, `process`, `sources`, `history`, `undo`, `log`, `hook capture`,
   `hook session-start`.
 
 ## Commands
@@ -75,8 +85,10 @@ npm install
 npm run build        # tsc -b, 0 errors required
 npm test             # vitest; CLI tests run the built dist, so build first
 npm run eval         # extraction sample set against a REAL configured LLM; not part of CI
+ZHIWO_PERF=1 npx vitest run packages/core/src/perf.test.ts   # 10k-record scale test (CI runs it on Ubuntu)
 ```
 
-Tests that touch home-directory config must set `HOME` to a temp dir and must never shell out to real
+Tests that touch home-directory config or session files must set `HOME` (or pass `home`) to a temp dir, and
+must never contain a real credential — fixtures use obviously fake values. Tests that touch home-directory config must set `HOME` to a temp dir and must never shell out to real
 tool CLIs (`connect` takes an injectable `runClaude`). Tests never call a real model: inject a fake
 `Embedder` / `fetchImpl`.

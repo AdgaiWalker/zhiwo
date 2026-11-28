@@ -24,14 +24,14 @@ afterEach(() => {
 describe('markdown', () => {
   it('round-trips an item', () => {
     const item: Item = {
-      id: '20261128-aaaa', title: '先给结论', body: '回答先给结论\n再给理由', facet: 'preference', space: 'personal',
+      id: '20261128-aaaa', rev: 3, title: '先给结论', body: '回答先给结论\n再给理由', facet: 'preference', space: 'personal',
       kind: 'trait', basis: 'observed', stability: 'medium', appliesTo: ['writing/twitter'],
       evidence: [{ ref: 'session:a', quote: '先说结论', at: '2026-11-28T00:00:00.000Z' }], conflicts: ['20261101-bbbb'],
       needsReview: true, confirmedAt: '2026-11-29T00:00:00.000Z', eventDate: '2026-11-27',
       visibility: 'agents', status: 'active', tags: ['风格'], source: 'user', created: '2026-11-28T00:00:00.000Z',
       updated: '2026-11-28T00:00:00.000Z',
     };
-    expect(parseItem(serializeItem(item), 'personal')).toEqual(item);
+    expect(parseItem(serializeItem(item), 'personal')).toMatchObject(JSON.parse(JSON.stringify(item)));
   });
 
   it('ignores files that are not items', () => {

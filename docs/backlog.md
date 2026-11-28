@@ -7,15 +7,15 @@
 
 | # | 做什么 | 为什么 | 旧项目里可搬的 | 依赖 |
 | --- | --- | --- | --- | --- |
-| A1 | **原始来源层（L0）**：对话、文档原文单独存在 `sources/`，每份带稳定身份（类型 + 平台 id 或内容哈希、发生时间、作者、可见级别） | 采集、导入推特和飞书、查原话都靠它；证据现在只能指到「某次对话」，指不到原文 | `captureService.ts`（会话解析、按语义切分、槽位幂等）、`assetKind: source` 的字段语义 | 无 |
-| A2 | **会话自动采集**：对话结束时把会话写进 `sources/`，失败进本地重试队列 | 最大的缺口。现在只能靠 AI 想起来调用工具 | `packages/commonly-hooks/`（Claude Code / Codex / Cursor 钩子 + outbox，约 2100 行，零依赖） | A1 |
-| A3 | **加工进度表**：每份来源的每个加工阶段记一条（来源 id + 阶段 + 阶段版本），崩了从断点继续，升级提示词只重跑下游 | 采集后自动抽取必须可恢复、可重跑，不能重复写 | 旧项目审计里的 durable operation 设计；`capture_extraction_windows` 表的思路 | A1 |
-| A4 | **修订历史**（见下方评估）：每条记录带修订号 `rev` 和内容哈希；旧版本存进只追加的 `.zhiwo/history.sqlite`（手改文件也能记到）；回执记录 `id@rev`；提供 `zhiwo history <id>` 和撤销 | 现在原地修改不留痕迹，无法回答「AI 当时看到的是什么」，也无法撤销 | `memory_revisions` 表、`recall_events` 里按修订记录的做法 | 无 |
+| A1 | **已完成**：来源层 `sources/`，一份会话一个文件，存之前脱敏 | 采集、导入推特和飞书、查原话都靠它；证据现在只能指到「某次对话」，指不到原文 | `captureService.ts`（会话解析、按语义切分、槽位幂等）、`assetKind: source` 的字段语义 | 无 |
+| A2 | **已完成**：Claude Code / Codex 钩子 → 队列 → 后台 `zhiwo process` | 最大的缺口。现在只能靠 AI 想起来调用工具 | `packages/commonly-hooks/`（Claude Code / Codex / Cursor 钩子 + outbox，约 2100 行，零依赖） | A1 |
+| A3 | **已完成**：`.zhiwo/ops.sqlite`，按窗口记进度和提示词版本 | 采集后自动抽取必须可恢复、可重跑，不能重复写 | 旧项目审计里的 durable operation 设计；`capture_extraction_windows` 表的思路 | A1 |
+| A4 | **已完成**：`history.sqlite`、`rev`、`zhiwo history` / `undo`、回执记 `id@rev` | 现在原地修改不留痕迹，无法回答「AI 当时看到的是什么」，也无法撤销 | `memory_revisions` 表、`recall_events` 里按修订记录的做法 | 无 |
 | A5 | **查看 AI 看了什么**：`zhiwo receipts`（按时间、按客户端）和 MCP 的 `explain_usage` | 回执已经在记，只差入口。「用户决定什么可见」要能核对 | `explain_memory_usage`、`TracePage.tsx` 的展示逻辑 | A4 更准，但可先做 |
 | A6 | **时间点查询**：`recall(as_of=日期)` 和 `timeline(主题)` | 生效 / 失效时间已经在数据里，只差查询入口 | `recall_as_of` | A4（原地修改的历史靠它） |
 | A7 | **查原文片段**：`lookup_source`，返回命中位置附近的窗口和出处 | 需要原话时用；这是唯一「像 RAG」的地方，单独成工具 | `get_source_window`、`list_sources`；`serving.ts` 的窗口逻辑已经搬了 | A1 |
 | A8 | **向量存储换成 `sqlite-vec`**（见下方评估）：向量放进 SQLite 的向量表，由扩展做最近邻查询；仍是可删可重建的缓存。同时把「全文索引」和「向量存储」各收成一个接口 | 现在每次查询逐条取向量再用 JS 比对，记录到几万条会变慢；给原始来源建向量后会到几十万条，撑不住 | 无（新写）；旧项目 `embeddingConfigService.ts` 的「维度锁定」思路可参考 | 给 A1 的原文建向量之前必须完成 |
-| A9 | **活动日志（审计）**：只追加的 `.zhiwo/activity.jsonl`，记录每一次改动（新增、修改、替代、确认、撤回、忘掉、扣住、放行）、信任和权限的变更、客户端接入、导入和抽取，写明是谁、通过哪个界面；手改文件在索引同步时补记。安全事件（被扣住的写入、被拒绝的操作、权限放宽）单独可查。`zhiwo log` 查看 | 现在只有 AI 的读取和 MCP 写入有记录；命令行操作、改信任等级、手改文件都不留痕迹 | 旧项目的 `auditService.ts`、`AuditPage.tsx`；与 A4 的修订历史共用「谁在什么时候改了什么」 | 和 A4 一起做 |
+| A9 | **已完成**：`activity.jsonl`、`zhiwo log [--security]` | 现在只有 AI 的读取和 MCP 写入有记录；命令行操作、改信任等级、手改文件都不留痕迹 | 旧项目的 `auditService.ts`、`AuditPage.tsx`；与 A4 的修订历史共用「谁在什么时候改了什么」 | 和 A4 一起做 |
 
 ## B. 接着做：覆盖你最初要的所有客户端
 
@@ -33,8 +33,8 @@
 
 | # | 做什么 | 为什么 | 旧项目里可搬的 | 依赖 |
 | --- | --- | --- | --- | --- |
-| E1 | **统一入口**：所有通道把内容变成同一种来源信封，带通道、客户端、保真度（原文 / 转述），按来源 id 幂等 | 通道会很多，落点只能有一个 | `captureIngressService.ts` 的入口思路 | A1 |
-| E2 | **本地会话文件回填**：扫描 Claude Code、Codex 留在磁盘上的历史会话 | 把装 Zhiwo 之前的历史也补进来，全是原文 | `captureService.ts` 的 JSONL 解析 | A1 |
+| E1 | **已完成**：`SourceStore.ingest`，按会话文件名幂等，只追加 | 通道会很多，落点只能有一个 | `captureIngressService.ts` 的入口思路 | A1 |
+| E2 | **已完成**：`zhiwo backfill`，默认 30 天、只存不抽取 | 把装 Zhiwo 之前的历史也补进来，全是原文 | `captureService.ts` 的 JSONL 解析 | A1 |
 | E3 | **`checkpoint` 工具 + HTTP 入口**（`POST /v1/ingest`、`GET /v1/context`） | 网页端和个人 agent 只能靠模型主动提交；自建 bot 没有 MCP | 旧项目的 `checkpoint` 工具 | B1 |
 | E4 | **官方导出的导入器**：ChatGPT、Claude，之后 Grok、Gemini | 网页端全部历史的原文，可靠 | 无（新写） | A1 |
 | E5 | **个人 agent 的技能和常驻指令模板**：Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包 | 这类 agent 常驻且能定时执行，写入不再靠模型临时想起来 | 无（新写） | E3 |
@@ -50,12 +50,12 @@
 | F1 | ~~写入信任和注入扫描~~ **已完成**：客户端分 `trusted` / `untrusted`，不受信任的写入一律扣住；AI 写入的内容过注入检查；权限拆成读 / 提议 / 写入 / 删除；不受信任的客户端不能替代、确认、删除 | 实测：任何接入的 AI 都能写入一条指令式记录，并被注入到之后所有会话 | `skillMd.scanForInjection`（已接入，另加中文和外发类规则） | — |
 | F2 | **已完成**：资料库写锁；索引同步先只读判断、有变化才加锁写 | 多个进程同时改同一条记录会丢更新 | 无 | 无。必须在 A2 之前 |
 | F3 | **按对话 id 记依据**，不按进程 | 常驻的服务和远程模式下，所有对话共用一个依据引用 | 无 | 必须在 B1 之前 |
-| F4 | **增量索引和批量写入** | 每次操作都遍历整个目录；批量导入随记录数变慢 | 无 | 必须在 E4 之前 |
+| F4 | **已完成**：`vault.batch`、全文表按行号、一个命令内只遍历一次 | 每次操作都遍历整个目录；批量导入随记录数变慢 | 无 | 必须在 E4 之前 |
 | F5 | **部分完成**：CI 已加（Node 22 / 24，Ubuntu / macOS）。还差发布到 npm、Windows 验证 | 开源项目的基本条件；现在只在 macOS 上跑过 | 旧项目的 `.github/` 可参考 | 无 |
 | F6 | **已完成**：用 Cloudflare Workers AI 跑通；`eval/extraction/` 6 个样例和 `npm run eval` | 两条模型通路只用模拟服务测过 | `bench/` 的 fixtures 思路 | 无 |
 | F7 | **已完成**：`me.md` 6000 字、`now.md` 3000 字上限；篇幅预算对中文按每字 1.5 token 估 | 预算只管记录；按英文估算 token 对中文偏低 | 无 | 无 |
 | F8 | **云端处理的逐项同意**：来源可以标成「只用本地模型处理」 | `derive` 级内容会发给云端模型；聊天记录里有别人说的话 | 无 | 必须在 D3 之前 |
-| F9 | **矛盾检测的误报控制**：批量导入时给冲突设上限或合并提示 | 实测：模板化内容几乎全被标成冲突 | 旧项目 `contradictionGuards` 注释里列的已知局限 | E4、D3 之前 |
+| F9 | **已完成**：同一批写入之间、事件类记录之间、日期不同的记录之间不标冲突 | 实测：模板化内容几乎全被标成冲突 | 旧项目 `contradictionGuards` 注释里列的已知局限 | E4、D3 之前 |
 
 ## C. 自我模型：让它真的「了解你」
 

@@ -1,0 +1,220 @@
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { Turn } from './sources.js';
+
+/**
+ * Parsers for the session files AI coding tools leave on disk. Both read line
+ * by line, so memory stays flat however large the file (Codex sessions reach
+ * hundreds of MB, mostly tool output).
+ *
+ * Kept: what the user typed, what the assistant said, and pasted content as a
+ * separate `pasted` turn (it is not the user's own words). Dropped: tool calls
+ * and their output, thinking, sidechains (sub-agents), meta messages, and the
+ * context blocks tools inject into user messages.
+ */
+
+export interface ParsedSession {
+  /**
+   * The session FILE's name. Not the id recorded inside it: a resumed or forked
+   * Claude Code session carries the original id, and Codex can write two rollout
+   * files for one id — measured on real history, both collide.
+   */
+  sessionId: string;
+  /** The id the tool recorded inside the file, when there is one. */
+  innerId?: string;
+  cwd?: string;
+  startedAt: string;
+  updatedAt: string;
+  turns: Turn[];
+}
+
+/** Tags tools inject into the user's message; their content is not the user's. */
+const INJECTED_TAGS = [
+  'system-reminder', 'task-notification', 'ci-monitor-event', 'command-name', 'command-message', 'command-args',
+  'local-command-stdout', 'local-command-stderr', 'local-command-caveat', 'create-pr-command', 'user-prompt-submit-hook',
+  'environment_context', 'user_instructions', 'INSTRUCTIONS', 'turn_aborted', 'app-context', 'side-sessions-event',
+  'session-start-hook', 'bash-input', 'bash-stdout', 'bash-stderr', 'local-command-output',
+];
+const TAG_BLOCK = new RegExp(`<(${INJECTED_TAGS.join('|')})\\b[^>]*>[\\s\\S]*?(?:</\\1>|$)`, 'g');
+const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)(?:<\/pasted_content>|$)/g;
+
+/** Split a user message into the user's own text and pasted blocks. */
+export function cleanUserText(raw: string): Turn[] {
+  const pasted: string[] = [];
+  let own = String(raw ?? '').replace(PASTED, (_m, inner: string) => { pasted.push(inner.trim()); return ' '; });
+  own = own.replace(TAG_BLOCK, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  // Instruction files some tools paste in as a user message.
+  if (/^#\s*AGENTS\.md instructions/i.test(own) || /^<[a-z_-]+>[\s\S]*<\/[a-z_-]+>$/i.test(own)) own = '';
+  const out: Turn[] = [];
+  if (own) out.push({ role: 'user', text: own });
+  for (const p of pasted) if (p) out.push({ role: 'pasted', text: p });
+  return out;
+}
+
+/**
+ * JSON records of a JSONL file, skipping lines `wanted` rejects before parsing:
+ * most of a session file is tool output, and not building objects for it
+ * keeps memory flat.
+ */
+async function* lines(path: string, wanted: (line: string) => boolean): AsyncGenerator<unknown> {
+  const rl = createInterface({ input: createReadStream(path, { encoding: 'utf8', highWaterMark: 256 * 1024 }), crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line || line[0] !== '{' || !wanted(line)) continue;
+    try { yield JSON.parse(line); } catch { /* a torn last line while the tool is writing */ }
+  }
+}
+
+const head = (line: string, n = 600) => line.slice(0, n);
+/**
+ * Claude Code: user/assistant records that carry text. The `type` field can
+ * come after the message body, so the whole line is searched (a native scan,
+ * cheap next to parsing); tool results without any text are skipped.
+ */
+const claudeWanted = (line: string): boolean => {
+  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return false;
+  if (line.includes('"tool_result"') && !line.includes('"type":"text"')) return false;
+  return true;
+};
+/** Codex: session metadata and message items only. */
+const codexWanted = (line: string): boolean => {
+  const h = head(line, 300);
+  return h.includes('"session_meta"') || (h.includes('"response_item"') && h.includes('"type":"message"'));
+};
+
+/** Append, merging consecutive turns of the same role (assistants speak in several messages). */
+function push(turns: Turn[], t: Turn): void {
+  const last = turns[turns.length - 1];
+  if (last && last.role === t.role && t.role !== 'pasted') {
+    last.text = `${last.text}\n\n${t.text}`;
+  } else {
+    turns.push({ ...t });
+  }
+}
+
+const textBlocks = (content: unknown, types: string[]): string[] => {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((b): b is { type: string; text: string } => !!b && typeof b === 'object' && types.includes((b as { type?: string }).type ?? '')
+      && typeof (b as { text?: unknown }).text === 'string')
+    .map((b) => b.text);
+};
+
+/** Claude Code: `~/.claude/projects/<dir>/<session>.jsonl`. */
+export async function parseClaudeCode(path: string): Promise<ParsedSession> {
+  const turns: Turn[] = [];
+  const sessionId = basename(path, '.jsonl');
+  let innerId: string | undefined;
+  let cwd: string | undefined;
+  let startedAt = '';
+  let updatedAt = '';
+  for await (const raw of lines(path, claudeWanted)) {
+    const d = raw as Record<string, any>;
+    if (d.type !== 'user' && d.type !== 'assistant') continue;
+    if (d.isSidechain || d.isMeta) continue;
+    if (typeof d.sessionId === 'string' && !innerId) innerId = d.sessionId;
+    if (typeof d.cwd === 'string' && !cwd) cwd = d.cwd;
+    const at = typeof d.timestamp === 'string' ? d.timestamp : undefined;
+    if (at) { if (!startedAt) startedAt = at; updatedAt = at; }
+    const content = d.message?.content;
+    if (d.type === 'user') {
+      for (const text of textBlocks(content, ['text'])) {
+        for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+      }
+    } else {
+      for (const text of textBlocks(content, ['text'])) {
+        if (text.trim()) push(turns, { role: 'assistant', text: text.trim(), ...(at ? { at } : {}) });
+      }
+    }
+  }
+  const mtime = new Date(statSync(path).mtimeMs).toISOString();
+  return { sessionId, innerId, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
+}
+
+/** Codex: `~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-…-<uuid>.jsonl`. */
+export async function parseCodex(path: string): Promise<ParsedSession> {
+  const turns: Turn[] = [];
+  let innerId = '';
+  let cwd: string | undefined;
+  let startedAt = '';
+  let updatedAt = '';
+  for await (const raw of lines(path, codexWanted)) {
+    const d = raw as Record<string, any>;
+    const p = d.payload ?? {};
+    const at = typeof d.timestamp === 'string' ? d.timestamp : undefined;
+    if (d.type === 'session_meta') {
+      innerId = p.session_id ?? p.id ?? innerId;
+      cwd = p.cwd ?? cwd;
+      if (typeof p.timestamp === 'string' && !startedAt) startedAt = p.timestamp;
+      continue;
+    }
+    if (d.type !== 'response_item' || p.type !== 'message') continue;
+    if (at) { if (!startedAt) startedAt = at; updatedAt = at; }
+    if (p.role === 'user') {
+      for (const text of textBlocks(p.content, ['input_text'])) {
+        for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+      }
+    } else if (p.role === 'assistant') {
+      for (const text of textBlocks(p.content, ['output_text'])) {
+        if (text.trim()) push(turns, { role: 'assistant', text: text.trim(), ...(at ? { at } : {}) });
+      }
+    }
+  }
+  const sessionId = basename(path, '.jsonl');
+  const mtime = new Date(statSync(path).mtimeMs).toISOString();
+  return { sessionId, innerId: innerId || undefined, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
+}
+
+export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex'] as const;
+export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
+
+export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
+  return client === 'codex' ? parseCodex(path) : parseClaudeCode(path);
+}
+
+export interface TranscriptFile { client: TranscriptClient; path: string; mtime: number; bytes: number }
+
+/** Session files on this machine, newest first. Only top-level session files, not sub-agent logs. */
+export function findTranscripts(client: TranscriptClient, opts: { since?: number; home?: string } = {}): TranscriptFile[] {
+  const home = opts.home ?? homedir();
+  const out: TranscriptFile[] = [];
+  const add = (p: string) => {
+    try {
+      const st = statSync(p);
+      if (opts.since && st.mtimeMs < opts.since) return;
+      out.push({ client, path: p, mtime: st.mtimeMs, bytes: st.size });
+    } catch { /* vanished */ }
+  };
+  if (client === 'claude-code') {
+    const base = join(home, '.claude', 'projects');
+    let dirs: string[] = [];
+    try { dirs = readdirSync(base); } catch { return []; }
+    for (const d of dirs) {
+      let files: string[] = [];
+      try { files = readdirSync(join(base, d)); } catch { continue; }
+      for (const f of files) if (f.endsWith('.jsonl')) add(join(base, d, f));
+    }
+  } else {
+    const walk = (dir: string, depth: number) => {
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const p = join(dir, e.name);
+        if (e.isDirectory() && depth < 4) walk(p, depth + 1);
+        else if (e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith('.jsonl')) add(p);
+      }
+    };
+    walk(join(home, '.codex', 'sessions'), 0);
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+}
+
+/** A Codex hook may not say where the session file is: find it by session id. */
+export function findCodexSession(sessionId: string, home = homedir()): string | null {
+  if (!sessionId) return null;
+  // Newest first: when several rollout files share the id, the active one is the latest.
+  const hit = findTranscripts('codex', { home, since: Date.now() - 7 * 86_400_000 }).find((f) => f.path.includes(sessionId));
+  return hit && existsSync(hit.path) ? hit.path : null;
+}
