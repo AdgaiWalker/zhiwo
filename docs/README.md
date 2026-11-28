@@ -11,6 +11,8 @@
 | [backlog.md](backlog.md) | 待办的每一项：为什么做、可参考的旧代码、依赖；对修订历史、pgvector、Postgres 的评估 |
 | [review-2026-11-29.md](review-2026-11-29.md) | 一次架构和路线图审查：安全缺口、结构问题、顺序调整 |
 | [client-app.md](client-app.md) | 客户端设想：主页是聊天，底部是对话 / 记忆 / 连接 / 我；桌面和手机 |
+| [architecture.md](architecture.md) | 代码地图：包和分层、状态归谁管、每条规则写在哪、要加东西加在哪 |
+| [plans/entropy-progress.md](plans/entropy-progress.md) | 架构治理的进度、任务池、等你定的事 |
 | [reference.md](reference.md) | 当前代码的实际行为：目录结构、记录文件格式、配置、命令、MCP 工具、回执 |
 | [history/rememly-porting-notes.md](history/rememly-porting-notes.md) | 历史：项目开始前对 Rememly 的盘点 |
 

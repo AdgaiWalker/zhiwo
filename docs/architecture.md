@@ -1,0 +1,95 @@
+# 架构地图
+
+这份文档回答：代码分成哪几块、谁依赖谁、每种状态归谁管、同一条规则写在哪里、要加东西该加在哪。
+其中标了「测试守住」的规则由 `test/architecture.test.ts` 检查，改规则要连同测试一起改。
+记忆模型本身见 [memory-architecture.md](memory-architecture.md)，文件格式和命令见 [reference.md](reference.md)。
+
+## 包
+
+```
+cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别的工具进程里）
+ └───────────────▶ core
+```
+
+| 包 | 职责 | 公开接口 |
+| --- | --- | --- |
+| `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层 | `src/index.ts` 导出的全部 |
+| `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth、接入 API、记录代理 | `createServer`、`serveStdio`、`startHttpServer`、`startProxy`、`AuthStore` |
+| `zhiwo`（cli） | 命令行；`connect` 改写各工具的配置 | 二进制 `zhiwo` |
+| `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件，只通过子进程调用 `zhiwo` | Cordis 插件入口 |
+
+规则（测试守住）：依赖只能沿箭头方向；不许用相对路径伸进别的包；包内代码不引用自己的 `index.ts`；包内没有循环依赖。
+
+## core 的分层
+
+下层不知道上层。新模块放进它依赖的最高一层的上面一层。
+
+| 层 | 模块 | 说明 |
+| --- | --- | --- |
+| 0 基础 | `types` `lock` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` | 记录和来源怎么读写、怎么判断成立 |
+| 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
+| 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
+| 4 加工 | `extract` `pipeline` `time` `skills` | 抽取、流水线、回看、技能库 |
+| 5 用例 | `recall` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 一件完整的事；CLI 和 server 主要调用这一层 |
+
+`lib/` 是从前身项目移植来的模块，保持行为和测试不变，在调用处适配。
+
+## 一条规则只写一处
+
+| 规则 | 唯一实现 | 调用方 |
+| --- | --- | --- |
+| 「Zhiwo 知道 X 的什么」：清洗查询 → 关键词 + 向量 → 实体别名 → `deliver()` | `recall()`（`core/recall.ts`） | CLI `recall`、MCP `recall`、只读 `search` |
+| 没指定空间时写到哪 | `defaultSpaceFor()`（`project.ts`） | CLI `remember`、MCP `remember` |
+| 只知道 slug 的项目 | `projectFromSlug()`（`project.ts`） | MCP `get_context`、HTTP `/v1/context` |
+| 「那时候」的日期含义（只有日期 = 当天结束） | `parseAsOf()`（`time.ts`） | CLI、MCP |
+| 策略是否覆盖某个空间（`*`、精确、`前缀/*`） | `policyCoversSpace()` / `policyCovers()`（`delivery.ts`） | 交付、来源查找、接入 API |
+| 交给 AI 的任何内容 | `deliver()`（`delivery.ts`） | 所有读取路径 |
+| 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
+| CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
+| `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |
+| 命令行选项 | `FLAGS`（`cli/command.ts`） | 所有命令 |
+
+前五行和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
+
+## 状态归谁管
+
+Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特意列出的例外（见 AGENTS.md）。
+
+| 位置 | 是什么 | 归属模块 | 能否重建 |
+| --- | --- | --- | --- |
+| `me.md` `now.md` | 用户自己写的 | 用户；程序只读 | — |
+| `spaces/**.md` | 记录 | `vault` | 事实来源 |
+| `sources/**` | 对话原文（已脱敏） | `sources` | 事实来源 |
+| `skills/` `entities/` | 技能、实体 | `skills` `entities` | 事实来源 |
+| `pages/` 和同步的导出文件 | 编译产物 | `entities`、`cli/remote` | 能 |
+| `.zhiwo/index.sqlite` | 全文索引 | `index-db`（经 `vault`） | 能 |
+| `.zhiwo/vectors.sqlite` | 向量缓存 | `semantic` | 能 |
+| `.zhiwo/history.sqlite` `activity.jsonl` | 修订历史、活动日志 | `history`（经 `vault`） | 不能（例外） |
+| `.zhiwo/receipts.jsonl` | 回执 | 写：`vault.receipt`；读：`time` | 不能（例外） |
+| `.zhiwo/auth.sqlite` | token、OAuth 客户端 | `server/auth` | 不能（例外） |
+| `.zhiwo/ops.sqlite` | 流水线进度 | `pipeline` | 能（重跑） |
+| `.zhiwo/queue/` `process.lock` | 采集队列、后台进程锁 | `capture`、`cli/ops` | 临时 |
+| `.zhiwo/config.json` `.env` | 客户端策略、模型配置 | `vault` | 用户配置 |
+| `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
+| `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
+
+## 文档就是契约（测试守住）
+
+- 每个 CLI 命令都在 `--help` 和 reference.md 里。
+- 每个 MCP 工具都在 reference.md 里。
+- 代码读取的每个环境变量都在 reference.md 里。
+
+## 要加东西，加在哪
+
+| 要加 | 改哪里 |
+| --- | --- |
+| 一个命令 | `packages/cli/src/commands/` 里对应的那组文件：写函数、登记到该文件的 `commands`；新选项加进 `FLAGS`；写进 `HELP` 和 reference.md |
+| 一个 MCP 工具 | `packages/server/src/mcp.ts` 里 `registerTool`；读取必须走 `deliver()` 或 core 的用例函数；写进 reference.md |
+| 一种读取方式 | 在 core 第 5 层写一个用例函数，内部调用 `deliver()`；CLI 和 server 只调用它 |
+| 一条写入路径 | 走 `Vault.remember` / `extract`，不可信的调用方必须传 `heldFor` |
+| 一种对话导出格式 | `core/exports.ts` 里加解析函数 |
+| 一个要接入的工具 | `cli/connect.ts` 加一个 target；会话文件解析加在 `core/transcripts.ts` |
+| `.zhiwo/` 下的一个新文件 | 先在上面的表里写清归属和能否重建，再写代码 |
+
+治理的进度、任务池和等你定的事在 [plans/entropy-progress.md](plans/entropy-progress.md)。

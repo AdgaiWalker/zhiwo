@@ -74,24 +74,32 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 
 ## Layout
 
-- `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
-  git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
-  Kernel (`delivery.ts`), write-side defences (`guard.ts`), the vault write lock (`lock.ts`), the sources layer (`sources.ts`, `redact.ts`,
-  `transcripts.ts`), revision history and activity log (`history.ts`), the processing pipeline (`pipeline.ts`),
-  capture queue (`capture.ts`), backfill (`backfill.ts`), looking back — receipts, as-of, timeline, source
-  lookup (`time.ts`) — and official export import (`exports.ts`, `zip.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
-  `lib/embedClient.ts`), LLM extraction and import (`extract.ts`, ported from Rememly's extraction and
-  import services).
-- `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
-  `contradictionGuards`, `serving` (budget planner), `skillMd`, `repoKey`, `llmClient` (rewritten on `fetch`).
-  Keep their behaviour and tests intact; adapt at the call site.
-- `packages/server` — MCP server (stdio): `get_me`, `get_context`, `recall`, `remember`,
-  `extract_memories`, `reinforce`, `forget`.
-- `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
-  `confirm`, `retract`, `forget`, `trust`, `scan`, `extract`, `import`, `status`, `embed`, `reindex`, `mcp`,
-  `capture`, `backfill`, `process`, `sources`, `history`, `undo`, `log`, `hook capture`, `reads`, `timeline`,
-  `import-chats`,
-  `hook session-start`.
+The map — packages, layers inside `core`, which module owns each piece of state, where each rule lives, and
+where to add a command / tool / read path — is [docs/architecture.md](docs/architecture.md). Read it before
+adding a file. In short:
+
+- `packages/core` — everything about records: model, vault, index, delivery, extraction, sources, imports.
+  Layered; use-case functions (`recall`, `timeline`, `entityPage`, …) are what the surfaces call.
+- `packages/core/src/lib` — modules ported from Rememly with their tests. Keep their behaviour and tests
+  intact; adapt at the call site.
+- `packages/server` — `mcp.ts` (the MCP tools), `http.ts` (Streamable HTTP, OAuth, ingest/context API),
+  `auth.ts` (tokens), `proxy.ts` (logging proxy). `index.ts` only re-exports.
+- `packages/cli` — `bin.ts` parses flags and dispatches; commands live in `src/commands/*.ts` and register
+  themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
+  command bodies; `connect.ts` rewrites other tools' configs.
+- `packages/dsh-plugin` — DeepSeek Harness plugin; no dependencies, talks to `zhiwo` as a subprocess.
+
+The lists of commands, MCP tools and environment variables are in [docs/reference.md](docs/reference.md) and
+nowhere else; a test fails if one is missing there.
+
+## Architecture rules (checked by `test/architecture.test.ts`)
+
+- Dependencies point one way: `cli → server → core`. No relative imports across packages, no importing a
+  package's own `index.ts` from inside it, no import cycles.
+- **One implementation per rule.** If CLI, MCP and HTTP need the same behaviour, it is a function in `core`
+  and they call it. Surfaces never assemble a search themselves — they call `recall()` or another use case.
+- Changing a rule the test enforces means changing the test in the same commit, with the reason.
+- Progress, the task pool and open decisions of the clean-up: [docs/plans/entropy-progress.md](docs/plans/entropy-progress.md).
 
 ## Commands
 
