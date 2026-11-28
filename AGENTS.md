@@ -60,6 +60,14 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
 - **Served text is labelled as data, not instructions** (`DATA_NOTICE`).
+- **Skills are the inverse, so their gate is unconditional.** A skill is an instruction an agent will follow:
+  anything not written by the user through the CLI lands in `skills/.proposed/`, is never found or loaded,
+  and becomes active only through `zhiwo skill approve`. Trust level does not change that.
+- **Pages are compiled, not stored.** Entity pages, the voice card's text and exports are derived from records
+  through `deliver()`; `pages/` and synced exports may be overwritten, never read back as truth. A synced
+  export someone edited is left alone.
+- **The user's voice is measured on the user's own verbatim words only** (never assistant turns, pasted text or
+  `reported` sources), and verbatim sample sentences reach an AI only after the user accepts each one.
 - **Hooks must never break the host tool**: on any error print nothing and exit 0.
 - **`connect` only adds/replaces entries it owns** and backs up any file before writing.
 - Supersede, don't overwrite: a replaced item becomes `superseded` with `valid_to`, it is not deleted.

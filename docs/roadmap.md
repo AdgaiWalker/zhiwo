@@ -19,6 +19,7 @@
 | 第一步 M9、M10 | 回看：`zhiwo reads` / MCP `explain_usage`（AI 读了什么，含当时的版本）、`recall --as-of`（那时候成立的记录）、`zhiwo timeline` / MCP `timeline`（一个主题的变化，顺着替代链）、MCP `lookup_source` 和 `zhiwo sources search`（查原话，AI 只能查分享过的对话）；导入 ChatGPT / Claude 官方数据导出（自带 zip 读取和流式解析，ChatGPT 只取可见分支，Claude 兼容两种字段写法） | 自动化测试（按社区记录的两家格式和变体做的样例）；合成的 274 MB / 3000 段对话导出：预览 2.8 秒、导入 6 秒、峰值约 170 MB、重复导入无变化。**没有用真实的导出包验证过**（本机没有） |
 | 第二步：服务器模式和接入（F3、B1～B5、E3、E5、E8 的命令部分） | `zhiwo serve`：Streamable HTTP 的 MCP、OAuth 2.1（受保护资源和授权服务器元数据、动态注册、客户端 ID 元数据文档、仅 PKCE S256、`iss`、刷新轮换和重放吊销）、批准码；`zhiwo token`；`/mcp/readonly` 的 `search` / `fetch`；`checkpoint` 工具（转述来源，抽出的「说过」降为推断）；`POST /v1/ingest`、`GET /v1/context`；HTTP 下按 MCP 会话记依据；`zhiwo export user-md / instructions / agent-skill`；`zhiwo connect gemini-cli`；`zhiwo connect --remote` 的逐个客户端接入步骤 | 自动化测试：用 MCP 官方 SDK 自带的 OAuth 客户端走通「发现 → 注册 → 授权 → 连接」；单次授权码、错误的 PKCE、外来回调地址、重放刷新 token、跨客户端借用会话、吊销后连接都被拒绝；真实启动 `zhiwo serve` 收对话。**没有接过真实的 claude.ai、ChatGPT、Grok 或任何个人 agent**：需要公网地址和各家账号 |
 | 导入和内化；接入补全 | Gemini（Takeout 活动记录，按 30 分钟间隔切成对话）导入；`zhiwo internalize`：不用 LLM 的分拣打分、预算内挑选、按对话时间给记录定日期、旧说法作为历史版本而不覆盖新的、重复出现加依据、跨对话归纳特征（≥3 段对话且 ≥2 个月才成立）；`zhiwo watch` 自动导入导出包；Gemini CLI 的会话采集钩子（AfterAgent / PreCompress / SessionEnd）和会话文件解析，回填也支持；工具的只读 / 删除标注、`offline_access`、`checkpoint` 的 `conversation_id` 和重复调用去重、读取时提醒交回对话、技能模板里的每日提交 | 自动化测试（用脚本化的模型回复）。**没有用真实的模型跑过归纳**（本机没配 LLM）；**Gemini Takeout 和 Gemini CLI 会话文件都没有官方格式说明**，按 Takeout「我的活动」JSON 和社区记录的会话文件写成，没拿真实文件核对 |
+| 第二、三步的一批（E9、B5、W5、C1、C2、C4、C6、A8、Muse 导入） | DeepSeek Harness 原生插件（`@zhiwo/dsh-plugin` + `zhiwo connect dsh`）；`SOUL.md` 和导出自动同步；日志代理 `zhiwo proxy`；技能库（AI 写的只是提议）；实体与页面、recall 的实体邻居；语言风格卡和原句样本（选中才给 AI）；`zhiwo doctor`；sqlite-vec 近邻查询（可选依赖）；Meta Muse 等无格式说明导出的按结构导入 | 自动化测试，包括用假的 dsh 事件总线测插件、用假的上游 API 测代理（含流式）、sqlite-vec 与 JS 两条路径结果对比。**没在真实的 DeepSeek Harness 里跑过插件**；Muse 导出格式没有公开说明也没样例；C3 归纳仍没用真实模型跑过 |
 
 ## 接下来（按顺序）
 
@@ -41,28 +42,25 @@
 
 | 编号 | 内容 |
 | --- | --- |
+| F8 | 云端处理的逐项同意：聊天记录已经能导入并发给云端模型，这一步要补在前面 |
 | E8 实测 | 用公网地址逐个接：claude.ai、ChatGPT、Grok、Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包、小豆。看是否允许写、是否每次要批准、对工具数量和返回长度的限制，按结果改 |
-| E9 | DeepSeek Harness：先实测它的 MCP 客户端插件挂 `zhiwo mcp --client dsh`、钩子桥接跑 Claude Code 的钩子；不够时再写原生插件。它的配置格式社区资料互相矛盾，没有官方文档可对照 |
-| B5 后半 | `SOUL.md` 和自动同步（现在是手动 `zhiwo export`，导出的是快照） |
-| W5 | 日志代理（OpenAI 兼容），给能改接口地址的客户端和自建 bot 拿原文 |
+| E9 实测 | 在真实的 DeepSeek Harness 里装 `zhiwo connect dsh`，确认插件加载、上下文注入和逐轮采集 |
+| Muse 核对 | 拿一个真实的 Muse 导出包核对按结构识别的结果 |
 
 ### 第三步：自我模型
 
+C1、C2、C4、C6 已完成（见上表），C3 的跨对话归纳已有一版。剩下的：
+
 | 编号 | 内容 |
 | --- | --- |
-| C1 | 技能库 |
-| C2、C3 | 实体与页面；特征归纳 |
-| C4 | 语言风格卡 + 原句样本 |
-| C6 | 健康检查 |
+| C3 实测 | 用真实模型跑归纳，按结果调提示词；按实体归纳（某个人、某个项目攒够经历后的特征） |
 
 ### 第四步：更多来源和打磨
 
 | 编号 | 内容 |
 | --- | --- |
-| F8 | 云端处理的逐项同意（接入聊天记录之前必须有） |
-| A8 | 向量存储换成 `sqlite-vec`（给原文建向量之前必须完成） |
 | D3 | 推特归档、飞书知识库、微信导出文件 |
-| E6、E7 | 日志代理；浏览器扩展 |
+| E7 | 浏览器扩展 |
 | D4 | 落盘加密 |
 | D2 | 完整评测 |
 | D5 | 客户端应用：主页是聊天，桌面和手机（见 [client-app.md](client-app.md)） |
@@ -86,7 +84,7 @@
 - **HTTP 服务是单用户的。** 批准码就是唯一的门槛：泄露了，别人就能授权自己的客户端（写入仍要你确认）。用完可以 `zhiwo token revoke` 或删掉 `.zhiwo/auth.sqlite`。
 
 - **语义矛盾只有配了 LLM 才能发现。** 确定性规则只认数字不一致和纠正措辞。
-- **向量查询逐条取向量。** 记录到几万条会变慢（见 A8）。
+- **没装 sqlite-vec 时向量查询逐条比对。** 记录到几万条会变慢；装了以后单次最多看最近的 4096 条。
 - **Cursor 的会话开始钩子不一定生效。** 文档说会把内容交给模型，但有不少用户报告实际没有；兜底是 MCP 服务器自带的指令。
 - **只在一家的模型上实测过。** Cloudflare Workers AI 的 DeepSeek 推理模型和 `bge-m3`；Anthropic、Gemini、OpenAI 官方接口只有模拟测试。
 - **向量检索在记录很少时不稳。** 取舍靠这次查询的分数分布，记录少于 6 条时统计意义不大；无关的问题偶尔仍会返回一两条。

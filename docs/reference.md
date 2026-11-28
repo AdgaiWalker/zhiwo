@@ -17,6 +17,9 @@
 │       └── （每个空间可以放一份 guide.md，给抽取模型的指引）
 ├── sources/                   来源层：会话原文（已脱敏），见下方「来源层」
 │   └── <客户端>/<yyyy-mm>/<文件名>.md
+├── skills/                    技能库：<名字>/SKILL.md；.proposed/ 里是 AI 提议、等你批准的；<名字>/.history/ 是旧版本
+├── entities/                  实体：<名字>.md（名字、类别、别名，正文是你的笔记）
+├── pages/                     zhiwo entity show --write 生成的实体页面。派生的，会被覆盖，不进 git
 └── .zhiwo/
     ├── config.json            客户端权限、会话采集开关
     ├── .env                   模型的 key 和地址（你自己填）
@@ -30,6 +33,8 @@
     ├── auth.sqlite            HTTP 服务的 token 和 OAuth 客户端（只存哈希）。**不能**从别处重建：删掉等于吊销全部网页端连接
     ├── consolidate.json       每个维度上次归纳特征时的记录指纹（没变化就不重跑）。可删
     ├── watch.json             zhiwo watch 处理过的导出包。可删，代价是重新导入（不会重复）
+    ├── exports.json           登记了自动同步的导出文件（USER.md、SOUL.md 等）和上次写入的指纹
+    ├── transcripts/dsh/       DeepSeek Harness 插件记下的会话（交给采集钩子用）
     ├── write.lock             写锁，只在写入的瞬间存在。进程崩溃留下的会被自动接管
     └── process.lock           抽取进程的锁，同一时间只跑一个
 ```
@@ -370,7 +375,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]` | 查找；`--as-of` 查那一天成立的记录（包括后来被替代的） |
 | `zhiwo timeline <主题>` | 一个主题随时间的变化：所有曾经成立过的记录，从早到晚，顺着替代关系把新旧版本连起来 |
 | `zhiwo reads [--client c] [--since 日期] [--id id] [--limit n]` | AI 读了你的什么。不带参数时按客户端汇总；`--client` 看某一个的明细（含当时给出的版本）；`--id` 看某条记录被谁读过 |
-| `zhiwo import-chats <导出 zip \| 文件夹 \| JSON 文件> [--since 日期] [--dry-run] [--extract]` | 导入 ChatGPT / Claude 官方数据导出、Google Takeout 的 Gemini 活动记录（JSON 格式）到来源层，默认只存不抽取 |
+| `zhiwo import-chats <导出 zip \| 文件夹 \| JSON 文件> [--since 日期] [--dry-run] [--extract] [--from muse\|meta-ai \| --format generic] [--client c]` | 导入 ChatGPT / Claude 官方数据导出、Google Takeout 的 Gemini 活动记录（JSON 格式）到来源层，默认只存不抽取。`--from muse` 等：按结构识别没有格式说明的导出里的对话（**没用真实导出包核对过**）；导出里的 `Memory.md` 作为记忆导入，`Soul.md` / `Identity.md` 存为只存不抽取的来源 |
 | `zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from 客户端,…] [--consolidate-only] [--force]` | 消化导入的对话，见 [internalize.md](internalize.md)：按分数挑出值得读的、在预算内按时间顺序抽取、再跨对话归纳特征。需要 LLM |
 | `zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]` | 发现新的导出包（zip 或解压后的文件夹）就导入，默认看 `~/Downloads`。只读 zip 的目录，不解压；还在下载的文件跳过；处理过的记在 `.zhiwo/watch.json` |
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
@@ -395,7 +400,13 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo mcp [--client c]` | 启动 MCP 服务（stdio）。由 AI 工具调用 |
 | `zhiwo serve [--port 8787] [--host 127.0.0.1] [--public-url https://…]` | 启动 HTTP 服务，见下方「HTTP 服务」。每次启动打印一个新的批准码 |
 | `zhiwo token [list\|create <客户端名>\|revoke <编号\|客户端名>]` | 管理 HTTP 服务的 token。`create` 的 token 只显示一次；`list` 也列出网页端通过 OAuth 得到的授权 |
-| `zhiwo export user-md\|instructions\|agent-skill [--out 路径] [--client c] [--limit 字数] [--url 地址]` | 给接不了 MCP 的客户端导出静态内容：完整资料（Markdown）、贴进自定义指令的短版（默认不超过 1500 字）、个人 agent 的技能目录（`zhiwo/SKILL.md`，教它用 HTTP 入口读写）。按 `--client` 的权限取内容，默认按名为 `export` 的客户端 |
+| `zhiwo export user-md\|soul-md\|instructions\|agent-skill [--out 路径] [--sync] [--client c] [--limit 字数] [--url 地址]` | 给接不了 MCP 的客户端导出静态内容：完整资料（`USER.md`）、「和我相处」（`SOUL.md`，只取语言风格、偏好、行为、思维）、贴进自定义指令的短版（默认不超过 1500 字）、个人 agent 的技能目录。按 `--client` 的权限取内容，默认按名为 `export` 的客户端。`--sync` 登记后，抽取或消化产生变化时自动重写；文件在上次同步后被人或 agent 改过就不覆盖 |
+| `zhiwo export sync\|list\|unsync [路径]` | 立即同步登记的导出 / 列出 / 取消登记 |
+| `zhiwo proxy --upstream <接口地址> [--client 名字] [--port 8788] [--inject]` | 日志代理（OpenAI `…/chat/completions` 和 Anthropic `…/messages`）：转发请求，同时把用户和助手的话（含流式回复）记成原文来源。API key 只转发不保存，系统提示不保存；按第一条用户消息或 `x-zhiwo-conversation` 头认出同一段对话。`--inject` 把你的上下文加成系统消息。默认不受信任。只给你自己用的客户端接 |
+| `zhiwo skill [list\|proposed\|show\|add\|approve\|reject\|rm\|search]` | 技能库。`add` 收文件、技能目录或 `-`；AI 通过 `save_skill` 写的只是提议，`approve` 后才能被找到和加载；写入时检查像指令注入的写法 |
+| `zhiwo entity [list\|add <名字> [--kind k] [--alias a]\|show <名字> [--write]\|rm\|suggest]` | 实体（person / project / tool / place / org / topic）。`show` 编译页面：所有提到它任一名字的记录，按维度分组、按时间排序；`suggest` 列出反复出现、还不是实体的名字（有 LLM 时让模型读一批记录） |
+| `zhiwo voice [--from 客户端,…] [--write] [--accept 1,3,…]` | 语言风格卡：只统计你自己写的原文。`--write` 存成观察到的特征（按对话跨度成立）；`--accept` 把选中的原句存成样本，之后才会给 AI |
+| `zhiwo doctor [--fix]` | 健康检查：被扣住的、积压的假设、冲突、待复核、重复、断掉的替代和依据关联、依据不够却已生效的特征、失败的抽取和采集、队列积压、模型和配置。`--fix` 只把可疑的记录标为待复核 |
 | `zhiwo hook session-start --client c` | 会话开始钩子。由 AI 工具调用；出任何错都静默退出，不影响工具 |
 | `zhiwo hook capture --client c` | 会话采集钩子。由 AI 工具调用；只写队列、启动后台进程，出任何错都静默退出 |
 
@@ -416,12 +427,22 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `extract_memories` | `text` `space?` `date?` `dry_run?` | 把一段对话拆成多条并与已有记录比对。需要 LLM |
 | `reinforce` | `id` `quote?` `confirmed?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |
 | `forget` | `id` `wrong?` | 忘掉；`wrong=true` 表示这条是错的。需要删除权限 |
+| `get_entity` | `name` | 一个人、项目、工具的页面（按别名合并，经统一出口） |
+| `find_skills` | `query` `limit?` | 在已批准的技能里找适合当前任务的 |
+| `load_skill` | `name` | 取一个已批准技能的全文。未批准的取不到 |
+| `save_skill` | `skill_md` | 提议一个技能；用户 `zhiwo skill approve` 后才生效 |
 
 - HTTP 服务的 `/mcp/readonly` 只有两个只读工具：`search`（`query` → `{results: [{id, title, url}]}`）和 `fetch`（`id` → `{id, title, text, url, metadata}`），是 ChatGPT 深度研究要求的格式。两者同样走统一出口、写回执。
 - 每个工具都标了 `readOnlyHint` 和 `destructiveHint`：读取类为只读；`remember` / `extract_memories` / `reinforce` / `checkpoint` 是写入但不删除；`forget` 是删除。客户端据此把它们分组授权（Claude 可以让读取「始终允许」、写入「需要批准」）。
 - `get_me` / `get_context` 的结尾提醒模型在对话结束前调用 `checkpoint`（只对有写入权限的客户端）。
 - 一个 MCP 服务进程（HTTP 下是一个 MCP 会话）算一次对话：它写入的所有记录共用一个 `session:` 依据，所以同一次对话里反复提到同一件事只算一份依据。
 - 不在 `context` 里指定场合时：在 git 仓库里启动的按 `coding` 处理，否则不按场合过滤。
+
+- `recall` 多一路「实体邻居」：问题里提到一个实体时，用它其他名字写的记录也会找到。
+
+## 向量检索
+
+装了 `sqlite-vec`（可选依赖，带各平台的预编译文件）时，向量按嵌入模型和维度存进 `vec0` 表，近邻查询在 SQLite 里做；没装或设了 `ZHIWO_VEC=off` 时在 JS 里逐条比对。候选在 4096 条以内两者结果相同；更多时只看最近的 4096 条。`zhiwo embed` 会说用的是哪一种。
 
 ## HTTP 服务
 

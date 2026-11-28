@@ -115,7 +115,7 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | Claude Code | `zhiwo connect claude-code` | 能，本机受信任 | 钩子带 `transcript_path`（已做） |
 | Codex（CLI、IDE、ChatGPT 桌面 App 共用 `~/.codex/config.toml`） | `zhiwo connect codex` | 能 | Stop / SessionEnd 钩子带 `transcript_path`（已做）。官方提醒会话文件格式不是稳定接口；SessionEnd 钩子最多 3 秒；**Codex 云端不跑本地钩子** |
 | Gemini CLI | `zhiwo connect gemini-cli`（`~/.gemini/settings.json` 的 `mcpServers`；`trust: true` 才跳过确认） | 能，每次确认 | **所有钩子都带 `transcript_path`**（会话 JSON），有 SessionEnd、PreCompress、AfterAgent——**我们还没接** |
-| DeepSeek Harness | `cordis.patch.yml` 里加一行 `@deepseek-ai/dsh-mcp-client`（`transport: stdio`，`command` / `args`），放在 `$DSH_HOME/profiles/<名字>/` 或 `$DSH_HOME/`；Web / 桌面版也能在设置里加 | 能 | **钩子桥接拿不到原文**：Claude Code 桥接（实验性，默认不加载）不支持 SessionEnd / PreCompact，`transcript_path` 永远为空。要原文只能写原生插件 |
+| DeepSeek Harness | `zhiwo connect dsh`：在 `$DSH_HOME/cordis.patch.yml` 的标记之间加原生插件 `@zhiwo/dsh-plugin` 和 MCP 客户端行 | 能 | **原生插件**：监听 `session/event`，只记人输入的消息和每轮最终回复，走和 Claude Code 一样的采集流程；`agent/created` 时经 `ctx.systemPrompt.context` 注入上下文。（它自带的钩子桥接拿不到原文。）没在真实 dsh 里跑过 |
 
 ### 结论
 
@@ -125,6 +125,8 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 4. **我们的服务端已满足的**：Streamable HTTP、RFC 9728、PKCE S256、DCR、CIMD、`resource`、`iss`、Bearer Headers、`search` / `fetch`。**还差的**：授权服务器元数据里没列 `offline_access`（Claude 和 ChatGPT 都靠它决定要不要刷新 token；我们总是发刷新 token，但最好列上）；写入工具没标 `destructiveHint`（Claude 的分组和 OpenAI 的应用规范都要求）。
 
 ### 因此要补的
+
+2026-11-28 又补：DeepSeek Harness 原生插件、Meta Muse 导出的按结构导入（`--from muse`，Memory.md 作为记忆导入）、日志代理 `zhiwo proxy`（给能改接口地址的客户端拿原文）。
 
 2026-11-28 已补：Gemini CLI 钩子采集、工具标注和 `offline_access`、Gemini Takeout 导入、导出文件夹自动导入（`zhiwo watch`）、技能模板里的每日 `checkpoint`。剩下 Meta Muse 导出（要先拿到真实导出包看格式）和 DeepSeek Harness 原生插件。
 

@@ -197,6 +197,18 @@ zhiwo watch                                   # 以后下载的导出包自动�
 
 不是把聊天记录塞进检索库：先按「你自己说的话」给每段对话打分，只读值得读的；按时间顺序抽取，每条记录带着当时的日期（两年前的说法不会覆盖今天的）；同一件事在多段对话里出现就加依据；最后跨对话找稳定的模式，跨度够（至少 3 段对话、2 个月）才成立。设计见 [docs/internalize.md](docs/internalize.md)。
 
+## 更多
+
+```bash
+zhiwo doctor                       # 健康检查
+zhiwo voice --write                # 从你自己写的话统计语言风格
+zhiwo entity suggest               # 记录里反复出现的人、项目、工具
+zhiwo skill add ~/.claude/skills   # 技能库：你做某类事的固定步骤
+zhiwo export soul-md --out ~/agent/SOUL.md --sync   # 给 agent 的文件，随记录自动更新
+zhiwo proxy --upstream https://api.openai.com/v1   # 日志代理：能改接口地址的客户端也能留下原文
+zhiwo connect dsh                  # DeepSeek Harness 原生插件
+```
+
 ## 网页端和个人 agent
 
 ```bash
