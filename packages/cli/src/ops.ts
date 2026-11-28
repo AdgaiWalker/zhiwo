@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import {
+  captureOffByEnv,
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
   internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
@@ -119,7 +120,7 @@ export function captureCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     return;
   }
   const c = vault.captureConfig();
-  out(`会话采集：${c.enabled ? '开' : '关'}${process.env.ZHIWO_CAPTURE_OFF === '1' ? '（被环境变量 ZHIWO_CAPTURE_OFF 关闭）' : ''}`);
+  out(`会话采集：${c.enabled ? '开' : '关'}${captureOffByEnv() ? '（被环境变量 ZHIWO_CAPTURE_OFF 关闭）' : ''}`);
   if (c.excludeProjects.length) out(`不采集的项目：${c.excludeProjects.join('，')}`);
   const last = new Map<string, string>();
   for (const s of vault.sources.list()) if (!last.has(s.client)) last.set(s.client, s.updatedAt);
@@ -133,7 +134,7 @@ export function captureCommand(vault: Vault, rest: string[], o: Opts, out: Out):
  * well under a second and never fail the host tool.
  */
 export function hookCapture(home: string, client: string, stdin: string, launch: { node: string; bin: string }): void {
-  if (process.env.ZHIWO_CAPTURE_OFF === '1' || !isCaptureClient(client)) return;
+  if (captureOffByEnv() || !isCaptureClient(client)) return;
   let payload: Record<string, unknown> = {};
   try { payload = JSON.parse(stdin || '{}'); } catch { /* use defaults */ }
   const sessionId = String(payload.session_id ?? payload.sessionId ?? payload.conversation_id ?? '');

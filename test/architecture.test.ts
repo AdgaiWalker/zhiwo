@@ -148,6 +148,7 @@ describe('one implementation per rule', () => {
       homes: ['packages/core/src/layout.ts', 'packages/dsh-plugin/src/index.ts'],
     },
     { rule: 'the vault write lock path → writeLockPath', pattern: /'write\.lock'/, homes: ['packages/core/src/layout.ts'] },
+    { rule: 'the capture kill switch → captureOffByEnv', pattern: /env\.ZHIWO_CAPTURE_OFF/, homes: ['packages/core/src/config.ts'] },
     { rule: 'write-then-rename → atomicWrite', pattern: /process\.pid\}\.tmp/, homes: ['packages/core/src/fsutil.ts'] },
     { rule: 'where config.json is and how it is read → config.ts', pattern: /'config\.json'/, homes: ['packages/core/src/config.ts'] },
     {

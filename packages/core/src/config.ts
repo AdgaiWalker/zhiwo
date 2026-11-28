@@ -61,12 +61,16 @@ export function policyFor(cfg: VaultConfig, client: string): ClientPolicy {
   };
 }
 
+/** `ZHIWO_CAPTURE_OFF=1`: capture is off whatever the config says. Checked by the hook before it opens anything. */
+export function captureOffByEnv(): boolean {
+  return process.env.ZHIWO_CAPTURE_OFF === '1';
+}
+
 /** Capture settings in effect: the stored switches, overridden by `ZHIWO_CAPTURE_OFF=1`. */
 export function captureConfigOf(cfg: VaultConfig): CaptureConfig {
   const c = cfg.capture ?? {};
-  const off = process.env.ZHIWO_CAPTURE_OFF === '1';
   return {
-    enabled: !off && c.enabled !== false,
+    enabled: !captureOffByEnv() && c.enabled !== false,
     excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : DEFAULT_CAPTURE.excludeProjects,
   };
 }
