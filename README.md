@@ -58,7 +58,7 @@ zhiwo remember "推特上用短句和反问" --facet voice --applies-to writing/
 zhiwo remember "写代码时先跑通再重构" --facet behavior --kind trait --basis observed   # 先作为假设
 zhiwo recall "结论" [--context coding]
 zhiwo show <id>                # 依据、可信度、状态
-zhiwo inbox                    # 待你处理：假设、冲突、依据变化
+zhiwo inbox                    # 待你处理：待放行、假设、冲突、待复核（含义见 docs/reference.md）
 zhiwo confirm <id>             # 这条是对的
 zhiwo retract <id>             # 这条是错的（依赖它的记录会标为待复核）
 zhiwo forget <id>              # 软删除；加 --hard 删除文件
