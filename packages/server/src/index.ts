@@ -3,7 +3,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  renderItem, resolveProject, sanitizeQuery, servedFilter, type ClientPolicy, type Vault,
+  embedderFromEnv, hybridRecall, rememberSemantic, renderItem, resolveProject, sanitizeQuery, servedFilter,
+  type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
 import { z } from 'zod';
 
@@ -21,12 +22,15 @@ export interface ServerOptions {
   client: string;
   /** Working directory used to resolve the current project (stdio: process.cwd()). */
   cwd?: string;
+  /** Defaults to the embedder configured in the environment; null = keyword search only. */
+  embedder?: Embedder | null;
 }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] });
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true });
 
-export function createServer({ vault, client, cwd }: ServerOptions): McpServer {
+export function createServer({ vault, client, cwd, embedder: given }: ServerOptions): McpServer {
+  const embedder = given === undefined ? embedderFromEnv() : given;
   const policy: ClientPolicy = vault.policy(client);
   const server = new McpServer(
     { name: 'zhiwo', version: '0.1.0' },
@@ -77,9 +81,12 @@ export function createServer({ vault, client, cwd }: ServerOptions): McpServer {
   }, async ({ query, facets, spaces, context, limit }) => {
     // An agent sometimes glues its whole prompt in front of the question; keep the ask.
     const q = sanitizeQuery(query);
-    const hits = vault.search(q.query, servedFilter(policy, { facets, spaces, limit: limit ?? 8 }));
-    const d = deliver(vault, policy, hits, { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
-    if (!d.items.length) return text('没有找到相关记录。');
+    const r = await hybridRecall(vault, q.query, servedFilter(policy, { facets, spaces, limit: limit ?? 8 }), embedder);
+    const d = deliver(vault, policy, r.hits, { tool: 'recall', query: q.query, context, budgetTokens: 3000 });
+    // Degradation is part of the answer, not a log line: the model should know a miss may be a keyword miss.
+    const note = r.degraded ? '（语义检索暂时不可用，本次只按关键词查找；换几个关键词可能找到更多。）'
+      : !embedder ? '' : r.pending ? `（还有 ${r.pending} 条记录没有建立语义索引，结果可能不全。）` : '';
+    if (!d.items.length) return text(['没有找到相关记录。', note].filter(Boolean).join('\n'));
     const now = new Date();
     const lines = d.items.map((i) => `${renderItem(i, { max: 1200, now })} [${i.space} · ${i.facet}]`);
     const cut = d.dropped.filter((x) => x.reason === 'budget').length;
@@ -88,6 +95,7 @@ export function createServer({ vault, client, cwd }: ServerOptions): McpServer {
       q.sanitized ? `（查询过长，已按最后的问题检索：${q.query}）` : '',
       lines.join('\n'),
       cut ? `（另有 ${cut} 条因篇幅未列出，缩小查询范围可以看到。）` : '',
+      note,
     ].filter(Boolean).join('\n\n'));
   });
 
@@ -117,7 +125,7 @@ export function createServer({ vault, client, cwd }: ServerOptions): McpServer {
       return fail(`客户端 ${client} 不能写入 ${space} / ${args.facet}。`);
     }
     try {
-      const r = vault.remember({
+      const r = await rememberSemantic(vault, {
         body: args.content,
         title: args.title,
         facet: args.facet,
@@ -132,7 +140,7 @@ export function createServer({ vault, client, cwd }: ServerOptions): McpServer {
         supersedes: args.supersedes,
         visibility: args.visibility,
         source: `agent:${client}`,
-      });
+      }, embedder);
       vault.receipt({ client, tool: 'remember', ids: [r.item.id] });
       const lines = [r.item.status === 'hypothesis'
         ? `已作为假设记下 ${r.item.id}（${space} · ${args.facet}）。再有一次独立依据或用户确认后才会生效。`

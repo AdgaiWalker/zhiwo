@@ -21,6 +21,10 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   write a receipt for candidates — only for what was delivered.
 - **Nothing with visibility `vault` or `derive` leaves the vault**, and neither does a `hypothesis`,
   `superseded`, `retracted`, `forgotten` or expired record.
+- **Vectors are a derived index, never the store.** `.zhiwo/vectors.sqlite` is a cache keyed by
+  (embedder, text hash). `vault`-visibility records are never sent to an embedding API. Keyword and vector
+  lanes produce candidates independently (RRF); no absolute similarity thresholds. Any embedding failure
+  degrades to keyword search and is reported in the result — a write never depends on the network.
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
@@ -33,13 +37,14 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 
 - `packages/core` — record model (`types.ts`), belief dynamics (`lifecycle.ts`), Markdown (de)serialisation,
   git project resolution, SQLite FTS5 trigram index (`node:sqlite`, no native deps), `Vault`, the Delivery
-  Kernel (`delivery.ts`), context compilation (`compile.ts`).
+  Kernel (`delivery.ts`), context compilation (`compile.ts`), the vector lane (`semantic.ts`,
+  `lib/embedClient.ts`).
 - `packages/core/src/lib` — modules ported from Rememly with their tests: `querySanitizer`,
   `contradictionGuards`, `serving` (budget planner), `skillMd`, `repoKey`, `llmClient` (rewritten on `fetch`).
   Keep their behaviour and tests intact; adapt at the call site.
 - `packages/server` — MCP server (stdio): `get_me`, `get_context`, `recall`, `remember`, `reinforce`, `forget`.
 - `packages/cli` — `zhiwo` binary: `init`, `connect`, `context`, `remember`, `recall`, `show`, `inbox`,
-  `confirm`, `retract`, `forget`, `reindex`, `mcp`, `hook session-start`.
+  `confirm`, `retract`, `forget`, `reindex`, `embed`, `mcp`, `hook session-start`.
 
 ## Commands
 
@@ -50,4 +55,5 @@ npm test             # vitest; CLI tests run the built dist, so build first
 ```
 
 Tests that touch home-directory config must set `HOME` to a temp dir and must never shell out to real
-tool CLIs (`connect` takes an injectable `runClaude`).
+tool CLIs (`connect` takes an injectable `runClaude`). Tests never call a real model: inject a fake
+`Embedder` / `fetchImpl`.

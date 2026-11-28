@@ -4,8 +4,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, Vault, compileContext, compileMe, compileSession, confidence, defaultHome, deliver, isBasis,
-  isFacet, isKind, renderItem, resolveProject, sanitizeQuery, servedFilter, standing, type Item,
+  BASES, FACETS, Vault, VectorCache, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  embedConfigFromEnv, embedderFromEnv, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
+  renderItem, resolveProject, sanitizeQuery, servedFilter, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 
@@ -28,6 +29,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo retract <id>                 这条记录是错的
   zhiwo forget <id> [--hard]
   zhiwo reindex                      重建索引
+  zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
   zhiwo hook session-start --client c  会话开始钩子（由 AI 工具调用）
 
@@ -132,10 +134,11 @@ async function main(argv: string[]): Promise<void> {
       const vault = Vault.open(home);
       const p = resolveProject(resolve(o.cwd ?? process.cwd()));
       const space = o.space ?? (p && ['decision', 'convention', 'fact'].includes(o.facet) ? p.space : 'personal');
-      const r = vault.remember({
+      const r = await rememberSemantic(vault, {
         body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
         basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
-      });
+      }, embedderFromEnv());
+      if (r.degraded) console.error(`（语义检索不可用，已按关键词比对：${r.degraded}）`);
       console.log(`${r.item.status === 'hypothesis' ? '已作为假设记下' : '已记住'} ${r.item.id}（${space} · ${r.item.facet}）`);
       if (r.superseded) console.log(`已替代 ${r.superseded.id}`);
       if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
@@ -153,12 +156,13 @@ async function main(argv: string[]): Promise<void> {
       if (!q.query) fail('要找什么？zhiwo recall "关键词"');
       const vault = Vault.open(home);
       const policy = vault.policy(client);
-      const hits = vault.search(q.query, servedFilter(policy, {
+      const r = await hybridRecall(vault, q.query, servedFilter(policy, {
         facets: o.facet ? [o.facet] : undefined,
         spaces: o.space ? [o.space] : undefined,
         limit: 20,
-      }));
-      const d = deliver(vault, policy, hits, { tool: 'recall', query: q.query, context: o.context, receipt: false });
+      }), embedderFromEnv());
+      if (r.degraded) console.error(`（语义检索不可用，只按关键词查找：${r.degraded}）`);
+      const d = deliver(vault, policy, r.hits, { tool: 'recall', query: q.query, context: o.context, receipt: false });
       if (!d.items.length) { console.log('没有找到。'); return; }
       const now = new Date();
       for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);
@@ -226,6 +230,33 @@ async function main(argv: string[]): Promise<void> {
       if (!id) fail('zhiwo forget <id>');
       const item = Vault.open(home).forget(id, { hard: Boolean(o.hard) });
       console.log(`${o.hard ? '已删除' : '已忘记'} ${item.id}：${item.title}`);
+      return;
+    }
+
+    case 'embed': {
+      const vault = Vault.open(home);
+      const cfg = embedConfigFromEnv();
+      if (!cfg) {
+        console.log(`语义检索未开启。在 ${home}/.zhiwo/.env 里写入（该文件不会进 git）：\n`);
+        console.log('  ZHIWO_EMBED_API_KEY=你的 key');
+        console.log('  ZHIWO_EMBED_BASE_URL=https://api.openai.com/v1        # 或其他 OpenAI 兼容地址，如百炼 https://dashscope.aliyuncs.com/compatible-mode/v1');
+        console.log('  ZHIWO_EMBED_MODEL=text-embedding-3-small              # 百炼可用 text-embedding-v4');
+        return;
+      }
+      const embedder = embedderFromEnv()!;
+      console.log(`嵌入模型：${embedder.id}`);
+      const items = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 }).map((h) => h.item);
+      const cache = VectorCache.for(vault);
+      let done = 0;
+      try {
+        for (;;) {
+          const p = await ensureEmbedded(cache, embedder, items, 100);
+          done += p.embedded;
+          if (p.skipped && !done && !p.pending) console.log(`跳过 ${p.skipped} 条 vault 级记录（不发给云端）。`);
+          if (!p.pending) { console.log(`已为 ${done} 条记录建立向量，共 ${items.length - p.skipped} 条可检索${p.skipped ? `，${p.skipped} 条 vault 级记录未发送` : ''}。`); break; }
+          console.log(`  已处理 ${done}，剩余 ${p.pending}…`);
+        }
+      } finally { cache.close(); }
       return;
     }
 

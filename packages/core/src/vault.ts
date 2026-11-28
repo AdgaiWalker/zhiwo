@@ -112,6 +112,35 @@ export function stripPrivate(text: string): string {
   return current.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const GITIGNORE_LINES = ['.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp'];
+
+/** Keep API keys and derived caches out of a vault that is under git. */
+function protectSecrets(root: string): void {
+  try {
+    const file = join(root, '.gitignore');
+    const current = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    const have = new Set(current.split('\n').map((l) => l.trim()));
+    const missing = GITIGNORE_LINES.filter((l) => !have.has(l));
+    if (missing.length) writeFileSync(file, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
+  } catch { /* read-only vault: nothing to protect against */ }
+}
+
+/**
+ * Load `KEY=value` lines from the vault's `.zhiwo/.env` into the environment,
+ * without overriding variables that are already set. AI tools launched from a
+ * GUI do not inherit the shell's environment, so keys need a home on disk.
+ */
+export function loadEnvFile(file: string): void {
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); } catch { return; }
+  for (const line of text.split('\n')) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m || line.trim().startsWith('#')) continue;
+    const value = m[2]!.replace(/^(['"])(.*)\1$/, '$2');
+    if (process.env[m[1]!] === undefined) process.env[m[1]!] = value;
+  }
+}
+
 function newId(now: Date): string {
   const d = now.toISOString().slice(0, 10).replace(/-/g, '');
   return `${d}-${randomBytes(4).toString('hex')}`;
@@ -128,6 +157,8 @@ export class Vault {
   readonly index: VaultIndex;
 
   private constructor(readonly root: string) {
+    protectSecrets(root);
+    loadEnvFile(join(root, '.zhiwo', '.env'));
     this.index = new VaultIndex(root, join(root, '.zhiwo', 'index.sqlite'));
     this.index.sync();
   }
@@ -151,7 +182,7 @@ export class Vault {
     put('me.md', ME_TEMPLATE);
     put('now.md', NOW_TEMPLATE);
     put('README.md', VAULT_README);
-    put('.gitignore', '.zhiwo/index.sqlite*\n.zhiwo/*.tmp\n');
+    put('.gitignore', `${GITIGNORE_LINES.join('\n')}\n`);
     put('.zhiwo/config.json', `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`);
     return { created };
   }
@@ -202,7 +233,7 @@ export class Vault {
     return this.index.get(id);
   }
 
-  remember(input: RememberInput, now = new Date()): RememberResult {
+  remember(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
     const body = input.body.trim();
     if (!body) throw new Error('body is required');
     if (!isFacet(input.facet)) throw new Error(`unknown facet: ${String(input.facet)}`);
@@ -261,9 +292,16 @@ export class Vault {
     // Similar live records in the same space, judged by the deterministic guards
     // (ported from Rememly). A `conflict` is recorded on the new record; nothing
     // is ever replaced on a guard's say-so.
-    const similar: Neighbour[] = this.index.search(`${item.title} ${body.slice(0, 200)}`, {
+    const lexical = this.index.search(`${item.title} ${body.slice(0, 200)}`, {
       spaces: [item.space], statuses: ['active', 'hypothesis'], limit: 4,
-    }).filter((h) => h.item.id !== input.supersedes)
+    });
+    // Callers with an embedder pass semantic neighbours too (semantic.ts).
+    const seenIds = new Set<string>();
+    const similar: Neighbour[] = [...(opts.neighbours ?? []), ...lexical]
+      .filter((h) => h.item.id !== input.supersedes && h.item.space === item.space
+        && ['active', 'hypothesis'].includes(h.item.status)
+        && !seenIds.has(h.item.id) && seenIds.add(h.item.id))
+      .slice(0, 5)
       .map((h) => ({ ...h, verdict: judgeAgainstNeighbour(body, h.item.body) }));
     item.conflicts = similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id);
 

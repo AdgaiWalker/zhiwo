@@ -70,13 +70,35 @@ zhiwo reindex
 | 依据 `basis` | `stated` 你说过（默认）· `corrected` 你纠正过 · `observed` 观察到 · `inferred` 推断 |
 | 稳定性 `stability` | `permanent` · `slow` · `medium` · `fast`，决定多久没有新依据就开始淡出 |
 
+## 语义检索（嵌入模型）
+
+没有配置时，`recall` 只按关键词查找：字面对不上就找不到。配置一个嵌入模型后，关键词和向量两路各自找候选再合并，换个说法、中英文混用也能找到；写入时也能发现「意思相同但用词不同」的已有记录。
+
+在 `~/zhiwo/.zhiwo/.env` 里写入（这个文件不会进 git）：
+
+```bash
+ZHIWO_EMBED_API_KEY=你的 key
+ZHIWO_EMBED_BASE_URL=https://api.openai.com/v1     # 任何 OpenAI 兼容地址；百炼是 https://dashscope.aliyuncs.com/compatible-mode/v1
+ZHIWO_EMBED_MODEL=text-embedding-3-small           # 百炼可用 text-embedding-v4
+```
+
+```bash
+zhiwo embed        # 查看配置，并为已有记录补建向量
+```
+
+- **会发给云端的内容**：每条记录的标题、正文和标签，以及每次查询的文字。`vault` 级记录永远不发送。
+- 向量存在 `.zhiwo/vectors.sqlite`，只是缓存：可以删，换模型后会自动重建（会重新调用接口）。
+- 接口出错时自动退回关键词查找，并在结果里说明。
+- 会话开始时的注入不经过检索，不受影响，也不会联网。
+- 想完全本地：把 `ZHIWO_EMBED_BASE_URL` 指向本机的 OpenAI 兼容服务（例如 Ollama 的 `http://localhost:11434/v1`），不需要 key。
+
 ## MCP 工具
 
 | 工具 | 作用 |
 | --- | --- |
 | `get_me` | 编译好的用户画像：`me.md` + 按维度整理的记录，可按场合过滤 |
 | `get_context` | `now.md` + 当前项目的约定 / 决定 / 事实 + 最近更新 |
-| `recall` | 关键词查找（中文可用），可按维度、空间、场合过滤 |
+| `recall` | 关键词 + 语义查找，可按维度、空间、场合过滤 |
 | `remember` | 记一条，并说明依据；返回相似记录和冲突提示 |
 | `reinforce` | 给已有记录加一条依据，或标记用户已确认 |
 | `forget` | 软删除，或标记为「错的」并让依赖它的记录待复核 |
@@ -96,7 +118,9 @@ zhiwo reindex
 │   └── projects/<仓库>/<维度>/<id>.md
 └── .zhiwo/
     ├── config.json      客户端权限
-    ├── index.sqlite     索引（可删）
+    ├── index.sqlite     全文索引（可删）
+    ├── vectors.sqlite   向量缓存（可删）
+    ├── .env             API key（不进 git）
     └── receipts.jsonl   读取回执
 ```
 

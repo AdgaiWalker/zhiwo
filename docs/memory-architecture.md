@@ -244,7 +244,8 @@ content_hash: sha256:…
    - 记录模型：`kind`（episode / fact / trait）、`basis`、`evidence`、`applies_to`、`stability`、`conflicts`、`needs_review`；状态机 hypothesis → active → superseded / retracted / forgotten，`fading` 和 `expired` 在读取时按时间推出。M1 的文件不用改写，缺的字段取默认值。
    - 可信度规则（`lifecycle.ts`）和统一出口（`delivery.ts`）；会话注入、所有 MCP 工具、CLI 预览都走出口。
    - 写入时的确定性矛盾检测；证据被替代 / 撤回 / 忘记时，依赖它的记录标为待复核；`inbox`、`confirm`、`retract`、`show`、`reinforce`。
-   - 还没有的：L0 来源、L4 页面、技能、风格卡和样本、LLM 抽取与归纳、多路召回（目前只有全文）、`as_of` 时间查询。语义上的矛盾（没有数字或纠正措辞的）要等 M2b 的 LLM 判定。
-2. **M2b 采集与抽取**：搬 hooks 和 capture / extraction / import 的逻辑；`sources/` + 信封 + `ops.sqlite`；待确认内容接入 `inbox`。
-3. **M2c 自我模型**：特征归纳、风格卡 + 样本、场合树、上下文包、`now` 工作集、技能目录。
-4. 之后按原路线：M3 远程 connector，M4 外部数据来源，M5 控制台。
+   - 还没有的：L0 来源、L4 页面、技能、风格卡和样本、LLM 抽取与归纳、`as_of` 时间查询。语义上的矛盾（没有数字或纠正措辞的）要等 M2b 的 LLM 判定。
+2. **M2b-0 语义检索（已完成）**：云端嵌入模型（任何 OpenAI 兼容接口）作为第二个派生索引；`recall` 为关键词 ∪ 向量、按排名融合；写入时用向量找「意思相同、用词不同」的已有记录；`vault` 级记录不发送；出错退回关键词并在结果中说明。实体和时间两路还没有。
+3. **M2b 采集与抽取**：搬 hooks 和 capture / extraction / import 的逻辑；`sources/` + 信封 + `ops.sqlite`；待确认内容接入 `inbox`。
+4. **M2c 自我模型**：特征归纳、风格卡 + 样本、场合树、上下文包、`now` 工作集、技能目录。
+5. 之后按原路线：M3 远程 connector，M4 外部数据来源，M5 控制台。

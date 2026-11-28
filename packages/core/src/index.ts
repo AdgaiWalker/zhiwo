@@ -6,6 +6,8 @@ export * from './index-db.js';
 export * from './vault.js';
 export * from './delivery.js';
 export * from './compile.js';
+export * from './semantic.js';
+export * from './lib/embedClient.js';
 export * from './lib/querySanitizer.js';
 export * from './lib/contradictionGuards.js';
 export * from './lib/llmClient.js';
