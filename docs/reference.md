@@ -27,7 +27,7 @@
     ├── history.sqlite         每条记录的历史版本。只追加，**不能**从别处重建
     ├── activity.jsonl         活动日志。只追加，**不能**从别处重建
     ├── receipts.jsonl         读取回执。只追加，**不能**从别处重建
-    ├── auth.sqlite            HTTP 服务的 token 和 OAuth 客户端（只存哈希）。删掉等于吊销全部
+    ├── auth.sqlite            HTTP 服务的 token 和 OAuth 客户端（只存哈希）。**不能**从别处重建：删掉等于吊销全部网页端连接
     ├── consolidate.json       每个维度上次归纳特征时的记录指纹（没变化就不重跑）。可删
     ├── watch.json             zhiwo watch 处理过的导出包。可删，代价是重新导入（不会重复）
     ├── write.lock             写锁，只在写入的瞬间存在。进程崩溃留下的会被自动接管

@@ -18,7 +18,9 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 ## Invariants
 
 - **Markdown files are the source of truth.** `.zhiwo/index.sqlite` must always be rebuildable from
-  `spaces/**`. Never store state only in SQLite (receipts are the one append-only exception).
+  `spaces/**`. Never store state only in SQLite. Exceptions, each deliberate: receipts (append-only),
+  `history.sqlite` (past versions), and `auth.sqlite` — the HTTP server's credentials (hashed tokens,
+  OAuth clients), which must never be Markdown in the vault. None of these is a rebuildable index.
 - **Zhiwo never rewrites `me.md` or `now.md`.** They are the user's; automated processes may only propose.
 - **One way out.** Everything handed to an AI goes through `deliver()` in `packages/core/src/delivery.ts`
   (policy → lifecycle → situation → budget → receipt). Never render items for a client around it, and never

@@ -189,6 +189,17 @@ export class AuthStore {
     return c;
   }
 
+  /**
+   * Forget registrations that never led to a token within `maxAgeMs` (anyone
+   * who can reach the server can register; only the user's approval makes a
+   * client real). Returns how many registrations are left.
+   */
+  pruneClients(maxAgeMs: number, now = Date.now()): number {
+    const cutoff = new Date(now - maxAgeMs).toISOString();
+    this.db.prepare('DELETE FROM clients WHERE created < ? AND client_id NOT IN (SELECT DISTINCT client_id FROM tokens WHERE client_id IS NOT NULL)').run(cutoff);
+    return Number((this.db.prepare('SELECT COUNT(*) AS n FROM clients').get() as { n: number }).n);
+  }
+
   getClient(clientId: string): OAuthClient | null {
     const r = this.db.prepare('SELECT * FROM clients WHERE client_id = ?').get(clientId) as Record<string, any> | undefined;
     return r ? { clientId: r.client_id, name: r.name ?? undefined, redirectUris: JSON.parse(r.redirect_uris), created: r.created } : null;

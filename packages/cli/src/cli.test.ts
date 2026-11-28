@@ -430,10 +430,17 @@ describe('remote clients', () => {
     run(['export', 'instructions', '--limit', '60', '--out', join(tmp, 'ins.txt')]);
     expect(readFileSync(join(tmp, 'ins.txt'), 'utf8').length).toBeLessThanOrEqual(60);
     run(['export', 'agent-skill', '--out', tmp, '--url', 'https://zw.example.com/']);
+    writeFileSync(join(tmp, 'zhiwo', 'SKILL.md'), '我自己改过的版本');
+    expect(run(['export', 'agent-skill', '--out', tmp, '--url', 'https://zw.example.com/'])).toContain('.bak-zhiwo');
+    expect(readFileSync(join(tmp, 'zhiwo', 'SKILL.md.bak-zhiwo'), 'utf8')).toBe('我自己改过的版本');
     const skill = readFileSync(join(tmp, 'zhiwo', 'SKILL.md'), 'utf8');
     expect(skill).toMatch(/^---\nname: zhiwo\n/);
     expect(skill).toContain('https://zw.example.com/v1/ingest');
     expect(run(['connect', '--remote', '--url', 'https://zw.example.com'])).toContain('https://zw.example.com/mcp/readonly');
+    // Exports are reads: the per-client detail lists them like the summary counts them.
+    expect(run(['reads'])).toContain('export');
+    expect(run(['reads', '--client', 'export'])).toContain('export · export');
+    expect(() => run(['reads', '--since', '上周'])).toThrow(/--since 需要日期/);
   });
 
   it('zhiwo serve refuses a non-local host without --public-url', () => {

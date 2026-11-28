@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuthStore, cleanLabel, startHttpServer } from '@zhiwo/server';
 import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
@@ -174,6 +174,11 @@ export function exportCommand(vault: Vault, args: string[], o: Opts, out: Out): 
   const client = typeof o.client === 'string' ? o.client : 'export';
   const target = typeof o.out === 'string' ? o.out : undefined;
   const write = (file: string, text: string) => {
+    // Never lose what the user (or the agent) changed in an earlier export.
+    if (existsSync(file) && readFileSync(file, 'utf8') !== text) {
+      copyFileSync(file, `${file}.bak-zhiwo`);
+      out(`原来的 ${file} 已备份为 ${file}.bak-zhiwo`);
+    }
     writeFileSync(file, text);
     out(`已写入 ${file}`);
   };

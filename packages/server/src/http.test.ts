@@ -195,6 +195,31 @@ describe('OAuth', () => {
     expect(await blocked.text()).toContain('尝试太多次');
   });
 
+  it('bounds open registration, and accepts only this server as the resource', async () => {
+    const reg = (n: number) => fetch(`${h.url}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: `c${n}`, redirect_uris: [REDIRECT] }),
+    });
+    const statuses: number[] = [];
+    for (let i = 0; i < 61; i += 1) statuses.push((await reg(i)).status); // eslint-disable-line no-await-in-loop
+    expect(statuses.slice(0, 60).every((x) => x === 201)).toBe(true);
+    expect(statuses[60]).toBe(429);
+    const known = h.auth.pruneClients(24 * 3600_000);
+    expect(known).toBe(60);
+    // The unused ones are forgotten after a day.
+    expect(h.auth.pruneClients(24 * 3600_000, Date.now() + 25 * 3600_000)).toBe(0);
+  });
+
+  it('refuses a look-alike resource', async () => {
+    const reg = await (await fetch(`${h.url}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT] }),
+    })).json() as { client_id: string };
+    const res = await fetch(`${h.url}/oauth/authorize?${new URLSearchParams({
+      response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT, code_challenge: pkce().challenge, code_challenge_method: 'S256',
+      resource: `${h.url}.evil.example/mcp`,
+    })}`, { redirect: 'manual' });
+    expect(new URL(res.headers.get('location')!).searchParams.get('error')).toBe('invalid_target');
+  });
+
   it('names web clients by their redirect host', () => {
     expect(labelFor('https://claude.ai/api/mcp/auth_callback')).toBe('claude-ai');
     expect(labelFor('https://claude.com/api/mcp/auth_callback')).toBe('claude-ai');

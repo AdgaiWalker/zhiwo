@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
-  internalize, planInternalize, planChatImport, readReceipts, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
+  internalize, planInternalize, planChatImport, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient,
 } from '@zhiwo/core';
 
@@ -258,14 +258,17 @@ export async function backfillCommand(vault: Vault, o: Opts, out: Out): Promise<
   out(`\n已存入来源层：新增 ${created} 个会话，${appended} 个补上了新的轮次，其余已经在了。`);
   if (o.extract) {
     out('开始抽取……');
-    await processCommand(vault, { 'include-backfill': true }, out);
+    // These sessions were just marked for extraction; parked sources from earlier runs stay parked.
+    await processCommand(vault, {}, out);
   } else {
     out('这些会话只存不抽取。要抽取：zhiwo process --include-backfill（或逐个 zhiwo sources extract <来源>）。');
   }
 }
 
 export function readsCommand(vault: Vault, o: Opts, out: Out): void {
-  const since = typeof o.since === 'string' ? new Date(o.since).toISOString() : undefined;
+  const sinceMs = typeof o.since === 'string' ? Date.parse(o.since) : undefined;
+  if (sinceMs !== undefined && !Number.isFinite(sinceMs)) throw new Error('--since 需要日期，例如 2026-11-01');
+  const since = sinceMs !== undefined ? new Date(sinceMs).toISOString() : undefined;
   if (!o.client && !o.id && !o.all) {
     const by = readsByClient(vault, since);
     if (!by.length) { out('还没有 AI 读过你的资料。'); return; }
@@ -278,7 +281,7 @@ export function readsCommand(vault: Vault, o: Opts, out: Out): void {
     client: typeof o.client === 'string' ? o.client : undefined,
     id: typeof o.id === 'string' ? o.id : undefined,
     since, limit: num(o.limit) ?? 30,
-  }).filter((r) => ['session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source'].includes(r.tool));
+  }).filter((r) => READ_TOOLS.includes(r.tool));
   if (!list.length) { out('没有找到读取记录。'); return; }
   const now = new Date();
   for (const r of list) {
@@ -312,7 +315,8 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
   out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);
-  if (o.extract) { out('开始抽取……'); await processCommand(vault, { 'include-backfill': true }, out); }
+  // The imported conversations were just marked for extraction; parked sources from earlier runs stay parked.
+  if (o.extract) { out('开始抽取……'); await processCommand(vault, {}, out); }
   else out('这些对话只存不抽取。下一步：zhiwo internalize --dry-run 看看会挑哪些对话、要花多少 token。');
 }
 

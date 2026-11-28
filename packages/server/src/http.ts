@@ -53,6 +53,10 @@ export interface HttpHandle {
 }
 
 const MAX_BODY = 8 * 1024 * 1024;
+/** Registrations are open to anyone who can reach the server: keep them bounded. */
+const REGISTER_PER_HOUR = 60;
+const MAX_CLIENTS = 500;
+const UNUSED_CLIENT_MS = 24 * 3600_000;
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
@@ -137,6 +141,9 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   /** Wrong approval codes, per client id, plus a global ceiling: one client cannot lock out the others. */
   const failures = new Map<string, number[]>();
   let allFailures: number[] = [];
+  let registrations: number[] = [];
+  /** The two resources this server protects; anything else is not ours. */
+  const ourResource = (r: string) => [`${base}/mcp`, `${base}/mcp/readonly`].includes(r.replace(/\/+$/, ''));
   let base = (opts.publicUrl ?? '').replace(/\/+$/, '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
 
@@ -393,6 +400,13 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         json(res, 400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be https (or http://localhost)' });
         return;
       }
+      const now = Date.now();
+      registrations = registrations.filter((t) => now - t < 3600_000);
+      if (registrations.length >= REGISTER_PER_HOUR || auth.pruneClients(UNUSED_CLIENT_MS, now) >= MAX_CLIENTS) {
+        json(res, 429, { error: 'temporarily_unavailable', error_description: 'too many client registrations; try again later' }, { 'retry-after': '3600' });
+        return;
+      }
+      registrations.push(now);
       const name = typeof b.client_name === 'string' ? b.client_name.slice(0, 100) : undefined;
       const c = auth.registerClient(uris, name);
       json(res, 201, {
@@ -417,7 +431,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         redirectError(res, redirectUri, p.state, 'invalid_request', 'PKCE with S256 is required');
         return;
       }
-      if (p.resource && !p.resource.startsWith(base)) { redirectError(res, redirectUri, p.state, 'invalid_target', 'unknown resource'); return; }
+      if (p.resource && !ourResource(p.resource)) { redirectError(res, redirectUri, p.state, 'invalid_target', 'unknown resource'); return; }
       if (req.method !== 'POST') { consentPage(res, p, client, redirectUri); return; }
 
       const now = Date.now();
@@ -457,7 +471,10 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         if (!p.client_id) { err('invalid_request', 'client_id is required'); return; }
         if (p.client_id !== code.clientId) { err('invalid_grant', 'code was issued to another client'); return; }
         if (p.redirect_uri && p.redirect_uri !== code.redirectUri) { err('invalid_grant', 'redirect_uri mismatch'); return; }
-        if (p.resource && code.resource && p.resource !== code.resource) { err('invalid_target', 'resource differs from the authorization request'); return; }
+        if (p.resource && (!ourResource(p.resource) || (code.resource && p.resource !== code.resource))) {
+          err('invalid_target', 'resource is not this server, or differs from the authorization request');
+          return;
+        }
         if (!p.code_verifier || !pkceMatches(p.code_verifier, code.challenge)) { err('invalid_grant', 'PKCE verification failed'); return; }
         const resource = p.resource ?? code.resource;
         json(res, 200, { ...auth.issuePair(code.label, code.clientId, undefined, resource), scope: code.scope ?? 'zhiwo' }, corsHeaders());
@@ -518,6 +535,11 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 
   const sweep = setInterval(() => {
     const now = Date.now();
+    // Failure counts expire after 10 minutes: drop the empty ones, or bogus client ids pile up.
+    for (const [id, times] of failures) {
+      const live = times.filter((t) => now - t < 10 * 60_000);
+      if (live.length) failures.set(id, live); else failures.delete(id);
+    }
     for (const [id, s] of sessions) if (now - s.lastSeen > idleMs) { sessions.delete(id); void s.transport.close(); }
   }, Math.min(idleMs, 60_000));
   sweep.unref();
