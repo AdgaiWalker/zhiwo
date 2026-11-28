@@ -8,18 +8,17 @@ import type { Item } from './types.js';
  * A derived, disposable SQLite index over the Markdown vault. The files are the
  * source of truth: deleting `.zhiwo/index.sqlite` loses nothing.
  */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 interface Row {
-  id: string; path: string; space: string; facet: string; visibility: string; status: string;
-  title: string; body: string; tags: string; source: string; confidence: number | null;
-  created: string; updated: string; valid_from: string | null; valid_to: string | null;
-  supersedes: string | null; superseded_by: string | null; mtime: number;
+  id: string; path: string; updated: string; data: string;
 }
 
 export interface SearchFilter {
   spaces?: string[];
   facets?: string[];
+  kinds?: string[];
+  /** Stored statuses to include; default `['active']`. */
   statuses?: string[];
   visibilities?: string[];
   limit?: number;
@@ -27,26 +26,7 @@ export interface SearchFilter {
 
 export interface Hit { item: Item; path: string; score: number }
 
-function rowToItem(r: Row): Item {
-  return {
-    id: r.id,
-    title: r.title,
-    body: r.body,
-    facet: r.facet as Item['facet'],
-    space: r.space,
-    visibility: r.visibility as Item['visibility'],
-    status: r.status as Item['status'],
-    tags: r.tags ? r.tags.split('\u001f').filter(Boolean) : [],
-    source: r.source,
-    confidence: r.confidence ?? undefined,
-    created: r.created,
-    updated: r.updated,
-    validFrom: r.valid_from ?? undefined,
-    validTo: r.valid_to ?? undefined,
-    supersedes: r.supersedes ?? undefined,
-    supersededBy: r.superseded_by ?? undefined,
-  };
-}
+const rowToItem = (r: Row): Item => JSON.parse(r.data) as Item;
 
 /** Map `spaces/projects/acme-api/decision/x.md` → `projects/acme-api`. */
 export function spaceOfPath(rel: string): string | null {
@@ -95,15 +75,17 @@ export class VaultIndex {
     const version = (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     if (version !== SCHEMA_VERSION) {
       this.db.exec(`
-        DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS items_fts;
+        DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS items_fts; DROP TABLE IF EXISTS evidence;
         CREATE TABLE items (
-          id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, facet TEXT NOT NULL,
-          visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-          tags TEXT NOT NULL, source TEXT NOT NULL, confidence REAL, created TEXT NOT NULL,
-          updated TEXT NOT NULL, valid_from TEXT, valid_to TEXT, supersedes TEXT, superseded_by TEXT,
-          mtime REAL NOT NULL
+          id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, kind TEXT NOT NULL,
+          facet TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
+          body TEXT NOT NULL, updated TEXT NOT NULL, mtime REAL NOT NULL,
+          data TEXT NOT NULL
         );
         CREATE INDEX items_space_idx ON items(space, status);
+        CREATE TABLE evidence (item_id TEXT NOT NULL, ref TEXT NOT NULL);
+        CREATE INDEX evidence_ref_idx ON evidence(ref);
+        CREATE INDEX evidence_item_idx ON evidence(item_id);
         CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title, body, tags, tokenize='trigram');
         PRAGMA user_version = ${SCHEMA_VERSION};
       `);
@@ -161,27 +143,38 @@ export class VaultIndex {
 
   upsert(item: Item, rel: string, mtime: number): void {
     this.removePath(rel);
-    this.db.prepare('DELETE FROM items_fts WHERE id = ?').run(item.id);
-    this.db.prepare('DELETE FROM items WHERE id = ?').run(item.id);
-    this.db.prepare(`INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      item.id, rel, item.space, item.facet, item.visibility, item.status, item.title, item.body,
-      item.tags.join('\u001f'), item.source, item.confidence ?? null, item.created, item.updated,
-      item.validFrom ?? null, item.validTo ?? null, item.supersedes ?? null, item.supersededBy ?? null, mtime,
+    this.removeId(item.id);
+    this.db.prepare('INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      item.id, rel, item.space, item.kind, item.facet, item.visibility, item.status, item.title, item.body,
+      item.updated, mtime, JSON.stringify(item),
     );
     this.db.prepare('INSERT INTO items_fts (id, title, body, tags) VALUES (?,?,?,?)')
-      .run(item.id, item.title, item.body, item.tags.join(' '));
+      .run(item.id, item.title, item.body, [...item.tags, ...item.appliesTo].join(' '));
+    const ins = this.db.prepare('INSERT INTO evidence (item_id, ref) VALUES (?,?)');
+    for (const ref of new Set(item.evidence.map((e) => e.ref))) ins.run(item.id, ref);
+  }
+
+  private removeId(id: string): void {
+    this.db.prepare('DELETE FROM items_fts WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM evidence WHERE item_id = ?').run(id);
+    this.db.prepare('DELETE FROM items WHERE id = ?').run(id);
   }
 
   private removePath(rel: string): void {
     const row = this.db.prepare('SELECT id FROM items WHERE path = ?').get(rel) as { id: string } | undefined;
-    if (!row) return;
-    this.db.prepare('DELETE FROM items_fts WHERE id = ?').run(row.id);
-    this.db.prepare('DELETE FROM items WHERE id = ?').run(row.id);
+    if (row) this.removeId(row.id);
   }
 
   get(id: string): { item: Item; path: string } | null {
-    const r = this.db.prepare('SELECT * FROM items WHERE id = ?').get(id) as Row | undefined;
+    const r = this.db.prepare('SELECT id, path, updated, data FROM items WHERE id = ?').get(id) as Row | undefined;
     return r ? { item: rowToItem(r), path: r.path } : null;
+  }
+
+  /** Records that cite `ref` (e.g. `item:<id>`) as evidence. */
+  dependents(ref: string): { item: Item; path: string }[] {
+    const rows = this.db.prepare(`SELECT i.id, i.path, i.updated, i.data FROM evidence e
+      JOIN items i ON i.id = e.item_id WHERE e.ref = ?`).all(ref) as unknown as Row[];
+    return rows.map((r) => ({ item: rowToItem(r), path: r.path }));
   }
 
   private where(f: SearchFilter, alias = 'i'): { sql: string; params: string[] } {
@@ -201,15 +194,16 @@ export class VaultIndex {
       }
     }
     inList('facet', f.facets);
+    inList('kind', f.kinds);
     inList('status', f.statuses ?? ['active']);
     inList('visibility', f.visibilities);
     return { sql: clauses.length ? clauses.join(' AND ') : '1', params };
   }
 
   /** Newest-first listing under a filter. */
-  list(f: SearchFilter, orderBy = 'i.updated DESC'): Hit[] {
+  list(f: SearchFilter): Hit[] {
     const w = this.where(f);
-    const rows = this.db.prepare(`SELECT * FROM items i WHERE ${w.sql} ORDER BY ${orderBy} LIMIT ?`)
+    const rows = this.db.prepare(`SELECT i.id, i.path, i.updated, i.data FROM items i WHERE ${w.sql} ORDER BY i.updated DESC LIMIT ?`)
       .all(...w.params, f.limit ?? 50) as unknown as Row[];
     return rows.map((r) => ({ item: rowToItem(r), path: r.path, score: 0 }));
   }
@@ -221,7 +215,7 @@ export class VaultIndex {
     const scores = new Map<string, { row: Row; score: number }>();
     if (fts) {
       const rows = this.db.prepare(`
-        SELECT i.*, bm25(items_fts, 0, 3.0, 1.0, 2.0) AS rank FROM items_fts
+        SELECT i.id, i.path, i.updated, i.data, bm25(items_fts, 0, 3.0, 1.0, 2.0) AS rank FROM items_fts
         JOIN items i ON i.id = items_fts.id
         WHERE items_fts MATCH ? AND ${w.sql}
         ORDER BY rank LIMIT ?`).all(fts, ...w.params, limit * 4) as unknown as (Row & { rank: number })[];
@@ -233,7 +227,7 @@ export class VaultIndex {
     for (const term of [...new Set(short)]) {
       const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
       const rows = this.db.prepare(`
-        SELECT i.* FROM items i
+        SELECT i.id, i.path, i.updated, i.data FROM items i
         WHERE (lower(i.title) LIKE ? ESCAPE '\\' OR lower(i.body) LIKE ? ESCAPE '\\') AND ${w.sql}
         LIMIT ?`).all(like, like, ...w.params, limit * 4) as unknown as Row[];
       for (const r of rows) likeHits.set(r.id, { row: r, n: (likeHits.get(r.id)?.n ?? 0) + 1 });

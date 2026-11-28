@@ -121,7 +121,7 @@ describe('mcp server over stdio', () => {
     try {
       expect(client.getInstructions()).toContain('Zhiwo');
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(['forget', 'get_context', 'get_me', 'recall', 'remember']);
+      expect(tools).toEqual(['forget', 'get_context', 'get_me', 'recall', 'reinforce', 'remember']);
 
       const saved = await client.callTool({
         name: 'remember', arguments: { content: '写推特时喜欢用短句和反问', facet: 'voice' },
@@ -133,6 +133,22 @@ describe('mcp server over stdio', () => {
 
       const me = await client.callTool({ name: 'get_me', arguments: {} });
       expect(JSON.stringify(me.content)).toContain('语言风格');
+
+      // An observation is held as a hypothesis until reinforced from another conversation.
+      const guess = await client.callTool({
+        name: 'remember', arguments: { content: '经常在深夜提交代码', facet: 'behavior', basis: 'observed', kind: 'trait' },
+      });
+      const guessText = JSON.stringify(guess.content);
+      expect(guessText).toContain('假设');
+      const hidden = await client.callTool({ name: 'recall', arguments: { query: '深夜提交代码' } });
+      expect(JSON.stringify(hidden.content)).toContain('没有找到');
+      const id = /(\d{8}-[0-9a-f]{8})/.exec(guessText)![1]!;
+      const same = await client.callTool({ name: 'reinforce', arguments: { id } });
+      expect(JSON.stringify(same.content)).not.toContain('生效');
+      const confirmed = await client.callTool({ name: 'reinforce', arguments: { id, confirmed: true } });
+      expect(JSON.stringify(confirmed.content)).toContain('已确认');
+      const shown = await client.callTool({ name: 'recall', arguments: { query: '深夜提交代码' } });
+      expect(JSON.stringify(shown.content)).toContain('深夜提交代码');
 
       const receipts = readFileSync(join(vault, '.zhiwo', 'receipts.jsonl'), 'utf8');
       expect(receipts).toContain('"tool":"recall"');

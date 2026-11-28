@@ -1,6 +1,14 @@
 export * from './types.js';
+export * from './lifecycle.js';
 export * from './markdown.js';
 export * from './project.js';
 export * from './index-db.js';
 export * from './vault.js';
+export * from './delivery.js';
 export * from './compile.js';
+export * from './lib/querySanitizer.js';
+export * from './lib/contradictionGuards.js';
+export * from './lib/llmClient.js';
+export * as serving from './lib/serving.js';
+export * as skillMd from './lib/skillMd.js';
+export * as repoKey from './lib/repoKey.js';

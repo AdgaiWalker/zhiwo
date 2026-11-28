@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
+import { parseRepoKey, normalizeRepoKey } from './lib/repoKey.js';
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -20,12 +21,14 @@ export function slugify(input: string): string {
     .slice(0, 100);
 }
 
-/** `git@github.com:Owner/Repo.git` / `https://github.com/Owner/Repo` → `owner-repo`. */
+/**
+ * `git@github.com:Owner/Repo.git` / `https://github.com/Owner/Repo` → `owner-repo`.
+ * Every spelling of one remote collapses to one slug (see lib/repoKey.ts).
+ */
 export function slugFromRemote(url: string): string | null {
-  const m = /[:/]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());
-  if (!m) return null;
-  const slug = slugify(`${m[1]}-${m[2]}`);
-  return slug || null;
+  const ref = parseRepoKey(normalizeRepoKey(url));
+  if (!ref) return null;
+  return slugify(`${ref.owner}-${ref.name}`) || null;
 }
 
 export interface ProjectInfo {
@@ -34,6 +37,8 @@ export interface ProjectInfo {
   slug: string;
   root: string;
   remote: string | null;
+  /** Canonical `host/owner/name`, when the remote resolves to one. */
+  repoKey: string | null;
 }
 
 /**
@@ -46,5 +51,5 @@ export function resolveProject(cwd: string): ProjectInfo | null {
   const remote = git(root, ['config', '--get', 'remote.origin.url']);
   const slug = (remote && slugFromRemote(remote)) || slugify(basename(root));
   if (!slug) return null;
-  return { space: `projects/${slug}`, slug, root, remote };
+  return { space: `projects/${slug}`, slug, root, remote, repoKey: normalizeRepoKey(remote) };
 }

@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  FACETS, Vault, compileContext, compileMe, compileSession, defaultHome, isFacet, renderItem,
-  resolveProject, servedFilter,
+  BASES, FACETS, Vault, compileContext, compileMe, compileSession, confidence, defaultHome, deliver, isBasis,
+  isFacet, isKind, renderItem, resolveProject, sanitizeQuery, servedFilter, standing, type Item,
 } from '@zhiwo/core';
 import { TARGETS, connect, type Target } from './connect.js';
 
@@ -20,14 +20,19 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo init                         创建资料库（默认 ~/zhiwo，可用 --home 或 ZHIWO_HOME 指定）
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
   zhiwo context [--client c] [--cwd dir]  预览会话开始时 AI 会看到什么
-  zhiwo remember <内容> --facet <f> [--space s] [--tag t] [--supersedes id]
-  zhiwo recall <关键词> [--facet f] [--space s]
+  zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
+  zhiwo recall <关键词> [--facet f] [--space s] [--context 场合]
+  zhiwo show <id>                    查看一条记录的依据、可信度和状态
+  zhiwo inbox                        待你处理的：假设、冲突、依据变化
+  zhiwo confirm <id>                 确认一条记录是对的
+  zhiwo retract <id>                 这条记录是错的
   zhiwo forget <id> [--hard]
   zhiwo reindex                      重建索引
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
   zhiwo hook session-start --client c  会话开始钩子（由 AI 工具调用）
 
 维度 facet: ${FACETS.join(', ')}
+依据 basis: ${BASES.join(', ')}（observed / inferred 先作为假设，不会给 AI）
 空间 space: personal | work | projects/<slug>
 `;
 
@@ -54,6 +59,10 @@ async function main(argv: string[]): Promise<void> {
       tag: { type: 'string', multiple: true },
       title: { type: 'string' },
       supersedes: { type: 'string' },
+      basis: { type: 'string' },
+      kind: { type: 'string' },
+      context: { type: 'string' },
+      'applies-to': { type: 'string', multiple: true },
       hard: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -96,21 +105,21 @@ async function main(argv: string[]): Promise<void> {
       const vault = Vault.open(home);
       const policy = vault.policy(client);
       const cwd = resolve(o.cwd ?? process.cwd());
-      const s = compileSession(vault, policy, { cwd });
+      const s = compileSession(vault, policy, { cwd, context: o.context, receipt: false });
       process.stdout.write(`${s.text}\n`);
-      console.error(`\n(${s.ids.length} 条记录，${s.text.length} 字符；客户端 ${client}；项目 ${resolveProject(cwd)?.space ?? '无'})`);
+      console.error(`\n(${s.ids.length} 条记录，${s.text.length} 字符，未列出 ${s.dropped.filter((d) => d.reason === 'budget').length} 条；客户端 ${client}；项目 ${resolveProject(cwd)?.space ?? '无'})`);
       return;
     }
 
     case 'me': {
       const vault = Vault.open(home);
-      process.stdout.write(`${compileMe(vault, vault.policy(client)).text}\n`);
+      process.stdout.write(`${compileMe(vault, vault.policy(client), { context: o.context, receipt: false }).text}\n`);
       return;
     }
 
     case 'now': {
       const vault = Vault.open(home);
-      process.stdout.write(`${compileContext(vault, vault.policy(client), { cwd: resolve(o.cwd ?? process.cwd()) }).text}\n`);
+      process.stdout.write(`${compileContext(vault, vault.policy(client), { cwd: resolve(o.cwd ?? process.cwd()), context: o.context, receipt: false }).text}\n`);
       return;
     }
 
@@ -118,32 +127,97 @@ async function main(argv: string[]): Promise<void> {
       const body = rest.join(' ').trim();
       if (!body) fail('要记住什么？zhiwo remember "内容" --facet preference');
       if (!o.facet || !isFacet(o.facet)) fail(`--facet 必填，可选：${FACETS.join(', ')}`);
+      if (o.basis && !isBasis(o.basis)) fail(`--basis 可选：${BASES.join(', ')}`);
+      if (o.kind && !isKind(o.kind)) fail('--kind 可选：fact, episode, trait');
       const vault = Vault.open(home);
       const p = resolveProject(resolve(o.cwd ?? process.cwd()));
       const space = o.space ?? (p && ['decision', 'convention', 'fact'].includes(o.facet) ? p.space : 'personal');
       const r = vault.remember({
         body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
+        basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
       });
-      console.log(`已记住 ${r.item.id}（${space} · ${r.item.facet}）`);
+      console.log(`${r.item.status === 'hypothesis' ? '已作为假设记下' : '已记住'} ${r.item.id}（${space} · ${r.item.facet}）`);
       if (r.superseded) console.log(`已替代 ${r.superseded.id}`);
+      if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
       if (r.similar.length) {
         console.log('相似的已有记录：');
-        for (const h of r.similar) console.log(`  ${renderItem(h.item, 120)}`);
+        for (const h of r.similar) {
+          console.log(`  ${renderItem(h.item, { max: 120 })}${h.verdict === 'none' ? '' : `  ← ${h.verdict === 'conflict' ? '冲突' : '像是被新记录更正'}`}`);
+        }
       }
       return;
     }
 
     case 'recall': {
-      const q = rest.join(' ').trim();
-      if (!q) fail('要找什么？zhiwo recall "关键词"');
+      const q = sanitizeQuery(rest.join(' ').trim());
+      if (!q.query) fail('要找什么？zhiwo recall "关键词"');
       const vault = Vault.open(home);
-      const hits = vault.search(q, servedFilter(vault.policy(client), {
+      const policy = vault.policy(client);
+      const hits = vault.search(q.query, servedFilter(policy, {
         facets: o.facet ? [o.facet] : undefined,
         spaces: o.space ? [o.space] : undefined,
         limit: 20,
       }));
-      if (!hits.length) { console.log('没有找到。'); return; }
-      for (const h of hits) console.log(`${renderItem(h.item, 200)}  [${h.item.space} · ${h.item.facet}]`);
+      const d = deliver(vault, policy, hits, { tool: 'recall', query: q.query, context: o.context, receipt: false });
+      if (!d.items.length) { console.log('没有找到。'); return; }
+      const now = new Date();
+      for (const i of d.items) console.log(`${renderItem(i, { max: 200, now })}  [${i.space} · ${i.facet}]`);
+      return;
+    }
+
+    case 'show': {
+      const id = rest[0];
+      if (!id) fail('zhiwo show <id>');
+      const found = Vault.open(home).get(id);
+      if (!found) fail(`没有找到 ${id}`);
+      const i = found.item;
+      const now = new Date();
+      console.log(`${i.title}\n${i.body === i.title ? '' : `${i.body}\n`}`);
+      console.log(`文件      ${found.path}`);
+      console.log(`层 / 维度 ${i.kind} / ${i.facet}（${i.space}）`);
+      console.log(`依据类型  ${i.basis}${i.confirmedAt ? `，已于 ${i.confirmedAt.slice(0, 10)} 确认` : ''}`);
+      console.log(`状态      ${standing(i, now)}，可信度 ${confidence(i, now)}，稳定性 ${i.stability}`);
+      if (i.appliesTo.length) console.log(`适用场合  ${i.appliesTo.join(', ')}`);
+      if (i.conflicts.length) console.log(`冲突      ${i.conflicts.join(', ')}`);
+      if (i.needsReview) console.log('待复核    它依据的记录已变化');
+      if (i.supersedes) console.log(`替代了    ${i.supersedes}`);
+      if (i.supersededBy) console.log(`被替代    ${i.supersededBy}`);
+      if (i.evidence.length) {
+        console.log('依据：');
+        for (const e of i.evidence) console.log(`  ${e.at?.slice(0, 10) ?? ''} ${e.ref}${e.quote ? ` — “${e.quote}”` : ''}`);
+      }
+      return;
+    }
+
+    case 'inbox': {
+      const box = Vault.open(home).inbox();
+      const now = new Date();
+      const print = (title: string, items: Item[], hint: string) => {
+        if (!items.length) return;
+        console.log(`\n${title}（${items.length}）  ${hint}`);
+        for (const i of items) console.log(`  ${renderItem(i, { max: 120, now })}  [${i.space} · ${i.facet}]`);
+      };
+      print('假设', box.hypotheses, '对的话：zhiwo confirm <id>；不对：zhiwo retract <id>');
+      print('冲突', box.conflicts, '用 zhiwo show <id> 看冲突对象，确认对的那条，撤回错的那条');
+      print('待复核', box.review, '它依据的记录被替代或撤回了');
+      if (!box.hypotheses.length && !box.conflicts.length && !box.review.length) console.log('没有待处理的内容。');
+      return;
+    }
+
+    case 'confirm': {
+      const id = rest[0];
+      if (!id) fail('zhiwo confirm <id>');
+      const item = Vault.open(home).confirm(id);
+      console.log(`已确认 ${item.id}：${item.title}`);
+      return;
+    }
+
+    case 'retract': {
+      const id = rest[0];
+      if (!id) fail('zhiwo retract <id>');
+      const r = Vault.open(home).retract(id);
+      console.log(`已撤回 ${r.item.id}：${r.item.title}`);
+      if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
       return;
     }
 
@@ -157,7 +231,7 @@ async function main(argv: string[]): Promise<void> {
 
     case 'reindex': {
       const vault = Vault.open(home);
-      vault.index.db.exec('DELETE FROM items; DELETE FROM items_fts;');
+      vault.index.db.exec('DELETE FROM items; DELETE FROM items_fts; DELETE FROM evidence;');
       const r = vault.index.sync();
       console.log(`索引了 ${r.added} 条记录。`);
       for (const s of r.skipped) console.log(`跳过：${s}`);
@@ -180,7 +254,6 @@ async function main(argv: string[]): Promise<void> {
         const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
         const vault = Vault.open(home);
         const s = compileSession(vault, vault.policy(client), { cwd });
-        vault.receipt({ client, tool: 'session-start', ids: s.ids });
         const out = client === 'cursor'
           ? { additional_context: s.text }
           : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };

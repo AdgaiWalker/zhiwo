@@ -2,7 +2,7 @@
 
 > 在 v1（[Rememly 移植笔记](history/rememly-porting-notes.md)）基础上，按新的要求调整：新仓库；同时支持本地 MCP、AI 网页客户端 connector 和个人 agent；把「你是谁」拆成语言、行为、知识、思维等维度；工程项目和个人内容分开；接入推特、飞书知识库、微信聊天记录等来源，用户逐项决定哪些可见。
 >
-> 文中「旧仓库」指 [QingJ01/Rememly](https://github.com/QingJ01/Rememly)。
+> 文中「旧仓库」指作者的私有项目 Rememly（Zhiwo 的前身）。
 
 ## 0. 名字
 

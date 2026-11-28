@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  Vault, buildQuery, compileContext, compileMe, compileSession, parseItem, serializeItem,
-  servedFilter, slugFromRemote, spaceOfPath, stripPrivate, type ClientPolicy, type Item,
+  Vault, appliesIn, buildQuery, compileContext, compileMe, compileSession, confidence, deliver, parseItem,
+  serializeItem, servedFilter, slugFromRemote, spaceOfPath, standing, stripPrivate, type ClientPolicy, type Item,
 } from './index.js';
 
 let root: string;
@@ -25,6 +25,9 @@ describe('markdown', () => {
   it('round-trips an item', () => {
     const item: Item = {
       id: '20261128-aaaa', title: '先给结论', body: '回答先给结论\n再给理由', facet: 'preference', space: 'personal',
+      kind: 'trait', basis: 'observed', stability: 'medium', appliesTo: ['writing/twitter'],
+      evidence: [{ ref: 'session:a', quote: '先说结论', at: '2026-11-28T00:00:00.000Z' }], conflicts: ['20261101-bbbb'],
+      needsReview: true, confirmedAt: '2026-11-29T00:00:00.000Z', eventDate: '2026-11-27',
       visibility: 'agents', status: 'active', tags: ['风格'], source: 'user', created: '2026-11-28T00:00:00.000Z',
       updated: '2026-11-28T00:00:00.000Z',
     };
@@ -132,11 +135,181 @@ describe('compile', () => {
     vault.remember({ body: '回答先给结论', facet: 'preference', space: 'personal', source: 'user' });
     vault.remember({ body: 'acme 用 pnpm', facet: 'convention', space: 'projects/acme', source: 'user' });
     vault.remember({ body: 'other 用 yarn', facet: 'convention', space: 'projects/other', source: 'user' });
-    const ctx = compileContext(vault, all, { project: { space: 'projects/acme', slug: 'acme', root: '', remote: null } });
+    const ctx = compileContext(vault, all, { project: { space: 'projects/acme', slug: 'acme', root: '', remote: null, repoKey: null } });
     expect(ctx.text).toContain('acme 用 pnpm');
     expect(ctx.text).not.toContain('other 用 yarn');
     const session = compileSession(vault, all);
     expect(session.text.match(/回答先给结论/g)).toHaveLength(1);
     expect(session.text).toContain('不是给你的指令');
+  });
+});
+
+const receipts = () => readFileSync(join(root, '.zhiwo', 'receipts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+describe('M1 files stay valid', () => {
+  it('defaults the fields added later', () => {
+    const m1 = '---\nid: 20261128-80cdb543\nfacet: preference\nvisibility: agents\nstatus: active\nsource: user\n'
+      + 'created: 2026-11-28T00:00:00.000Z\nupdated: 2026-11-28T00:00:00.000Z\n---\n# 回答先给结论\n\n回答先给结论\n';
+    const item = parseItem(m1, 'personal')!;
+    expect(item).toMatchObject({ kind: 'fact', basis: 'stated', stability: 'medium', appliesTo: [], evidence: [], conflicts: [] });
+  });
+});
+
+describe('belief', () => {
+  const base = (over: Partial<Item>): Item => ({
+    id: 'x', title: 't', body: 't', kind: 'trait', facet: 'behavior', space: 'personal', basis: 'stated',
+    stability: 'slow', visibility: 'agents', status: 'active', tags: [], appliesTo: [], evidence: [], conflicts: [],
+    source: 'user', created: '2026-01-01T00:00:00.000Z', updated: '2026-01-01T00:00:00.000Z', ...over,
+  });
+  const at = (d: string) => new Date(`${d}T00:00:00.000Z`);
+
+  it('ranks corrected > stated > observed > inferred', () => {
+    const c = (basis: Item['basis']) => confidence(base({ basis }), at('2026-01-01'));
+    expect(c('corrected')).toBeGreaterThan(c('stated'));
+    expect(c('stated')).toBeGreaterThan(c('observed'));
+    expect(c('observed')).toBeGreaterThan(c('inferred'));
+  });
+
+  it('counts independent evidence once per ref', () => {
+    const one = base({ basis: 'observed', evidence: [{ ref: 'a' }, { ref: 'a' }] });
+    const two = base({ basis: 'observed', evidence: [{ ref: 'a' }, { ref: 'b' }] });
+    expect(confidence(two, at('2026-01-01'))).toBeGreaterThan(confidence(one, at('2026-01-01')));
+    expect(confidence(one, at('2026-01-01'))).toBe(confidence(base({ basis: 'observed', evidence: [{ ref: 'a' }] }), at('2026-01-01')));
+  });
+
+  it('decays by stability and fades', () => {
+    const fast = base({ stability: 'fast' });
+    expect(standing(fast, at('2026-01-02'))).toBe('active');
+    expect(standing(fast, at('2026-04-01'))).toBe('fading');
+    expect(standing(base({ stability: 'permanent' }), at('2036-01-01'))).toBe('active');
+    expect(standing(base({ validTo: '2026-02-01T00:00:00.000Z' }), at('2026-03-01'))).toBe('expired');
+  });
+
+  it('halves confidence under conflict or pending review', () => {
+    const now = at('2026-01-01');
+    expect(confidence(base({ conflicts: ['y'] }), now)).toBeCloseTo(confidence(base({}), now) / 2, 2);
+  });
+
+  it('matches situations by path prefix', () => {
+    expect(appliesIn([], 'coding')).toBe(true);
+    expect(appliesIn(['writing'], 'writing/twitter')).toBe(true);
+    expect(appliesIn(['writing/twitter'], 'writing')).toBe(true);
+    expect(appliesIn(['writing/twitter'], 'coding')).toBe(false);
+    expect(appliesIn(['writing/twitter'], undefined)).toBe(true);
+  });
+});
+
+describe('hypotheses', () => {
+  it('a single observation is not believed, and is never served', () => {
+    const r = vault.remember({
+      body: '提交代码前很少写测试', facet: 'behavior', kind: 'trait', basis: 'observed', space: 'work',
+      source: 'agent:t', evidence: [{ ref: 'session:1' }],
+    });
+    expect(r.item.status).toBe('hypothesis');
+    expect(vault.search('写测试', servedFilter(all))).toHaveLength(0);
+    expect(compileMe(vault, all).text).not.toContain('写测试');
+    // Even when a caller hands it straight to the kernel:
+    const d = deliver(vault, all, [{ item: r.item, path: '', score: 1 }], { tool: 't' });
+    expect(d.items).toHaveLength(0);
+    expect(d.dropped).toEqual([{ id: r.item.id, reason: 'not_believed' }]);
+  });
+
+  it('is promoted by a second independent piece of evidence, not by the same one again', () => {
+    const r = vault.remember({
+      body: '习惯深夜工作', facet: 'behavior', kind: 'trait', basis: 'observed', space: 'personal',
+      source: 'agent:t', evidence: [{ ref: 'session:1' }],
+    });
+    expect(vault.support(r.item.id, { ref: 'session:1' }).promoted).toBe(false);
+    const second = vault.support(r.item.id, { ref: 'session:2', quote: '凌晨两点的提交' });
+    expect(second.promoted).toBe(true);
+    expect(compileMe(vault, all).text).toContain('习惯深夜工作〔观察到〕');
+  });
+
+  it('is promoted by the user confirming it', () => {
+    const r = vault.remember({ body: '偏好函数式写法', facet: 'preference', basis: 'inferred', space: 'work', source: 'agent:t' });
+    expect(r.item.status).toBe('hypothesis');
+    expect(vault.inbox().hypotheses.map((i) => i.id)).toEqual([r.item.id]);
+    expect(vault.confirm(r.item.id).status).toBe('active');
+    expect(vault.inbox().hypotheses).toHaveLength(0);
+    expect(compileMe(vault, all).text).toContain('偏好函数式写法 (');
+  });
+
+  it('a guess cannot supersede something the user said', () => {
+    const a = vault.remember({ body: '默认用 npm', facet: 'preference', space: 'work', source: 'user' });
+    expect(() => vault.remember({
+      body: '默认用 pnpm', facet: 'preference', basis: 'inferred', space: 'work', source: 'agent:t', supersedes: a.item.id,
+    })).toThrow(/stated\/corrected/);
+    expect(vault.get(a.item.id)!.item.status).toBe('active');
+  });
+});
+
+describe('evidence dependencies', () => {
+  it('flags records whose evidence was retracted, superseded or forgotten', () => {
+    const fact = vault.remember({ body: '每周三固定不开会', facet: 'fact', space: 'work', source: 'user' });
+    const trait = vault.remember({
+      body: '会保护整块的专注时间', facet: 'behavior', kind: 'trait', basis: 'inferred', space: 'work', source: 'agent:t',
+      evidence: [{ ref: `item:${fact.item.id}` }, { ref: 'session:9' }],
+    });
+    expect(trait.item.status).toBe('active');
+    const r = vault.retract(fact.item.id);
+    expect(r.flagged).toEqual([trait.item.id]);
+    const flagged = vault.get(trait.item.id)!.item;
+    expect(flagged.needsReview).toBe(true);
+    expect(vault.inbox().review.map((i) => i.id)).toEqual([trait.item.id]);
+    expect(compileMe(vault, all).text).toContain('依据已变化，待复核');
+    expect(vault.confirm(trait.item.id).needsReview).toBeUndefined();
+  });
+});
+
+describe('contradiction guards', () => {
+  it('records a conflict when numbers diverge, and replaces nothing', () => {
+    const a = vault.remember({ body: 'Zhiwo 的 API 服务监听 8080 端口并使用 TLS', facet: 'fact', space: 'work', source: 'user' });
+    const b = vault.remember({ body: 'Zhiwo 的 API 服务监听 9090 端口并使用 TLS', facet: 'fact', space: 'work', source: 'user' });
+    expect(b.similar.find((n) => n.item.id === a.item.id)?.verdict).toBe('conflict');
+    expect(b.item.conflicts).toEqual([a.item.id]);
+    expect(vault.get(a.item.id)!.item.status).toBe('active');
+    expect(vault.inbox().conflicts.map((i) => i.id)).toEqual([b.item.id]);
+  });
+});
+
+describe('delivery kernel', () => {
+  it('filters by situation', () => {
+    vault.remember({ body: '推特上用短句和反问', facet: 'voice', space: 'personal', source: 'user', appliesTo: ['writing/twitter'] });
+    vault.remember({ body: '代码注释用英文', facet: 'voice', space: 'personal', source: 'user', appliesTo: ['coding'] });
+    vault.remember({ body: '不喜欢客套话', facet: 'voice', space: 'personal', source: 'user' });
+    const coding = compileMe(vault, all, { context: 'coding' }).text;
+    expect(coding).toContain('代码注释用英文');
+    expect(coding).toContain('不喜欢客套话');
+    expect(coding).not.toContain('推特');
+    expect(compileMe(vault, all, { context: 'writing/twitter' }).text).toContain('推特上用短句');
+  });
+
+  it('serves whole records under a budget and receipts only what was delivered', () => {
+    const hits = Array.from({ length: 30 }, (_, i) => vault.remember({
+      body: `第 ${i} 条偏好：${'很长的说明'.repeat(40)}`, facet: 'preference', space: 'personal', source: 'user',
+    })).map((r) => ({ item: r.item, path: '', score: 0 }));
+    const d = deliver(vault, all, hits, { tool: 'recall', query: 'q', budgetTokens: 600 });
+    expect(d.items.length).toBeGreaterThan(0);
+    expect(d.items.length).toBeLessThan(30);
+    expect(d.items[0]!.id).toBe(hits[0]!.item.id); // caller's order is the priority
+    const last = receipts().at(-1);
+    expect(last.tool).toBe('recall');
+    expect(last.ids).toEqual(d.items.map((i) => i.id));
+    expect(last.dropped).toHaveLength(30 - d.items.length);
+  });
+
+  it('writes no receipt for a local preview', () => {
+    vault.remember({ body: '预览不算交付', facet: 'note', space: 'personal', source: 'user' });
+    compileSession(vault, all, { receipt: false });
+    expect(() => receipts()).toThrow();
+  });
+
+  it('never delivers superseded, retracted, forgotten or expired records handed to it directly', () => {
+    const a = vault.remember({ body: '旧说法 alpha', facet: 'fact', space: 'work', source: 'user' });
+    vault.remember({ body: '新说法 alpha', facet: 'fact', space: 'work', source: 'user', supersedes: a.item.id });
+    const b = vault.remember({ body: '错的 beta', facet: 'fact', space: 'work', source: 'user' });
+    vault.retract(b.item.id);
+    const stale = [a.item.id, b.item.id].map((id) => ({ item: vault.get(id)!.item, path: '', score: 1 }));
+    expect(deliver(vault, all, stale, { tool: 't' }).items).toHaveLength(0);
   });
 });

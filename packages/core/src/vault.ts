@@ -5,10 +5,14 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
+import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
+import { defaultStability, independentEvidence, initialStatus, PROMOTE_AT_EVIDENCE } from './lifecycle.js';
 import { serializeItem } from './markdown.js';
 import { ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
-  isFacet, isValidSpace, isVisibility, type ClientPolicy, type Facet, type Item, type Visibility,
+  isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
+  type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Stability,
+  type Visibility,
 } from './types.js';
 
 export function defaultHome(): string {
@@ -35,13 +39,35 @@ export interface RememberInput {
   title?: string;
   facet: Facet;
   space: string;
+  /** Layer: `fact` (default), `episode` (something that happened) or `trait` (a pattern). */
+  kind?: Kind;
+  /** How we know it; default `stated`. Observations and inferences start as hypotheses. */
+  basis?: Basis;
+  stability?: Stability;
   visibility?: Visibility;
   tags?: string[];
+  appliesTo?: string[];
+  evidence?: Evidence[];
   confidence?: number;
+  eventDate?: string;
   validFrom?: string;
   /** Id of an item this one replaces; the old one is end-dated, not deleted. */
   supersedes?: string;
   source: string;
+}
+
+/** A similar existing record and what the deterministic guards make of the pair. */
+export interface Neighbour extends Hit {
+  /** `supersede`: the new text reads as a correction of this one. `conflict`: they disagree. */
+  verdict: GuardVerdict;
+}
+
+export interface RememberResult {
+  item: Item;
+  similar: Neighbour[];
+  superseded?: Item;
+  /** Records that cited the superseded one as evidence and now need review. */
+  flagged: string[];
 }
 
 export interface Receipt {
@@ -49,7 +75,10 @@ export interface Receipt {
   client: string;
   tool: string;
   query?: string;
+  /** Records actually handed to the client (after budget), not merely retrieved. */
   ids: string[];
+  /** Retrieved but not delivered: over budget or not applicable. */
+  dropped?: string[];
 }
 
 /**
@@ -173,27 +202,44 @@ export class Vault {
     return this.index.get(id);
   }
 
-  remember(input: RememberInput, now = new Date()): { item: Item; similar: Hit[]; superseded?: Item } {
+  remember(input: RememberInput, now = new Date()): RememberResult {
     const body = input.body.trim();
     if (!body) throw new Error('body is required');
     if (!isFacet(input.facet)) throw new Error(`unknown facet: ${String(input.facet)}`);
     if (!isValidSpace(input.space)) throw new Error(`invalid space: ${input.space}`);
+    if (input.kind && !isKind(input.kind)) throw new Error(`invalid kind: ${String(input.kind)}`);
+    if (input.basis && !isBasis(input.basis)) throw new Error(`invalid basis: ${String(input.basis)}`);
+    if (input.stability && !isStability(input.stability)) throw new Error(`invalid stability: ${String(input.stability)}`);
     if (input.visibility && !isVisibility(input.visibility)) throw new Error(`invalid visibility: ${input.visibility}`);
+    const appliesTo = (input.appliesTo ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean);
+    for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
     this.index.sync();
     const ts = now.toISOString();
+    const kind = input.kind ?? 'fact';
+    const basis = input.basis ?? 'stated';
+    const evidence = (input.evidence ?? [])
+      .filter((e) => e.ref?.trim())
+      .map((e) => ({ ref: e.ref.trim(), quote: e.quote?.trim().slice(0, 500) || undefined, at: e.at ?? ts }));
     const item: Item = {
       id: newId(now),
       title: (input.title?.trim() || body.split('\n')[0]!).slice(0, 120),
       body,
+      kind,
       facet: input.facet,
       space: input.space,
+      basis,
+      stability: input.stability ?? defaultStability(kind, input.facet),
       visibility: input.visibility ?? 'agents',
-      status: 'active',
+      status: initialStatus(basis, new Set(evidence.map((e) => e.ref)).size),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      appliesTo,
+      evidence,
+      conflicts: [],
       source: input.source,
       confidence: input.confidence,
       created: ts,
       updated: ts,
+      eventDate: input.eventDate,
       validFrom: input.validFrom,
     };
 
@@ -201,34 +247,116 @@ export class Vault {
     if (input.supersedes) {
       const old = this.index.get(input.supersedes);
       if (!old) throw new Error(`supersedes: no item ${input.supersedes}`);
-      if (old.item.status !== 'active') throw new Error(`supersedes: item ${input.supersedes} is ${old.item.status}`);
+      if (old.item.status !== 'active' && old.item.status !== 'hypothesis') {
+        throw new Error(`supersedes: item ${input.supersedes} is ${old.item.status}`);
+      }
+      // A guess must not silently replace something the user said.
+      if (item.status !== 'active') {
+        throw new Error('supersedes: only a stated/corrected record (or one with enough evidence) can replace another');
+      }
       item.supersedes = old.item.id;
       superseded = { ...old.item, status: 'superseded', supersededBy: item.id, validTo: ts, updated: ts };
     }
 
-    // Similar active items so the caller can spot duplicates / contradictions.
-    const similar = this.index.search(`${item.title} ${body.slice(0, 200)}`, {
-      spaces: [item.space], limit: 3,
-    }).filter((h) => h.item.id !== input.supersedes);
+    // Similar live records in the same space, judged by the deterministic guards
+    // (ported from Rememly). A `conflict` is recorded on the new record; nothing
+    // is ever replaced on a guard's say-so.
+    const similar: Neighbour[] = this.index.search(`${item.title} ${body.slice(0, 200)}`, {
+      spaces: [item.space], statuses: ['active', 'hypothesis'], limit: 4,
+    }).filter((h) => h.item.id !== input.supersedes)
+      .map((h) => ({ ...h, verdict: judgeAgainstNeighbour(body, h.item.body) }));
+    item.conflicts = similar.filter((n) => n.verdict === 'conflict').map((n) => n.item.id);
 
     this.write(item, this.pathFor(item));
-    if (superseded) this.write(superseded, join(this.root, this.index.get(superseded.id)!.path));
-    return { item, similar, superseded };
+    let flagged: string[] = [];
+    if (superseded) {
+      this.write(superseded, join(this.root, this.index.get(superseded.id)!.path));
+      flagged = this.flagDependents(superseded.id, ts);
+    }
+    return { item, similar, superseded, flagged };
   }
 
-  /** Soft-forget keeps the file (status: forgotten); hard deletes it. */
-  forget(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
+  /** Evidence a record rests on changed: mark the records citing it for review. */
+  private flagDependents(id: string, ts: string): string[] {
+    const out: string[] = [];
+    for (const dep of this.index.dependents(`item:${id}`)) {
+      if (dep.item.needsReview || !['active', 'hypothesis'].includes(dep.item.status)) continue;
+      this.write({ ...dep.item, needsReview: true, updated: ts }, join(this.root, dep.path));
+      out.push(dep.item.id);
+    }
+    return out;
+  }
+
+  private mustGet(id: string): { item: Item; path: string } {
     const found = this.get(id);
     if (!found) throw new Error(`no item ${id}`);
+    return found;
+  }
+
+  /**
+   * Add evidence to a record. A hypothesis becomes active once it has
+   * PROMOTE_AT_EVIDENCE independent pieces — the same ref twice counts once.
+   */
+  support(id: string, evidence: Evidence, now = new Date()): { item: Item; promoted: boolean } {
+    const found = this.mustGet(id);
+    if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
+    if (!evidence.ref?.trim()) throw new Error('evidence.ref is required');
+    const ts = now.toISOString();
+    const item: Item = {
+      ...found.item,
+      evidence: [...found.item.evidence, { ref: evidence.ref.trim(), quote: evidence.quote?.trim().slice(0, 500) || undefined, at: evidence.at ?? ts }],
+      updated: ts,
+    };
+    const promoted = item.status === 'hypothesis' && independentEvidence(item) >= PROMOTE_AT_EVIDENCE;
+    if (promoted) item.status = 'active';
+    this.write(item, join(this.root, found.path));
+    return { item, promoted };
+  }
+
+  /** The user says it is true: believed from now on, conflicts and review flags cleared. */
+  confirm(id: string, now = new Date()): Item {
+    const found = this.mustGet(id);
+    if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
+    const ts = now.toISOString();
+    const item: Item = { ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, updated: ts };
+    this.write(item, join(this.root, found.path));
+    return item;
+  }
+
+  /** The user says it is wrong. Kept on disk as `retracted`; dependents are flagged. */
+  retract(id: string, now = new Date()): { item: Item; flagged: string[] } {
+    const found = this.mustGet(id);
+    const ts = now.toISOString();
+    const item: Item = { ...found.item, status: 'retracted', validTo: found.item.validTo ?? ts, updated: ts };
+    this.write(item, join(this.root, found.path));
+    return { item, flagged: this.flagDependents(id, ts) };
+  }
+
+  /** Soft-forget keeps the file (status: forgotten); hard deletes it. Dependents are flagged. */
+  forget(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
+    const found = this.mustGet(id);
     const abs = join(this.root, found.path);
+    const ts = now.toISOString();
     if (opts.hard) {
       rmSync(abs, { force: true });
       this.index.sync();
+      this.flagDependents(id, ts);
       return found.item;
     }
-    const item: Item = { ...found.item, status: 'forgotten', updated: now.toISOString() };
+    const item: Item = { ...found.item, status: 'forgotten', updated: ts };
     this.write(item, abs);
+    this.flagDependents(id, ts);
     return item;
+  }
+
+  /** What is waiting on the user: hypotheses, conflicts, and records whose evidence changed. */
+  inbox(): { hypotheses: Item[]; conflicts: Item[]; review: Item[] } {
+    const live = this.list({ statuses: ['active', 'hypothesis'], limit: 5000 }).map((h) => h.item);
+    return {
+      hypotheses: live.filter((i) => i.status === 'hypothesis'),
+      conflicts: live.filter((i) => i.conflicts.length > 0),
+      review: live.filter((i) => i.needsReview),
+    };
   }
 
   search(query: string, filter: SearchFilter): Hit[] {
@@ -236,9 +364,9 @@ export class Vault {
     return this.index.search(query, filter);
   }
 
-  list(filter: SearchFilter, orderBy?: string): Hit[] {
+  list(filter: SearchFilter): Hit[] {
     this.index.sync();
-    return this.index.list(filter, orderBy);
+    return this.index.list(filter);
   }
 
   receipt(r: Omit<Receipt, 'ts'>): void {
