@@ -67,8 +67,9 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
   zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
-  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract]
-                                     导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）
+  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--from muse|meta-ai | --format generic] [--client c]
+                                     导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）；
+                                     Meta Muse 等没有格式说明的导出按结构识别，Memory.md 作为记忆导入
   zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from chatgpt,gemini] [--consolidate-only] [--force]
                                      消化导入的对话：挑出值得读的、按时间抽取、跨对话归纳特征
   zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]
@@ -160,6 +161,7 @@ async function main(argv: string[]): Promise<void> {
       alias: { type: 'string', multiple: true },
       sync: { type: 'boolean' },
       upstream: { type: 'string' },
+      format: { type: 'string' },
       inject: { type: 'boolean' },
       host: { type: 'string' },
       'public-url': { type: 'string' },

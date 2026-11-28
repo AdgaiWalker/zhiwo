@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
   isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
-  internalize, planInternalize, planChatImport, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
+  internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient,
 } from '@zhiwo/core';
 import { syncExports } from './remote.js';
@@ -301,12 +301,22 @@ export function readsCommand(vault: Vault, o: Opts, out: Out): void {
 export async function importChatsCommand(vault: Vault, path: string, o: Opts, out: Out): Promise<void> {
   const since = typeof o.since === 'string' ? Date.parse(o.since) : undefined;
   if (since !== undefined && !Number.isFinite(since)) throw new Error('--since 需要日期，例如 2026-01-01');
-  const plan = await planChatImport(path, { since });
-  if (!plan.conversations && !plan.empty && !plan.skipped) {
-    out('没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。');
+  // Formats nobody documents (Meta Muse, Meta AI, …): read every JSON file by shape.
+  const generic = o.format === 'generic' || o.from === 'muse' || o.from === 'meta-ai';
+  const client = typeof o.client === 'string' ? o.client : o.from === 'meta-ai' ? 'meta-ai' : o.from === 'muse' ? 'muse' : 'imported';
+  const docs = await readAgentDocs(path);
+  let plan;
+  try { plan = await planChatImport(path, { since, generic }); } catch (err) { if (!docs.length) throw err; plan = null; }
+  if (docs.length) {
+    out(`找到 agent 文件：${docs.map((d) => d.file.split('/').pop()).join('、')}${generic ? '' : '（Meta Muse 的导出？加 --from muse 也读其中的聊天）'}`);
+    if (!o['dry-run']) await importAgentDocs(vault, docs, client, out);
+  }
+  if (!plan || (!plan.conversations && !plan.empty && !plan.skipped)) {
+    if (!docs.length) out(`没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。${generic ? '' : '\n其他格式（Meta Muse、Meta AI 等）加 --from muse / --format generic，按结构识别。'}`);
     return;
   }
-  const names = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' } as const;
+  if (generic) out('按结构识别（这类导出没有公开的格式说明，结果请先用 --dry-run 核对）。');
+  const names = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', generic: '其他格式' } as const;
   out(`${plan.formats.map((f) => names[f]).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
     `${plan.range.from ? `（${plan.range.from.slice(0, 10)} ～ ${plan.range.to!.slice(0, 10)}）` : ''}`);
   if (plan.empty) out(`另有 ${plan.empty} 段没有可保留的文字（例如只有图片）。`);
@@ -314,13 +324,36 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息。`);
   out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
   if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
-  const r = await runChatImport(vault, path, { since, extract: o.extract === true });
+  const r = await runChatImport(vault, path, { since, extract: o.extract === true, generic, client });
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
   out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);
   // The imported conversations were just marked for extraction; parked sources from earlier runs stay parked.
   if (o.extract) { out('开始抽取……'); await processCommand(vault, {}, out); }
   else out('这些对话只存不抽取。下一步：zhiwo internalize --dry-run 看看会挑哪些对话、要花多少 token。');
+}
+
+/**
+ * An agent's own files from its export: Memory.md is what the agent remembered
+ * about the user (imported like ChatGPT's memory: you brought it in, you can
+ * retract any of it); Soul.md / Identity.md describe the agent and its
+ * boundaries with you — kept as a parked source, read only if you choose to.
+ */
+async function importAgentDocs(vault: Vault, docs: Awaited<ReturnType<typeof readAgentDocs>>, client: string, out: Out): Promise<void> {
+  for (const d of docs) {
+    if (d.name === 'memory') {
+      const parsed = await parseImport('muse', d.text);
+      const r = await importDrafts(vault, parsed.drafts, { source: 'muse', space: 'personal', embedder: embedderFromEnv() });
+      out(`  Memory.md：导入 ${r.created.length} 条记录（${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行拆分'}），跳过重复 ${r.duplicates}${r.held ? `，扣住 ${r.held}` : ''}`);
+    } else {
+      const now = new Date().toISOString();
+      const r = vault.sources.ingest({
+        id: d.name, client, channel: 'import', kind: 'doc', fidelity: 'reported', occurredAt: now, updatedAt: now,
+        space: 'personal', title: `${d.name === 'soul' ? 'Soul' : 'Identity'}.md`, ended: true, extract: false,
+      }, [{ role: 'pasted', text: d.text, at: now }]);
+      out(`  ${d.name === 'soul' ? 'Soul' : 'Identity'}.md：存进来源层 ${client}:${r.source.id}（只存不抽取；要用：zhiwo sources extract ${client}:${r.source.id}）`);
+    }
+  }
 }
 
 export function readStdinSync(): string {

@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  Vault, jsonArrayElements, listZip, openZipEntry, parseChatGPT, parseClaudeExport, pipelineStatus, planChatImport,
+  Vault, jsonArrayElements, listZip, openZipEntry, parseChatGPT, parseClaudeExport, parseGenericChats, pipelineStatus, planChatImport, readAgentDocs,
   processSources, readExport, runChatImport, type LlmCall,
 } from './index.js';
 
@@ -206,5 +206,45 @@ describe('import', () => {
     const item = vault.list({ statuses: ['active'] })[0]!.item;
     expect(item).toMatchObject({ basis: 'corrected', source: 'capture:chatgpt' });
     expect(item.evidence[0]!.ref).toBe('source:chatgpt:c-1');
+  });
+});
+
+describe('formats nobody documents (Meta Muse, Meta AI)', () => {
+  it('finds conversations by shape: nested lists, flat message lists grouped by thread, assorted field names', () => {
+    const nested = { data: { chats: [
+      { id: 'c1', title: '周末', messages: [{ role: 'user', text: '我周末喜欢爬山', timestamp: 1764324000 }, { role: 'assistant', text: '不错' }] },
+      { uuid: 'c2', turns: [{ sender: 'Muse', content: [{ type: 'text', text: '早上好' }] }, { sender: 'me', content: '早' }] },
+    ] } };
+    const convs = parseGenericChats(nested, 'muse');
+    expect(convs.map((c) => [c.id, c.turns.map((t) => `${t.role}:${t.text}`)])).toEqual([
+      ['c1', ['user:我周末喜欢爬山', 'assistant:不错']],
+      ['c2', ['assistant:早上好', 'user:早']],
+    ]);
+    const flat = [
+      { thread_id: 't1', author: 'user', message: '帮我订明早的闹钟', created_at: '2026-11-01T07:00:00Z' },
+      { thread_id: 't1', author: 'Meta AI', message: '好的', created_at: '2026-11-01T07:00:01Z' },
+      { thread_id: 't2', author: 'user', message: '另一件事', created_at: '2026-11-02T07:00:00Z' },
+    ];
+    expect(parseGenericChats(flat).map((c) => [c.id, c.turns.length])).toEqual([['t1', 2], ['t2', 1]]);
+    expect(parseGenericChats({ settings: { theme: 'dark' }, list: [1, 2, 3] })).toEqual([]);
+  });
+
+  it('reads Memory.md / Soul.md / Identity.md from a zip or a folder', async () => {
+    const zip = join(root, 'muse.zip');
+    writeZip(zip, { 'muse/Memory.md': '- 喜欢爬山\n- 早上 7 点起床', 'muse/Soul.md': '说话温和', 'muse/chats.json': '[]' });
+    expect((await readAgentDocs(zip)).map((d) => d.name).sort()).toEqual(['memory', 'soul']);
+    const dir = join(root, 'muse-folder', 'files');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'IDENTITY.md'), 'name: Muse');
+    expect((await readAgentDocs(join(root, 'muse-folder'))).map((d) => d.name)).toEqual(['identity']);
+  });
+
+  it('imports generic chats under the given client', async () => {
+    const dir = join(root, 'export');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'conversations_data.json'), JSON.stringify({ conversations: [{ id: 'm1', messages: [{ role: 'user', text: '我在学日语' }, { role: 'assistant', text: '加油' }] }] }));
+    await expect(planChatImport(dir)).rejects.toThrow(/没有聊天记录/); // unknown formats are only read when asked
+    await runChatImport(vault, dir, { generic: true, client: 'muse' });
+    expect(vault.sources.get('muse', 'm1')).toMatchObject({ channel: 'import', fidelity: 'verbatim' });
   });
 });

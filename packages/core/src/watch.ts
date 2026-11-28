@@ -14,7 +14,7 @@ export interface FoundExport {
   /** `size:mtime`, to notice a re-downloaded or grown file. */
   stamp: string;
   /** Empty: looked at, not an export (remember it so it is never opened again). */
-  kinds: ('conversations' | 'gemini')[];
+  kinds: ('conversations' | 'gemini' | 'generic')[];
 }
 
 /** A file still being written (a browser download in progress) is left for the next scan. */
@@ -38,7 +38,7 @@ export function findExports(dir: string, opts: { now?: number; seen?: (path: str
     const stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
     // Checked BEFORE opening anything: a big unrelated zip is read once, not every minute.
     if (opts.seen?.(p, stamp)) continue;
-    let files: { kind: 'conversations' | 'gemini' }[] = [];
+    let files: { kind: 'conversations' | 'gemini' | 'generic' }[] = [];
     try { files = exportFiles(p); } catch { /* not a zip after all, unreadable folder */ }
     out.push({ path: p, stamp, kinds: [...new Set(files.map((f) => f.kind))] });
   }

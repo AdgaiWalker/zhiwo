@@ -1,4 +1,4 @@
-import { createReadStream, readdirSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { WINDOW_CHARS, estimateWindowTokens } from './pipeline.js';
 import { redact } from './redact.js';
@@ -33,10 +33,10 @@ import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
  * Large files are streamed one conversation at a time.
  */
 
-export type ExportFormat = 'chatgpt' | 'claude' | 'gemini';
+export type ExportFormat = 'chatgpt' | 'claude' | 'gemini' | 'generic';
 
 /** Source client names for imported web chats. */
-export const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini' };
+export const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini', generic: 'imported' };
 
 export interface ExportedConversation {
   format: ExportFormat;
@@ -229,9 +229,143 @@ function sessionizeGemini(prompts: GeminiPrompt[]): ExportedConversation[] {
   return out;
 }
 
+// ---------------------------------------------------------------- generic (Meta Muse, Meta AI, others)
+
+/**
+ * Chats in an export whose format is not documented — Meta Muse's "Download
+ * your Muse data" and Meta AI's Download Your Information among them (no spec
+ * or sample is public as of 2026-11). Recognised by shape, not by name: a
+ * conversation is an object with a list of messages; a message has a speaker
+ * (role / author / sender / from) and text (text / content / message / body).
+ * Unverified against a real export: check `--dry-run` before importing.
+ */
+const MSG_LISTS = ['messages', 'chat_messages', 'turns', 'items', 'entries', 'conversation', 'thread'];
+const USER_ROLES = /^(user|human|me|self|you_user|owner)$/i;
+const AI_ROLES = /^(assistant|ai|bot|model|agent|muse|meta ?ai|meta_ai|system_assistant|gemini|chatgpt|claude)$/i;
+
+function speaker(m: Record<string, any>): 'user' | 'assistant' | null {
+  const raw = m.role ?? m.author?.role ?? m.author?.name ?? m.author ?? m.sender?.role ?? m.sender ?? m.from ?? m.speaker ?? m.actor;
+  const r = typeof raw === 'string' ? raw.trim() : '';
+  if (USER_ROLES.test(r)) return 'user';
+  if (AI_ROLES.test(r)) return 'assistant';
+  if (typeof m.is_user === 'boolean') return m.is_user ? 'user' : 'assistant';
+  if (typeof m.from_user === 'boolean') return m.from_user ? 'user' : 'assistant';
+  return null;
+}
+
+function messageText(m: Record<string, any>): string {
+  const v = m.text ?? m.content ?? m.message ?? m.body ?? m.value;
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.map((p) => (typeof p === 'string' ? p : typeof p?.text === 'string' ? p.text : '')).filter(Boolean).join('\n');
+  if (v && typeof v === 'object' && typeof v.text === 'string') return v.text;
+  if (v && typeof v === 'object' && Array.isArray(v.parts)) return v.parts.filter((p: unknown) => typeof p === 'string').join('\n');
+  return '';
+}
+
+const messageTime = (m: Record<string, any>) => iso(m.timestamp ?? m.created_at ?? m.create_time ?? m.createdAt ?? m.time ?? m.date ?? m.timestamp_ms);
+
+const looksLikeMessage = (x: unknown): boolean => !!x && typeof x === 'object' && speaker(x as Record<string, any>) !== null
+  && messageText(x as Record<string, any>).trim().length > 0;
+
+function messageList(o: Record<string, any>): Record<string, any>[] | null {
+  for (const k of MSG_LISTS) {
+    const v = o[k];
+    if (Array.isArray(v) && v.some(looksLikeMessage)) return v;
+    if (v && typeof v === 'object' && !Array.isArray(v)) { const inner = messageList(v); if (inner) return inner; }
+  }
+  return null;
+}
+
+function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fallbackId: string): ExportedConversation | null {
+  const turns: Turn[] = [];
+  const sorted = msgs.every((m) => messageTime(m)) ? [...msgs].sort((a, b) => messageTime(a)!.localeCompare(messageTime(b)!)) : msgs;
+  for (const m of sorted) {
+    const who = speaker(m);
+    const text = messageText(m).trim();
+    if (!who || !text) continue;
+    const at = messageTime(m);
+    if (who === 'user') for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+    else push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });
+  }
+  if (!turns.length) return null;
+  const id = String(o.id ?? o.conversation_id ?? o.uuid ?? o.thread_id ?? o.chat_id ?? fallbackId);
+  // No time anywhere (it happens in undocumented exports): date it now rather than 1970, or every
+  // record learned from it would look decades old and fade at once.
+  const startedAt = iso(o.created_at ?? o.create_time ?? o.start_time) ?? turns[0]!.at ?? new Date().toISOString();
+  return {
+    format: 'generic', id, title: typeof o.title === 'string' ? o.title : typeof o.name === 'string' ? o.name : undefined,
+    startedAt, updatedAt: iso(o.updated_at ?? o.update_time) ?? turns.at(-1)?.at ?? startedAt, turns,
+  };
+}
+
+/** Every conversation found in one parsed JSON document, by shape. */
+export function parseGenericChats(raw: unknown, fileName = 'export'): ExportedConversation[] {
+  const out: ExportedConversation[] = [];
+  const seen = new Set<unknown>();
+  const visit = (x: unknown, path: string, depth: number) => {
+    if (!x || typeof x !== 'object' || seen.has(x) || depth > 4) return;
+    seen.add(x);
+    if (Array.isArray(x)) {
+      // A flat list of messages: one conversation, or several by a shared conversation key.
+      if (x.length && x.filter(looksLikeMessage).length >= x.length / 2) {
+        const groups = new Map<string, Record<string, any>[]>();
+        for (const m of x as Record<string, any>[]) {
+          const key = String(m.conversation_id ?? m.thread_id ?? m.chat_id ?? m.conversationId ?? '');
+          groups.set(key, [...(groups.get(key) ?? []), m]);
+        }
+        for (const [key, msgs] of groups) {
+          const c = toConversation({}, msgs, key || `${fileName}${path}`);
+          if (c) out.push(c);
+        }
+        return;
+      }
+      x.forEach((y, i) => visit(y, `${path}-${i}`, depth + 1));
+      return;
+    }
+    const o = x as Record<string, any>;
+    const msgs = messageList(o);
+    if (msgs) { const c = toConversation(o, msgs, `${fileName}${path}`); if (c) out.push(c); return; }
+    for (const [k, v] of Object.entries(o)) visit(v, `${path}-${k}`, depth + 1);
+  };
+  visit(raw, '', 0);
+  return out;
+}
+
+/** Agent files that come with an export (Meta Muse keeps these; OpenClaw-style agents too). */
+export interface AgentDoc { name: 'memory' | 'soul' | 'identity'; text: string; file: string }
+const AGENT_DOC = /(^|\/)(memory|soul|identity)\.md$/i;
+
+export async function readAgentDocs(path: string): Promise<AgentDoc[]> {
+  const out: AgentDoc[] = [];
+  const add = (file: string, text: string) => {
+    const m = AGENT_DOC.exec(file);
+    if (m && text.trim()) out.push({ name: m[2]!.toLowerCase() as AgentDoc['name'], text, file });
+  };
+  const st = statSync(path);
+  if (st.isDirectory()) {
+    const walk = (dir: string, depth: number) => {
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        const p = join(dir, e.name);
+        if (e.isDirectory() && depth < 4) walk(p, depth + 1);
+        else if (AGENT_DOC.test(e.name)) add(p, readFileSync(p, 'utf8'));
+      }
+    };
+    walk(path, 0);
+  } else if (/\.zip$/i.test(path)) {
+    for (const e of listZip(path).filter((x) => AGENT_DOC.test(x.name))) {
+      const chunks: Buffer[] = [];
+      for await (const c of openZipEntry(path, e)) chunks.push(c as Buffer); // eslint-disable-line no-await-in-loop
+      add(e.name, Buffer.concat(chunks).toString('utf8'));
+    }
+  } else if (AGENT_DOC.test(path)) add(path, readFileSync(path, 'utf8'));
+  return out;
+}
+
 // ---------------------------------------------------------------- files
 
-type ExportFile = { open: () => AsyncIterable<Buffer | string>; name: string; kind: 'conversations' | 'gemini' };
+type ExportFile = { open: () => AsyncIterable<Buffer | string>; name: string; kind: 'conversations' | 'gemini' | 'generic' };
 
 const isConversationsFile = (n: string) => /(^|\/)conversations(-\d+)?\.json$/i.test(n);
 /**
@@ -240,7 +374,7 @@ const isConversationsFile = (n: string) => /(^|\/)conversations(-\d+)?\.json$/i.
  * that merely has a `gemini-…` folder is not mistaken for one.
  */
 const isGeminiFile = (n: string) => /(^|\/)[^/]*(activity|活动|活動|アクティビティ|활동)[^/]*\/[^/]*(gemini|bard)[^/]*\/[^/]+\.json$/i.test(n);
-const kindOf = (n: string): ExportFile['kind'] | null => (isConversationsFile(n) ? 'conversations' : isGeminiFile(n) ? 'gemini' : null);
+const knownKind = (n: string): ExportFile['kind'] | null => (isConversationsFile(n) ? 'conversations' : isGeminiFile(n) ? 'gemini' : null);
 
 function walkFiles(dir: string, depth = 0): string[] {
   if (depth > 6) return [];
@@ -255,9 +389,13 @@ function walkFiles(dir: string, depth = 0): string[] {
   return out;
 }
 
-/** The conversation files inside an export (zip, folder or a single JSON file). */
-export function exportFiles(path: string): ExportFile[] {
+/**
+ * The conversation files inside an export (zip, folder or a single JSON file).
+ * `generic`: every other JSON file is read by shape too (Meta Muse, Meta AI…).
+ */
+export function exportFiles(path: string, opts: { generic?: boolean } = {}): ExportFile[] {
   const st = statSync(path);
+  const kindOf = (n: string): ExportFile['kind'] | null => knownKind(n) ?? (opts.generic && /\.json$/i.test(n) ? 'generic' : null);
   if (st.isDirectory()) {
     return walkFiles(path).map((p) => ({ p, name: relative(path, p).split('\\').join('/') }))
       .flatMap(({ p, name }) => {
@@ -271,16 +409,24 @@ export function exportFiles(path: string): ExportFile[] {
     return listZip(path).flatMap((e) => { const kind = kindOf(e.name); return kind ? [{ name: e.name, kind, open: () => openZipEntry(path, e) }] : []; })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
-  return [{ name: basename(path), kind: /gemini|myactivity|activity/i.test(basename(path)) ? 'gemini' : 'conversations', open: () => createReadStream(path) }];
+  return [{ name: basename(path), kind: opts.generic ? 'generic' : /gemini|myactivity|activity/i.test(basename(path)) ? 'gemini' : 'conversations', open: () => createReadStream(path) }];
 }
 
 /** Every conversation in an export, one at a time. */
-export async function* readExport(path: string): AsyncGenerator<ExportedConversation> {
-  const files = exportFiles(path);
+export async function* readExport(path: string, opts: { generic?: boolean } = {}): AsyncGenerator<ExportedConversation> {
+  const files = exportFiles(path, opts);
   if (!files.length) {
     throw new Error('这里面没有聊天记录：需要 ChatGPT / Claude 导出包里的 conversations.json，或 Google Takeout「我的活动 → Gemini Apps」的 JSON（导出时把格式选为 JSON）');
   }
   for (const file of files) {
+    if (file.kind === 'generic') {
+      const chunks: Buffer[] = [];
+      for await (const c of file.open()) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
+      let doc: unknown;
+      try { doc = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { continue; }
+      yield* parseGenericChats(doc, basename(file.name, '.json'));
+      continue;
+    }
     if (file.kind === 'gemini') {
       // Activity entries are not conversations: gather the prompts (slimmed as they stream, the
       // rest of each entry dropped at once), then cut them into sessions.
@@ -303,6 +449,10 @@ export type ChatImportResult = Pick<IngestResult, 'created' | 'added' | 'grew' |
 export interface ChatImportOptions {
   /** Only conversations updated at or after this time (ms). */
   since?: number;
+  /** Also read JSON files of unknown formats by shape (Meta Muse, Meta AI…). */
+  generic?: boolean;
+  /** Client name for conversations found that way. */
+  client?: string;
 }
 
 export interface ChatImportPlan {
@@ -326,7 +476,7 @@ export async function planChatImport(path: string, opts: ChatImportOptions = {})
     formats: [], conversations: 0, empty: 0, skipped: 0, turns: 0, chars: 0, windows: 0, redactions: 0,
     tokens: { input: 0, low: 0, high: 0 }, range: {},
   };
-  for await (const c of readExport(path)) {
+  for await (const c of readExport(path, { generic: opts.generic })) {
     if (opts.since && Date.parse(c.updatedAt) < opts.since) { plan.skipped += 1; continue; }
     if (!c.turns.length) { plan.empty += 1; continue; }
     if (!plan.formats.includes(c.format)) plan.formats.push(c.format);
@@ -357,12 +507,12 @@ export async function runChatImport(
 ): Promise<{ results: ChatImportResult[] }> {
   // Counts only: keeping every stored conversation's turns here would hold the whole export in memory.
   const results: ChatImportResult[] = [];
-  for await (const c of readExport(path)) {
+  for await (const c of readExport(path, { generic: opts.generic })) {
     if (opts.since && Date.parse(c.updatedAt) < opts.since) continue;
     if (!c.turns.length) continue;
     const r = vault.sources.ingest({
       id: c.id,
-      client: EXPORT_CLIENT[c.format],
+      client: c.format === 'generic' && opts.client ? opts.client : EXPORT_CLIENT[c.format],
       channel: 'import',
       kind: 'chat',
       fidelity: 'verbatim',

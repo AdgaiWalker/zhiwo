@@ -384,13 +384,14 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
 // Import: pasted native memory from ChatGPT / Claude (ported from importService)
 // ---------------------------------------------------------------------------
 
-export type ImportSource = 'chatgpt' | 'claude' | 'text';
+export type ImportSource = 'chatgpt' | 'claude' | 'muse' | 'text';
 
 export interface Draft { title: string; content: string; facet: Facet; tags?: string[] }
 
 const IMPORT_INTRO: Record<ImportSource, string> = {
   chatgpt: 'The following is the "Memory" / custom-instruction text a user copied from their ChatGPT settings.',
   claude: 'The following is the memory / preference text a user copied from their Claude settings.',
+  muse: 'The following is the Memory.md file a user exported from their Meta Muse agent: what Muse remembered about them.',
   text: 'The following is text a user wrote about themselves.',
 };
 

@@ -445,6 +445,23 @@ describe('watching for exports', () => {
   });
 });
 
+describe('Meta Muse export (format unverified)', () => {
+  it('imports Memory.md as records, keeps Soul.md parked, and reads chats by shape', () => {
+    const dir = join(tmp, 'muse-export');
+    mkdirSync(join(dir, 'chats'), { recursive: true });
+    writeFileSync(join(dir, 'Memory.md'), '- 用户周末喜欢爬山\n- 用户早上七点起床');
+    writeFileSync(join(dir, 'Soul.md'), '说话温和，不催促');
+    writeFileSync(join(dir, 'chats', 'main.json'), JSON.stringify([{ id: 'main', messages: [{ role: 'user', text: '我在学日语' }, { role: 'muse', text: '加油' }] }]));
+    const out = run(['import-chats', dir, '--from', 'muse']);
+    expect(out).toContain('Memory.md：导入 2 条记录');
+    expect(out).toContain('Soul.md：存进来源层 muse:soul');
+    expect(out).toContain('按结构识别');
+    expect(run(['sources'])).toContain('muse:main');
+    expect(run(['recall', '爬山'])).toContain('周末喜欢爬山');
+    expect(out).not.toContain('1970');
+  });
+});
+
 describe('remote clients', () => {
   it('creates, lists and revokes tokens; the token is shown once and stored hashed', () => {
     const made = run(['token', 'create', 'DeepSeek Harness']);
