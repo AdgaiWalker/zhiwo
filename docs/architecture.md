@@ -13,7 +13,7 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 
 | 包 | 职责 | 公开接口 |
 | --- | --- | --- |
-| `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层 | `src/index.ts` 导出的全部 |
+| `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层 | `src/index.ts` 按名字列出的函数、常量、类，加上全部类型 |
 | `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth、接入 API、记录代理 | `createServer`、`serveStdio`、`startHttpServer`、`startProxy`、`AuthStore` |
 | `zhiwo`（cli） | 命令行；`connect` 改写各工具的配置 | 二进制 `zhiwo` |
 | `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件，只通过子进程调用 `zhiwo` | Cordis 插件入口 |
@@ -83,6 +83,8 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 ## 模块接口（测试守住）
 
 函数、常量、类只有在别的文件用到时才导出；只在本文件用的是实现细节，不加 `export`。类型不受此限（选项和结果类型是函数签名的一部分）。
+
+`@zhiwo/core` 的对外接口是 `core/src/index.ts` 里按名字列出的那些：一个函数、常量或类只有在别的包或脚本用到时才列进去，不许 `export *`。core 自己的测试要用内部函数，直接从所在模块引用（`./sources.js`），不经过 `index`。别的包要用一个还没列出的函数时，把它加进 `index.ts` 对应模块的那一行。
 
 ## 文档就是契约（测试守住）
 

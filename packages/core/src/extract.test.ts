@@ -2,10 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  LlmNotConfiguredError, Vault, buildExtractionPrompt, extract, heuristicParse, importDrafts, normalizeCandidates,
-  parseImport, servedFilter, type ClientPolicy, type LlmCall,
-} from './index.js';
+import { LlmNotConfiguredError, Vault, extract, importDrafts, parseImport, type ClientPolicy, type LlmCall } from './index.js';
+import { servedFilter } from './compile.js';
+import { buildExtractionPrompt, heuristicParse, normalizeCandidates } from './extract.js';
 
 let root: string;
 let vault: Vault;

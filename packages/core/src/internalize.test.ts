@@ -4,10 +4,9 @@ import { processSources, recallAsOf, timeline } from './index.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  Vault, consolidate, internalize, parseGeminiActivity, htmlToText, planInternalize, triageSource,
-  type Item, type LlmCall, type Turn,
-} from './index.js';
+import { Vault, internalize, planInternalize, type Item, type LlmCall, type Turn } from './index.js';
+import { parseGeminiActivity, htmlToText } from './exports.js';
+import { consolidate, triageSource } from './internalize.js';
 
 let root: string;
 let vault: Vault;

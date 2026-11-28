@@ -4,10 +4,9 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  Vault, jsonArrayElements, listZip, openZipEntry, parseChatGPT, parseClaudeExport, parseGenericChats, pipelineStatus, planChatImport, readAgentDocs,
-  processSources, readExport, runChatImport, type LlmCall,
-} from './index.js';
+import { Vault, pipelineStatus, planChatImport, readAgentDocs, processSources, runChatImport, type LlmCall } from './index.js';
+import { parseChatGPT, parseClaudeExport, parseGenericChats, readExport } from './exports.js';
+import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
 
 let root: string;
 let vault: Vault;

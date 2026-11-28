@@ -3,11 +3,10 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  EXTRACT_VERSION, OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, pendingCaptures, pipelineStatus, planBackfill,
-  spaceForCwd,
-  processSources, runBackfill, servedFilter, type ClientPolicy, type LlmCall, type Turn,
-} from './index.js';
+import { OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, pendingCaptures, pipelineStatus, planBackfill, processSources, runBackfill, type ClientPolicy, type LlmCall, type Turn } from './index.js';
+import { spaceForCwd } from './capture.js';
+import { servedFilter } from './compile.js';
+import { EXTRACT_VERSION } from './pipeline.js';
 
 let root: string;
 let home: string;

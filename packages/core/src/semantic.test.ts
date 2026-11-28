@@ -3,10 +3,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  Vault, VectorCache, createEmbedder, embedConfigFromEnv, embedText, ensureEmbedded, hybridRecall, loadEnvFile,
-  normalize, rememberSemantic, servedFilter, vectorCut, type ClientPolicy, type Embedder,
-} from './index.js';
+import { Vault, VectorCache, embedConfigFromEnv, ensureEmbedded, loadEnvFile, rememberSemantic, type ClientPolicy, type Embedder } from './index.js';
+import { servedFilter } from './compile.js';
+import { createEmbedder, normalize } from './lib/embedClient.js';
+import { embedText, hybridRecall, vectorCut } from './semantic.js';
 
 /**
  * A deterministic stand-in for a real embedding model: each "concept" is one

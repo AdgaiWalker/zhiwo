@@ -2,10 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  Vault, compileSession, extract, importDrafts, permissionsOf, resolvePermissions, scanMemoryText, servedFilter,
-  type ClientPolicy, type LlmCall,
-} from './index.js';
+import { Vault, compileSession, extract, importDrafts, permissionsOf, scanMemoryText, type ClientPolicy, type LlmCall } from './index.js';
+import { servedFilter } from './compile.js';
+import { resolvePermissions } from './guard.js';
 
 let root: string;
 let vault: Vault;

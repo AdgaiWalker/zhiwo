@@ -2,10 +2,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  DOC_MAX_CHARS, Vault, appliesIn, buildQuery, estimateTokens, compileContext, compileMe, compileSession, confidence, deliver, parseItem,
-  serializeItem, servedFilter, slugFromRemote, spaceOfPath, standing, stripPrivate, type ClientPolicy, type Item,
-} from './index.js';
+import { Vault, compileContext, compileMe, compileSession, confidence, deliver, standing, type ClientPolicy, type Item } from './index.js';
+import { servedFilter } from './compile.js';
+import { estimateTokens } from './delivery.js';
+import { buildQuery, spaceOfPath } from './index-db.js';
+import { appliesIn } from './lifecycle.js';
+import { parseItem, serializeItem } from './markdown.js';
+import { slugFromRemote } from './project.js';
+import { DOC_MAX_CHARS, stripPrivate } from './vault.js';
 
 let root: string;
 let vault: Vault;

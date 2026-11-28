@@ -327,6 +327,30 @@ describe('module interfaces stay as small as their users need', () => {
   });
 });
 
+describe('the public surface of @zhiwo/core', () => {
+  const index = parse('packages/core/src/index.ts');
+
+  it('is an explicit list: no `export *` of values', () => {
+    const stars = index.statements.filter((st) => ts.isExportDeclaration(st) && !st.isTypeOnly && !st.exportClause);
+    expect(stars.map((st) => st.getText())).toEqual([]);
+  });
+
+  it('lists a function, constant or class only while another package or a script uses it', () => {
+    /** Public on purpose although nothing in this repo calls it yet. An entry needs a reason. */
+    const ALLOWED = new Set<string>([]);
+    const listed = index.statements.flatMap((st) => (
+      ts.isExportDeclaration(st) && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)
+        ? st.exportClause.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text) : []));
+    expect(listed.length).toBeGreaterThan(50);
+    const consumers = [
+      ...(['server', 'cli', 'dsh-plugin'] as const).flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
+        .filter((f) => /\.(ts|mts|cts|tsx)$/.test(f)).map((f) => posix(join('packages', pkg, 'src', f)))),
+      ...readdirSync(join(ROOT, 'scripts'), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => `scripts/${e.name}`),
+    ].map(identifiers);
+    expect(listed.filter((name) => !ALLOWED.has(name) && !consumers.some((ids) => ids.has(name)))).toEqual([]);
+  });
+});
+
 describe('documentation is the contract', () => {
   const reference = read('docs/reference.md');
 

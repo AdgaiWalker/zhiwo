@@ -2,10 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  Vault, deliver, readReceipts, readsByClient, recallAsOf, searchSources, servedFilter, timeline,
-  type ClientPolicy, type Turn,
-} from './index.js';
+import { Vault, deliver, readReceipts, readsByClient, recallAsOf, searchSources, timeline, type ClientPolicy, type Turn } from './index.js';
+import { servedFilter } from './compile.js';
 
 let root: string;
 let vault: Vault;

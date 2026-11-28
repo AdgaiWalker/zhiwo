@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { EntityStore, Vault, entityNeighbours, entityPage, mentions, suggestEntities, writeEntityPage, type LlmCall } from './index.js';
+import { EntityStore, Vault, entityPage, suggestEntities, writeEntityPage, type LlmCall } from './index.js';
+import { entityNeighbours, mentions } from './entities.js';
 
 let root: string;
 let vault: Vault;

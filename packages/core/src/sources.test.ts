@@ -2,10 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  SourceStore, cleanUserText, findTranscripts, parseClaudeCode, parseCodex, parseSource, redact, renderForExtraction,
-  serializeSource, windowsOf, type SourceInput, type Turn,
-} from './index.js';
+import { redact, type SourceInput, type Turn } from './index.js';
+import { SourceStore, parseSource, renderForExtraction, serializeSource, windowsOf } from './sources.js';
+import { cleanUserText, findTranscripts, parseClaudeCode, parseCodex } from './transcripts.js';
 
 let root: string;
 let store: SourceStore;
