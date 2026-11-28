@@ -1,0 +1,68 @@
+/// <reference types="vitest" />
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createPlugin, type DshContext } from './index.js';
+
+let home: string;
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'zhiwo-dsh-')); });
+afterEach(() => { rmSync(home, { recursive: true, force: true }); });
+
+/** Just enough of dsh: an event bus and the system-prompt service. */
+function fakeDsh() {
+  const listeners = new Map<string, ((...a: any[]) => unknown)[]>();
+  const contexts: { name: string; text: (a: any) => string }[] = [];
+  const ctx: DshContext = {
+    on: (e, l) => { listeners.set(e, [...(listeners.get(e) ?? []), l]); },
+    systemPrompt: { context: (spec) => { contexts.push(spec); } },
+  };
+  const emit = async (e: string, ...a: any[]) => { for (const l of listeners.get(e) ?? []) await l(...a); };
+  return { ctx, emit, contexts };
+}
+
+describe('dsh plugin', () => {
+  it('contributes the session context and captures only the human and the final reply, then queues each turn', async () => {
+    const calls: { args: string[]; stdin: string }[] = [];
+    const plugin = createPlugin({
+      home, now: () => 1_764_300_000_000,
+      run: async (args, stdin) => {
+        calls.push({ args, stdin });
+        return args[1] === 'session-start' ? JSON.stringify({ hookSpecificOutput: { additionalContext: '<zhiwo>回答先给结论</zhiwo>' } }) : '';
+      },
+    });
+    const { ctx, emit, contexts } = fakeDsh();
+    plugin(ctx);
+    const session = { id: 'sess/1', header: { cwd: '/work/app' } };
+    await emit('agent/created', { agent: { id: 'a1', session }, source: 'startup' });
+    expect(calls[0]).toMatchObject({ args: ['hook', 'session-start', '--client', 'dsh'] });
+    expect(JSON.parse(calls[0]!.stdin)).toEqual({ cwd: '/work/app' });
+    expect(contexts[0]!.text({ session })).toBe('<zhiwo>回答先给结论</zhiwo>');
+
+    await emit('session/event', session, { type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '以后都用 Go 写后端' }] } });
+    await emit('session/event', session, { type: 'user/message', time: 2, data: { source: { kind: 'hooks-claude-code' }, content: [{ type: 'text', text: '注入的上下文' }] } });
+    await emit('session/event', session, { type: 'assistant/message', time: 3, data: { message: { content: [{ type: 'text', text: '我先看看' }] } } });
+    await emit('session/event', session, { type: 'tool/call', time: 4, data: { name: 'shell' } });
+    await emit('session/event', session, { type: 'assistant/message', time: 5, data: { message: { content: [{ type: 'text', text: '好的，用 Go。' }] } } });
+    await emit('session/event', session, { type: 'turn/end', time: 6, data: { turn: 1, reason: 'done' } });
+
+    const file = join(home, '.zhiwo', 'transcripts', 'dsh', 'sess-1.jsonl');
+    const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(lines.map((l) => [l.role, l.text])).toEqual([['user', '以后都用 Go 写后端'], ['assistant', '好的，用 Go。']]);
+    const queued = calls.find((c) => c.args[1] === 'capture')!;
+    expect(queued.args).toEqual(['hook', 'capture', '--client', 'dsh']);
+    expect(JSON.parse(queued.stdin)).toMatchObject({ session_id: 'sess/1', transcript_path: file, hook_event_name: 'Stop', cwd: '/work/app' });
+
+    await emit('session/disposed', session);
+    expect(JSON.parse(calls.at(-1)!.stdin).hook_event_name).toBe('SessionEnd');
+  });
+
+  it('a failing zhiwo never breaks the harness', async () => {
+    const plugin = createPlugin({ home: '/nonexistent/\0bad', now: () => 0, run: async () => 'not json' });
+    const { ctx, emit, contexts } = fakeDsh();
+    plugin(ctx);
+    await emit('agent/created', { agent: { id: 'a', session: { id: 's' } } });
+    expect(contexts[0]!.text({})).toBe('');
+    await expect(emit('session/event', { id: 's' }, { type: 'user/message', data: { source: { kind: 'user' }, content: 'hi' } })).resolves.toBeUndefined();
+  });
+});

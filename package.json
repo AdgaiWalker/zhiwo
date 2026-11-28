@@ -9,7 +9,7 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsc -b packages/cli",
+    "build": "tsc -b packages/cli packages/dsh-plugin",
     "typecheck": "tsc -b packages/cli",
     "test": "vitest run",
     "zhiwo": "node packages/cli/dist/bin.js",

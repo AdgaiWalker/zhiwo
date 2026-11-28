@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
  * only our own `zhiwo` entries are added or replaced.
  */
 
-export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli'] as const;
+export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'dsh'] as const;
 export type Target = (typeof TARGETS)[number];
 
 export interface Launch {
@@ -25,6 +25,8 @@ export interface Change { file: string; action: string; preview?: string }
 
 export interface ConnectOptions {
   dryRun?: boolean;
+  /** Absolute path of the built @zhiwo/dsh-plugin entry. */
+  dshPluginPath?: string;
   /** Runs the `claude` CLI; injectable so tests never shell out. Throws if unavailable. */
   runClaude?: (args: string[]) => void;
 }
@@ -186,6 +188,49 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
   return [{ file, action: 'set mcpServers.zhiwo, SessionStart hook and capture hooks (AfterAgent, PreCompress, SessionEnd); /hooks in Gemini CLI lists them' }];
 }
 
+/**
+ * DeepSeek Harness: the native plugin (@zhiwo/dsh-plugin: context + capture)
+ * and the MCP client row for the tools, in `$DSH_HOME/cordis.patch.yml` — the
+ * user-level patch layer every profile loads. Our rows sit between marker
+ * comments and are replaced as a block; nothing else in the file is touched.
+ * The plugin's settings go to `$DSH_HOME/zhiwo.json`.
+ */
+const DSH_BEGIN = '# zhiwo:begin — written by `zhiwo connect dsh`; edit outside these markers';
+const DSH_END = '# zhiwo:end';
+
+function connectDsh(l: Launch, dryRun: boolean, pluginPath: string): Change[] {
+  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
+  const patch = join(dshHome, 'cordis.patch.yml');
+  const existing = existsSync(patch) ? readFileSync(patch, 'utf8') : '';
+  const without = existing.replace(new RegExp(`\\n?${DSH_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${DSH_END}\\n?`), '\n').trimEnd();
+  if (without.trim() && !/^\s*-/m.test(without.replace(/^\s*#.*$/gm, '').trim().split('\n')[0] ?? '')) {
+    throw new Error(`${patch} is not a list of patch operations; add the zhiwo rows by hand (nothing was changed).`);
+  }
+  const q = (s: string) => JSON.stringify(s);
+  const block = [
+    DSH_BEGIN,
+    '- insert:',
+    `    - id: zhiwo`,
+    `      name: ${q(pluginPath)}`,
+    `    - id: zhiwo-mcp`,
+    `      name: "@deepseek-ai/dsh-mcp-client"`,
+    '      config:',
+    '        serverName: zhiwo',
+    '        transport: stdio',
+    `        command: ${q(l.node)}`,
+    `        args: [${args(l, 'mcp', '--client', 'dsh').map(q).join(', ')}]`,
+    DSH_END,
+  ].join('\n');
+  const text = `${without ? `${without}\n\n` : ''}${block}\n`;
+  backupAndWrite(patch, text, dryRun);
+  const settings = join(dshHome, 'zhiwo.json');
+  backupAndWrite(settings, `${JSON.stringify({ home: l.home, bin: l.bin, node: l.node }, null, 2)}\n`, dryRun);
+  return [
+    { file: patch, action: 'added the zhiwo plugin (context + capture) and the zhiwo MCP server; restart dsh', preview: dryRun ? block : undefined },
+    { file: settings, action: 'plugin settings (vault and zhiwo command)' },
+  ];
+}
+
 export function connect(target: Target, launch: Launch, opts: ConnectOptions = {}): Change[] {
   const dryRun = Boolean(opts.dryRun);
   switch (target) {
@@ -193,6 +238,7 @@ export function connect(target: Target, launch: Launch, opts: ConnectOptions = {
     case 'codex': return connectCodex(launch, dryRun);
     case 'cursor': return connectCursor(launch, dryRun);
     case 'gemini-cli': return connectGemini(launch, dryRun);
+    case 'dsh': return connectDsh(launch, dryRun, opts.dshPluginPath ?? '');
     default: throw new Error(`unknown target ${String(target)}`);
   }
 }

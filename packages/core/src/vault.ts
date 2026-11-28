@@ -143,7 +143,7 @@ export function stripPrivate(text: string): string {
 
 const GITIGNORE_LINES = [
   '.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/ops.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/*.lock',
-  '.zhiwo/queue/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/',
+  '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/',
 ];
 
 /** Ceiling on what me.md / now.md contribute to a session. */

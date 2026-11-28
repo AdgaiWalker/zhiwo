@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "@zhiwo/core": "0.1.0",
-    "@zhiwo/server": "0.1.0"
+    "@zhiwo/server": "0.1.0",
+    "@zhiwo/dsh-plugin": "0.1.0"
   },
   "bin": {
     "zhiwo": "./dist/bin.js"

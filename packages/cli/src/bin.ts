@@ -189,15 +189,21 @@ async function main(argv: string[]): Promise<void> {
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
       // `all` = the tools installed here; Gemini CLI only when it has a config directory.
       const wanted = rest.includes('all')
-        ? TARGETS.filter((t) => t !== 'gemini-cli' || existsSync(join(homedir(), '.gemini')))
+        ? TARGETS.filter((t) => (t !== 'gemini-cli' || existsSync(join(homedir(), '.gemini')))
+          && (t !== 'dsh' || existsSync(process.env.DSH_HOME || join(homedir(), '.dsh'))))
         : rest;
+      // The dsh plugin ships next to this CLI (workspace) or as an installed package.
+      const dshPluginPath = (() => {
+        try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }
+      })();
       if (!wanted.length) fail(`指定要接入的工具：${TARGETS.join(' | ')} | all`);
       const bin = realpathSync(fileURLToPath(import.meta.url));
       const dryRun = Boolean(o['dry-run']);
       for (const t of wanted) {
         if (!(TARGETS as readonly string[]).includes(t)) fail(`不支持的工具：${t}`);
         console.log(`\n[${t}]${dryRun ? '（dry run，未写入）' : ''}`);
-        for (const c of connect(t as Target, { node: process.execPath, bin, home }, { dryRun })) {
+        if (t === 'dsh' && !dshPluginPath) fail('找不到 @zhiwo/dsh-plugin（npm i -g @zhiwo/dsh-plugin 后再试）');
+        for (const c of connect(t as Target, { node: process.execPath, bin, home }, { dryRun, dshPluginPath })) {
           console.log(`  ${c.file}: ${c.action}`);
           if (c.preview) console.log(`    ${c.preview}`);
         }

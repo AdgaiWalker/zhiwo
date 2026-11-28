@@ -226,11 +226,30 @@ export function parseGemini(path: string): ParsedSession {
   };
 }
 
-export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'gemini-cli'] as const;
+/** DeepSeek Harness, via @zhiwo/dsh-plugin: JSON lines of `{ role, text, at }` the plugin writes itself. */
+export function parseDsh(path: string): ParsedSession {
+  const turns: Turn[] = [];
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let o: { role?: string; text?: string; at?: string };
+    try { o = JSON.parse(line); } catch { continue; }
+    if (typeof o.text !== 'string' || !o.text.trim()) continue;
+    if (o.role === 'user') for (const t of cleanUserText(o.text)) push(turns, { ...t, ...(o.at ? { at: o.at } : {}) });
+    else if (o.role === 'assistant') push(turns, { role: 'assistant', text: o.text.trim(), ...(o.at ? { at: o.at } : {}) });
+  }
+  const mtime = new Date(statSync(path).mtimeMs).toISOString();
+  return {
+    sessionId: basename(path).replace(/\.jsonl$/, ''),
+    startedAt: turns[0]?.at ?? mtime, updatedAt: turns.at(-1)?.at ?? mtime, turns,
+  };
+}
+
+export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'gemini-cli', 'dsh'] as const;
 export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
 
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
   if (client === 'gemini-cli') return Promise.resolve(parseGemini(path));
+  if (client === 'dsh') return Promise.resolve(parseDsh(path));
   return client === 'codex' ? parseCodex(path) : parseClaudeCode(path);
 }
 
@@ -256,6 +275,8 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       try { files = readdirSync(join(base, d)); } catch { continue; }
       for (const f of files) if (f.endsWith('.jsonl')) add(join(base, d, f));
     }
+  } else if (client === 'dsh') {
+    return out; // its transcripts live in the vault and are queued by the plugin itself
   } else if (client === 'gemini-cli') {
     const base = join(home, '.gemini', 'tmp');
     let dirs: string[] = [];

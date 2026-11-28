@@ -105,6 +105,25 @@ describe('connect', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).hooks.SessionEnd).toHaveLength(1);
   });
 
+  it('dsh: our rows go between markers in the user patch layer, replaced as a block, the rest untouched', () => {
+    const dshHome = join(home, '.dsh');
+    mkdirSync(dshHome, { recursive: true });
+    process.env.DSH_HOME = dshHome;
+    try {
+      writeFileSync(join(dshHome, 'cordis.patch.yml'), '# my own\n- insert:\n    - id: other\n      name: other-plugin\n');
+      connect('dsh', launch(), { dshPluginPath: '/opt/zhiwo/dsh-plugin/dist/index.js' });
+      connect('dsh', launch(), { dshPluginPath: '/opt/zhiwo/dsh-plugin/dist/index.js' });
+      const text = readFileSync(join(dshHome, 'cordis.patch.yml'), 'utf8');
+      expect(text).toContain('id: other');
+      expect(text.match(/zhiwo:begin/g)).toHaveLength(1);
+      expect(text).toContain('name: "/opt/zhiwo/dsh-plugin/dist/index.js"');
+      expect(text).toContain('"@deepseek-ai/dsh-mcp-client"');
+      expect(JSON.parse(readFileSync(join(dshHome, 'zhiwo.json'), 'utf8'))).toMatchObject({ bin: '/opt/zhiwo/bin.js' });
+      writeFileSync(join(dshHome, 'cordis.patch.yml'), 'plugins:\n  a: 1\n');
+      expect(() => connect('dsh', launch(), { dshPluginPath: '/x.js' })).toThrow(/not a list/);
+    } finally { delete process.env.DSH_HOME; }
+  });
+
   it('refuses to touch invalid JSON', () => {
     writeFileSync(join(home, '.cursor', 'mcp.json'), '{ broken');
     expect(() => connect('cursor', launch())).toThrow(/not valid JSON/);
@@ -357,6 +376,22 @@ describe('session capture end to end', () => {
     expect(shown).toContain('好的，用 Go。');
     expect(shown).not.toContain('想想');
     expect(shown).not.toContain('tool ran');
+  });
+
+  it('dsh: the plugin’s transcript goes through the same hook → queue → sources path', () => {
+    const dir = join(vault, '.zhiwo', 'transcripts', 'dsh');
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, 'sess-9.jsonl');
+    writeFileSync(f, [
+      JSON.stringify({ role: 'user', text: '我们用 Rust 写这个服务', at: '2026-11-28T10:00:00Z' }),
+      JSON.stringify({ role: 'assistant', text: '好的', at: '2026-11-28T10:00:05Z' }),
+    ].join('\n'));
+    execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'dsh', '--home', vault], {
+      encoding: 'utf8', env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' }, cwd: tmp,
+      input: JSON.stringify({ session_id: 'sess/9', transcript_path: f, cwd: tmp, hook_event_name: 'Stop' }),
+    });
+    run(['process']);
+    expect(run(['sources', 'show', 'dsh:sess-9'])).toContain('[你] 我们用 Rust 写这个服务');
   });
 
   it('capture can be switched off', () => {
