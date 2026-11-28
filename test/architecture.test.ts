@@ -8,18 +8,20 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, normalize, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
 /** Repo-relative paths always use `/`, whatever the platform. */
 const posix = (p: string) => p.split(sep).join('/');
+const parse = (p: string) => ts.createSourceFile(p, read(p), ts.ScriptTarget.Latest, true);
 
 /** Non-test source files of a package, relative to the repo root. */
 function sources(pkg: string): string[] {
   const dir = join(ROOT, 'packages', pkg, 'src');
   return (readdirSync(dir, { recursive: true }) as string[])
-    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'))
+    .filter((f) => /\.(ts|mts|cts|tsx)$/.test(f) && !/\.test\.\w+$/.test(f) && !f.endsWith('.d.ts'))
     .map((f) => posix(join('packages', pkg, 'src', f)));
 }
 
@@ -27,15 +29,28 @@ const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin'] as const;
 const ALL = PACKAGES.flatMap(sources);
 
 /**
- * Every module specifier a file names: `from '…'`, bare `import '…'`, dynamic
- * `import(…)`, `require(…)`, `import.meta.resolve(…)` — any quote style, type-only
- * included. Deliberately loose: a specifier inside a comment counts too, which can only
- * make a check stricter.
+ * Every module specifier a file names, read from the syntax tree (so prose in a
+ * comment or a string is not an import): `import`/`export … from`, dynamic
+ * `import()`, `import('…').Type`, `require()`, `import.meta.resolve()`.
  */
 function imports(file: string): string[] {
-  const q = '[\'"`]';
-  const re = new RegExp(`\\bfrom\\s*${q}([^'"\`\\n]+)${q}|\\bimport\\s*${q}([^'"\`\\n]+)${q}|\\b(?:import|require|resolve)\\(\\s*${q}([^'"\`\\n]+)${q}`, 'g');
-  return [...read(file).matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]!);
+  const out: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteralLike(n.moduleSpecifier)) {
+      out.push(n.moduleSpecifier.text);
+    } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteralLike(n.argument.literal)) {
+      out.push(n.argument.literal.text);
+    } else if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) {
+      const callee = n.expression;
+      const dynamicImport = callee.kind === ts.SyntaxKind.ImportKeyword;
+      const require_ = ts.isIdentifier(callee) && callee.text === 'require';
+      const metaResolve = ts.isPropertyAccessExpression(callee) && callee.name.text === 'resolve' && ts.isMetaProperty(callee.expression);
+      if (dynamicImport || require_ || metaResolve) out.push(n.arguments[0].text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(parse(file));
+  return out;
 }
 const resolveRelative = (from: string, spec: string) => posix(normalize(join(dirname(from), spec))).replace(/\.js$/, '.ts');
 
@@ -43,14 +58,24 @@ describe('package layering', () => {
   /** What each package may import from the workspace. Dependencies point one way: cli → server → core. */
   const MAY_USE: Record<string, string[]> = {
     core: [],
-    server: ['@zhiwo/core'],
-    cli: ['@zhiwo/core', '@zhiwo/server', '@zhiwo/dsh-plugin'],
-    'dsh-plugin': [], // runs inside another tool's process: no dependencies at all
+    server: ['core'],
+    cli: ['core', 'server', 'dsh-plugin'],
+    'dsh-plugin': [], // runs inside another tool's process and talks to `zhiwo` as a subprocess
   };
+  /** npm name → package directory, from the package.json files (the CLI's name is plain `zhiwo`). */
+  const NAME = new Map(PACKAGES.map((pkg) => [JSON.parse(read(`packages/${pkg}/package.json`)).name as string, pkg] as const));
+  const workspaceTarget = (spec: string) => [...NAME].find(([name]) => spec === name || spec.startsWith(`${name}/`))?.[1];
 
   it.each(PACKAGES)('%s imports only the workspace packages it is allowed to', (pkg) => {
     const bad = sources(pkg).flatMap((f) => imports(f)
-      .filter((s) => s.startsWith('@zhiwo/') && !MAY_USE[pkg]!.includes(s))
+      .filter((s) => { const to = workspaceTarget(s); return to !== undefined && !MAY_USE[pkg]!.includes(to); })
+      .map((s) => `${f} → ${s}`));
+    expect(bad).toEqual([]);
+  });
+
+  it('workspace packages are imported by name only, never by a path inside them', () => {
+    const bad = ALL.flatMap((f) => imports(f)
+      .filter((s) => workspaceTarget(s) !== undefined && !NAME.has(s))
       .map((s) => `${f} → ${s}`));
     expect(bad).toEqual([]);
   });
@@ -164,12 +189,26 @@ describe('the CLI', async () => {
   });
 
   it('bin.ts dispatches every command group', () => {
-    const bin = read('packages/cli/src/bin.ts');
-    const spread = /const COMMANDS[^=]*=\s*\{([^}]*)\}/.exec(bin)?.[1] ?? '';
+    const bin = parse('packages/cli/src/bin.ts');
+    /** `import { commands as X } from './commands/<file>.js'` → file → X */
+    const imported = new Map<string, string>();
+    /** Names spread into the object literal that initialises `COMMANDS`. */
+    const spread = new Set<string>();
+    const visit = (n: ts.Node): void => {
+      if (ts.isImportDeclaration(n) && ts.isStringLiteralLike(n.moduleSpecifier) && n.importClause?.namedBindings && ts.isNamedImports(n.importClause.namedBindings)) {
+        const local = n.importClause.namedBindings.elements.find((e) => (e.propertyName ?? e.name).text === 'commands')?.name.text;
+        if (local) imported.set(resolveRelative('packages/cli/src/bin.ts', n.moduleSpecifier.text), local);
+      }
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'COMMANDS' && n.initializer && ts.isObjectLiteralExpression(n.initializer)) {
+        for (const p of n.initializer.properties) if (ts.isSpreadAssignment(p) && ts.isIdentifier(p.expression)) spread.add(p.expression.text);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(bin);
     for (const { file } of groups) {
-      const local = new RegExp(`import \\{ commands as (\\w+) \\} from './commands/${file.split('/').pop()!.replace(/\.ts$/, '.js')}'`).exec(bin)?.[1];
+      const local = imported.get(file);
       expect(local, `${file} is not imported by bin.ts`).toBeTruthy();
-      expect(spread, `${file} is not spread into COMMANDS`).toMatch(new RegExp(`\\.\\.\\.${local}\\b`));
+      expect(spread.has(local!), `${file} is not spread into COMMANDS`).toBe(true);
     }
   });
 
@@ -189,6 +228,50 @@ describe('the CLI', async () => {
       .filter((s) => s.startsWith('.') && resolveRelative(f, s).includes('/commands/'))
       .map((s) => `${f} → ${s}`));
     expect(bad).toEqual([]);
+  });
+});
+
+/** Names of the functions, constants and classes a file exports (not its types). */
+function exportedValues(file: string): string[] {
+  const exported = (n: ts.Node) => ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+  return parse(file).statements.flatMap((st) => {
+    if (!exported(st)) return [];
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) return [st.name.text];
+    if (ts.isVariableStatement(st)) return st.declarationList.declarations.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : []));
+    return [];
+  });
+}
+
+describe('module interfaces stay as small as their users need', () => {
+  it('no function, constant or class is exported without a user in another file', () => {
+    /**
+     * `export` is a promise to other modules. A helper only its own file uses is an
+     * implementation detail: leave it unexported, so it can change freely. (Types are exempt — a
+     * function's option and result types are part of its signature. `lib/` is ported code, kept as is.)
+     * An entry here needs a reason.
+     */
+    const ALLOWED = new Set<string>([
+      // The work half of FACETS; exported next to SELF_FACETS so the pair stays together.
+      'packages/core/src/types.ts: WORK_KINDS',
+      // One of the per-tool session parsers; its siblings parseClaudeCode / parseCodex are tested directly, and
+      // a direct test for this one exists in work not merged yet. Drop this entry when that lands.
+      'packages/core/src/transcripts.ts: parseGemini',
+      // Part of @zhiwo/server's documented interface (packages/server/README.md).
+      'packages/server/src/mcp.ts: SERVER_INSTRUCTIONS',
+    ]);
+    const everything = [
+      ...ALL,
+      ...PACKAGES.flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
+        .filter((f) => f.endsWith('.test.ts')).map((f) => posix(join('packages', pkg, 'src', f)))),
+      ...readdirSync(join(ROOT, 'scripts')).map((f) => `scripts/${f}`),
+    ].map((f) => ({ f, text: read(f) }));
+    const orphans = ALL
+      .filter((f) => !f.endsWith('/index.ts') && !f.includes('/lib/'))
+      .flatMap((f) => exportedValues(f).map((name) => ({ f, name })))
+      .filter(({ f, name }) => !everything.some((o) => o.f !== f && new RegExp(`\\b${name}\\b`).test(o.text)))
+      .map(({ f, name }) => `${f}: ${name}`)
+      .filter((x) => !ALLOWED.has(x));
+    expect(orphans).toEqual([]);
   });
 });
 

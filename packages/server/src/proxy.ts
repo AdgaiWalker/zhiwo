@@ -58,7 +58,7 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 /** Text of a message's content: a string, or the text parts of a content array. */
-export function contentText(content: unknown): string {
+function contentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content.map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string'
@@ -68,7 +68,7 @@ export function contentText(content: unknown): string {
 }
 
 /** The user and assistant turns of a request (system and tool messages are left out). */
-export function requestTurns(body: Record<string, any>): Turn[] {
+function requestTurns(body: Record<string, any>): Turn[] {
   const turns: Turn[] = [];
   for (const m of Array.isArray(body.messages) ? body.messages : []) {
     if (m?.role !== 'user' && m?.role !== 'assistant') continue;
@@ -79,7 +79,7 @@ export function requestTurns(body: Record<string, any>): Turn[] {
 }
 
 /** The assistant's reply from a complete (non-streamed) response body. */
-export function replyText(kind: Kind, json: Record<string, any>): string {
+function replyText(kind: Kind, json: Record<string, any>): string {
   if (kind === 'openai') return contentText(json?.choices?.[0]?.message?.content).trim();
   return contentText(json?.content).trim();
 }

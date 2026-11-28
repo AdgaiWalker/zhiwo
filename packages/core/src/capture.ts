@@ -33,7 +33,7 @@ export interface CaptureRequest {
 }
 
 /** After this many failures a request moves to `queue/failed/` and is logged. */
-export const MAX_CAPTURE_ATTEMPTS = 3;
+const MAX_CAPTURE_ATTEMPTS = 3;
 
 export function failedCaptures(root: string): string[] {
   try {

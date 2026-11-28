@@ -31,7 +31,7 @@ import { statePath } from './layout.js';
 
 const require = createRequire(import.meta.url);
 /** Up to this many neighbours per query (sqlite-vec's own limit). */
-export const VEC_MAX_K = 4096;
+const VEC_MAX_K = 4096;
 
 /** Load sqlite-vec into a database if it is installed and allowed. Never throws. */
 function loadVec(db: DatabaseSync): boolean {

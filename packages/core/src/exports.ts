@@ -36,7 +36,7 @@ import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
 export type ExportFormat = 'chatgpt' | 'claude' | 'gemini' | 'generic';
 
 /** Source client names for imported web chats. */
-export const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini', generic: 'imported' };
+const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini', generic: 'imported' };
 
 export interface ExportedConversation {
   format: ExportFormat;
@@ -63,7 +63,7 @@ function push(turns: Turn[], t: Turn): void {
   else turns.push({ ...t, text });
 }
 
-export function detectFormat(conversation: unknown): ExportFormat | null {
+function detectFormat(conversation: unknown): ExportFormat | null {
   if (!conversation || typeof conversation !== 'object') return null;
   const c = conversation as Record<string, unknown>;
   if (c.mapping && typeof c.mapping === 'object') return 'chatgpt';
@@ -161,7 +161,7 @@ const GEMINI_GAP_MS = 30 * 60_000;
 const GEMINI_PROMPT_PREFIX = /^(Prompted|Asked|Said|Searched for|已提示|已询问|提问了|已发送提示|已发送|询问了|プロンプト|질문)\s*[:：]?\s*/i;
 
 /** Whether one Takeout activity entry is a Gemini prompt. */
-export function isGeminiActivity(raw: unknown): boolean {
+function isGeminiActivity(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false;
   const a = raw as Record<string, unknown>;
   const products = Array.isArray(a.products) ? a.products.map(String) : [];
@@ -194,7 +194,7 @@ export interface GeminiPrompt { at: string; prompt: string; answer: string }
  * ("Gave feedback", "Used …"): a prompt is an entry with a known "Prompted"
  * prefix or one that carries an answer.
  */
-export function geminiPrompt(raw: unknown): GeminiPrompt | null {
+function geminiPrompt(raw: unknown): GeminiPrompt | null {
   if (!isGeminiActivity(raw)) return null;
   const a = raw as Record<string, any>;
   const title = String(a.title);

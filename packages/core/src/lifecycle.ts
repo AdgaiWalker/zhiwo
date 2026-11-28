@@ -12,7 +12,7 @@ import type { Basis, Facet, Item, Kind, Stability, Status } from './types.js';
 const DAY = 86_400_000;
 
 /** Half-life of belief without fresh evidence, per stability class. */
-export const HALF_LIFE_DAYS: Record<Stability, number> = {
+const HALF_LIFE_DAYS: Record<Stability, number> = {
   permanent: Infinity,
   slow: 730,
   medium: 180,
@@ -27,7 +27,7 @@ const BASIS_PRIOR: Record<Basis, number> = {
 };
 
 /** A record below this effective confidence is `fading`. */
-export const FADING_BELOW = 0.35;
+const FADING_BELOW = 0.35;
 
 /** Independent evidence needed before an observation/inference is believed. */
 export const PROMOTE_AT_EVIDENCE = 2;
@@ -58,10 +58,10 @@ export function initialStatus(basis: Basis, evidenceCount: number): Status {
  * (`item:`) and synthetic ones (`consolidate:`) are links, not conversations.
  */
 export const TRAIT_MIN_CONVERSATIONS = 3;
-export const TRAIT_MIN_MONTHS = 2;
+const TRAIT_MIN_MONTHS = 2;
 const LINK_REF = /^(item|consolidate):/;
 
-export function traitSpread(item: Pick<Item, 'evidence' | 'created'>): { conversations: number; months: number } {
+function traitSpread(item: Pick<Item, 'evidence' | 'created'>): { conversations: number; months: number } {
   const refs = new Set<string>();
   const months = new Set<string>();
   for (const e of item.evidence) {
@@ -87,7 +87,7 @@ export function independentEvidence(item: Pick<Item, 'evidence'>): number {
 }
 
 /** The most recent moment the record was supported. */
-export function lastSupportedAt(item: Item): number {
+function lastSupportedAt(item: Item): number {
   const times = [item.confirmedAt, item.created, ...item.evidence.map((e) => e.at)]
     .filter((t): t is string => !!t)
     .map((t) => Date.parse(t))

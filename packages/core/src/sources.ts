@@ -22,7 +22,7 @@ import { writeLockPath } from './layout.js';
  * turn: submitting a longer version of the same conversation adds its tail.
  */
 
-export const TURN_ROLES = ['user', 'assistant', 'pasted'] as const;
+const TURN_ROLES = ['user', 'assistant', 'pasted'] as const;
 export type TurnRole = (typeof TURN_ROLES)[number];
 
 export interface Turn {

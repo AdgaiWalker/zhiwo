@@ -227,7 +227,7 @@ export function parseGemini(path: string): ParsedSession {
 }
 
 /** DeepSeek Harness, via @zhiwo/dsh-plugin: JSON lines of `{ role, text, at }` the plugin writes itself. */
-export function parseDsh(path: string): ParsedSession {
+function parseDsh(path: string): ParsedSession {
   const turns: Turn[] = [];
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim()) continue;

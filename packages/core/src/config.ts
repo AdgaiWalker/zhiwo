@@ -18,7 +18,7 @@ export interface CaptureConfig {
   excludeProjects: string[];
 }
 
-export const DEFAULT_CAPTURE: CaptureConfig = { enabled: true, excludeProjects: [] };
+const DEFAULT_CAPTURE: CaptureConfig = { enabled: true, excludeProjects: [] };
 
 export interface VaultConfig {
   version: 1;

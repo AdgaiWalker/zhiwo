@@ -175,7 +175,7 @@ export type ExportKind = 'user-md' | 'soul-md' | 'instructions';
 const EXPORT_KINDS: ExportKind[] = ['user-md', 'soul-md', 'instructions'];
 
 /** The text of one static export, for `client`'s view of the vault. */
-export function renderExport(vault: Vault, kind: ExportKind, client: string, opts: { limit?: number; receipt?: boolean } = {}): string {
+function renderExport(vault: Vault, kind: ExportKind, client: string, opts: { limit?: number; receipt?: boolean } = {}): string {
   const receipt = opts.receipt ?? true;
   if (kind === 'user-md') return `# 关于我\n\n${profileText(vault, client, 4000, receipt) || '（还没有内容。）'}\n`;
   if (kind === 'soul-md') {

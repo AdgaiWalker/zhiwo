@@ -20,7 +20,7 @@ const SECRET_WORDS = new Set([
 const KEY_PREFIXES = new Set(['api', 'access', 'private', 'secret', 'signing', 'encryption', 'session', 'master', 'client']);
 
 /** Whether an identifier names a secret, judged by its segments (snake, kebab, dotted, camel). */
-export function secretName(name: string): boolean {
+function secretName(name: string): boolean {
   const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]+/).filter(Boolean);
   for (let i = 0; i < parts.length; i += 1) {
     if (SECRET_WORDS.has(parts[i]!)) return true;

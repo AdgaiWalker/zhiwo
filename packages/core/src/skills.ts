@@ -48,7 +48,7 @@ export function nameSlug(name: string, fallback = 'x'): string {
 }
 
 /** `host: claude` covers claude-code and claude-ai; an exact name still matches only itself. */
-export function hostMatches(declared: string, client: string): boolean {
+function hostMatches(declared: string, client: string): boolean {
   const d = declared.trim().toLowerCase();
   const c = client.trim().toLowerCase();
   return d === c || c.startsWith(`${d}-`) || d.split('-')[0] === c.split('-')[0] && !d.includes('-');

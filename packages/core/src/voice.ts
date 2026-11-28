@@ -196,12 +196,6 @@ function voiceCards(vault: Vault): Item[] {
     .map((h) => h.item).filter((i) => i.tags.includes(CARD_TAG));
 }
 
-/** The card in force: the active one (newest if several), else the newest proposed one. */
-export function currentVoiceCard(vault: Vault): Item | null {
-  const cards = voiceCards(vault).sort((a, b) => b.created.localeCompare(a.created));
-  return cards.find((c) => c.status === 'active') ?? cards[0] ?? null;
-}
-
 /**
  * Write the card as a record: an observed trait whose evidence is the
  * conversations measured. A previous card becomes its past version.

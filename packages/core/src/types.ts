@@ -24,7 +24,7 @@ export const BASES = ['stated', 'corrected', 'observed', 'inferred'] as const;
 export type Basis = (typeof BASES)[number];
 
 /** How fast a record goes stale without fresh evidence. */
-export const STABILITIES = ['permanent', 'slow', 'medium', 'fast'] as const;
+const STABILITIES = ['permanent', 'slow', 'medium', 'fast'] as const;
 export type Stability = (typeof STABILITIES)[number];
 
 /**
@@ -45,7 +45,7 @@ export const SERVABLE: ReadonlySet<Visibility> = new Set(['agents', 'public']);
  * forgotten  — the user asked to forget it.
  * (`fading` is derived at read time from age and stability; it is not stored.)
  */
-export const STATUSES = ['hypothesis', 'active', 'superseded', 'retracted', 'forgotten'] as const;
+const STATUSES = ['hypothesis', 'active', 'superseded', 'retracted', 'forgotten'] as const;
 export type Status = (typeof STATUSES)[number];
 
 /** `personal`, `work`, or `projects/<slug>`. */

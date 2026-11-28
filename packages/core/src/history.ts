@@ -82,7 +82,7 @@ export interface Activity {
   security?: boolean;
 }
 
-export const SECURITY_ACTIONS: ReadonlySet<string> = new Set(['held', 'denied', 'trust', 'scan-hold']);
+const SECURITY_ACTIONS: ReadonlySet<string> = new Set(['held', 'denied', 'trust', 'scan-hold']);
 
 export function appendActivity(path: string, a: Omit<Activity, 'ts'> & { ts?: string }): void {
   const entry: Activity = {

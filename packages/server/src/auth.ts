@@ -17,11 +17,11 @@ import { statePath } from '@zhiwo/core';
  * token never grants more than `clients.<label>` in config allows.
  */
 
-export const ACCESS_TTL_S = 3600;
-export const REFRESH_TTL_S = 30 * 24 * 3600;
+const ACCESS_TTL_S = 3600;
+const REFRESH_TTL_S = 30 * 24 * 3600;
 const CODE_TTL_S = 300;
 
-export const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
+const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
 const newToken = (prefix: string) => `${prefix}${randomBytes(24).toString('base64url')}`;
 
 export interface TokenInfo {

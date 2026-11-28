@@ -80,6 +80,10 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
 | `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
 
+## 模块接口（测试守住）
+
+函数、常量、类只有在别的文件用到时才导出；只在本文件用的是实现细节，不加 `export`。类型不受此限（选项和结果类型是函数签名的一部分）。
+
 ## 文档就是契约（测试守住）
 
 - 每个 CLI 命令都在 `--help` 和 reference.md 里。

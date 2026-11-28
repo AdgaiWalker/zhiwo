@@ -138,7 +138,7 @@ function readState(vault: Vault): ConsolidateState {
 }
 
 /** Where a record's support came from: distinct conversations, and the months they span. */
-export function spreadOf(items: Item[]): { conversations: Set<string>; months: Set<string>; refs: Map<string, string> } {
+function spreadOf(items: Item[]): { conversations: Set<string>; months: Set<string>; refs: Map<string, string> } {
   const conversations = new Set<string>();
   const months = new Set<string>();
   const refs = new Map<string, string>(); // ref → latest time

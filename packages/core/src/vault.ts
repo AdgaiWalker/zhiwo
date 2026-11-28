@@ -176,7 +176,7 @@ function numbersInOrder(text: string): string[] {
 }
 
 /** How many number positions differ between two texts (a different count of numbers counts as all). */
-export function numbersThatDiffer(a: string, b: string): number {
+function numbersThatDiffer(a: string, b: string): number {
   const x = numbersInOrder(a);
   const y = numbersInOrder(b);
   if (x.length !== y.length) return Math.max(x.length, y.length);

@@ -33,7 +33,7 @@ import { statePath } from './layout.js';
 /** Characters per extraction window. */
 export const WINDOW_CHARS = 24_000;
 /** After this many failures in a row a source waits for `--retry`. */
-export const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 3;
 
 /** Changes whenever the extraction prompt or windowing changes. */
 export const EXTRACT_VERSION = contentHash(
@@ -46,9 +46,9 @@ export const EXTRACT_VERSION = contentHash(
  * records is ~1,400 tokens; output (thinking included) ran 470–4,100. Over the six
  * eval conversations the real total (16k) fell inside the estimated range (11k–32k).
  */
-export const PROMPT_OVERHEAD_TOKENS = 1_400;
-export const OUTPUT_TOKENS_LOW = 600;
-export const OUTPUT_TOKENS_HIGH = 4_000;
+const PROMPT_OVERHEAD_TOKENS = 1_400;
+const OUTPUT_TOKENS_LOW = 600;
+const OUTPUT_TOKENS_HIGH = 4_000;
 
 export function estimateWindowTokens(text: string): { input: number; low: number; high: number } {
   const input = estimateTokens(text) + PROMPT_OVERHEAD_TOKENS;

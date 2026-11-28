@@ -32,8 +32,8 @@ import type { Vault } from './vault.js';
  * user said something but cannot quote it is downgraded to an inference.
  */
 
-export const MAX_EXTRACTION_BATCH = 20;
-export const MAX_EXTRACTION_CHARS = 240_000;
+const MAX_EXTRACTION_BATCH = 20;
+const MAX_EXTRACTION_CHARS = 240_000;
 const MAX_CONTENT_CHARS = 600;
 const TITLE_CHARS = 120;
 const CONTRADICTION_CANDIDATES = 10;
