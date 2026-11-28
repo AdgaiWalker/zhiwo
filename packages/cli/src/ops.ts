@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
@@ -355,11 +354,6 @@ async function importAgentDocs(vault: Vault, docs: Awaited<ReturnType<typeof rea
       out(`  ${d.name === 'soul' ? 'Soul' : 'Identity'}.md：存进来源层 ${client}:${r.source.id}（只存不抽取；要用：zhiwo sources extract ${client}:${r.source.id}）`);
     }
   }
-}
-
-export function readStdinSync(): string {
-  if (process.stdin.isTTY) return '';
-  try { return readFileSync(0, 'utf8'); } catch { return ''; }
 }
 
 const TIER_NAME = { self: '关于你', work: '工作', task: '任务' } as const;
