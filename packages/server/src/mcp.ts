@@ -61,6 +61,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   /** Writes from a client without direct write permission are held for the user. */
   const heldFor = can.write ? undefined : `untrusted-client:${client}`;
   const noWrite = (op = 'write') => deny(op, `客户端 ${client} 没有写入权限。`);
+  const noRead = () => fail(`客户端 ${client} 没有读取权限。`);
   const project = () => (cwd ? resolveProject(cwd) : null);
   /** One server process is one conversation: all its writes share one evidence ref. */
   const sessionRef = `session:${client}:${conversation ?? `${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`}`;
@@ -166,7 +167,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, limit }) => {
-    if (policy.can && !policy.can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    if (!can.read) return noRead();
     const hits = searchSources(vault, sanitizeQuery(query).query, { servableOnly: true, policy, limit: limit ?? 6 });
     vault.receipt({ client, tool: 'lookup_source', query, ids: hits.map((h) => `${h.source}#${h.turn}`) });
     if (!hits.length) return text('没有找到。用户没有分享的对话不能查原文；可以改用 recall 查提炼出的记录。');
@@ -379,7 +380,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     inputSchema: { query: z.string().min(1).describe('当前要做的事，几个关键词'), limit: z.number().int().min(1).max(10).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, limit }) => {
-    if (!can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    if (!can.read) return noRead();
     const hits = skills.search(sanitizeQuery(query).query, { host: client, limit: limit ?? 5 });
     vault.receipt({ client, tool: 'find_skills', query, ids: hits.map((h) => `skill:${h.slug}`) });
     if (!hits.length) return text('没有找到合适的技能。');
@@ -392,7 +393,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     inputSchema: { name: z.string().min(1) },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ name }) => {
-    if (!can.read) return fail(`客户端 ${client} 没有读取权限。`);
+    if (!can.read) return noRead();
     const s = skills.get(name);
     if (!s) return fail(`没有名为 ${name} 的技能（未批准的技能不能加载）。`);
     vault.receipt({ client, tool: 'load_skill', ids: [`skill:${s.slug}`] });

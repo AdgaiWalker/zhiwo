@@ -2,9 +2,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
-import { AuthStore, cleanLabel, pkceMatches, sameSecret, type OAuthClient, type TokenInfo } from './auth.js';
+import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
+import { AuthStore, type TokenInfo } from './auth.js';
+import { HttpError, corsHeaders, json, readBody } from './httpUtil.js';
 import { createServer } from './mcp.js';
+import { createOAuth } from './oauth.js';
 
 /**
  * `zhiwo serve`: the same MCP server over Streamable HTTP, for clients that
@@ -15,13 +17,7 @@ import { createServer } from './mcp.js';
  *  /mcp/readonly   only `search` + `fetch` (ChatGPT deep research)
  *  /v1/ingest      POST a conversation (verbatim) — for agents without MCP
  *  /v1/context     GET the compiled profile + current context as text
- *  OAuth 2.1       metadata (RFC 9728, RFC 8414), dynamic client registration
- *                  (RFC 7591), client ID metadata documents, PKCE S256 only,
- *                  `iss` in the authorization response, refresh rotation.
- *
- * Authorization needs the user: the consent page asks for an approval code
- * that `zhiwo serve` prints on start. A stranger who finds the URL can
- * register a client, but cannot get a token without that code.
+ *  OAuth 2.1       everything under /oauth and /.well-known — see oauth.ts
  *
  * Every token maps to a client LABEL (claude-ai, chatgpt, grok, dsh, …). That
  * label is the client name in config, so trust and permissions are the same
@@ -52,79 +48,6 @@ export interface HttpHandle {
   close(): Promise<void>;
 }
 
-const MAX_BODY = 8 * 1024 * 1024;
-/** Registrations are open to anyone who can reach the server: keep them bounded. */
-const REGISTER_PER_HOUR = 60;
-const MAX_CLIENTS = 500;
-const UNUSED_CLIENT_MS = 24 * 3600_000;
-
-class HttpError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
-}
-
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on('data', (c: Buffer) => {
-      size += c.length;
-      if (size > MAX_BODY) { reject(new HttpError(413, 'too_large', 'request body too large')); req.destroy(); return; }
-      chunks.push(c);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
-  });
-}
-
-async function readParams(req: IncomingMessage): Promise<Record<string, string>> {
-  const raw = await readBody(req);
-  const type = String(req.headers['content-type'] ?? '');
-  if (type.includes('application/json')) {
-    const o = raw ? JSON.parse(raw) as Record<string, unknown> : {};
-    return Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
-  }
-  return Object.fromEntries(new URLSearchParams(raw));
-}
-
-const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
-  res.end(JSON.stringify(body));
-};
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-
-/**
- * A remote client may never take the name of a local tool that is trusted by
- * default (`cli`, `claude-code`, …): a client that registers as "claude-code"
- * would otherwise write straight into the vault.
- */
-export function remoteLabel(label: string): string {
-  const l = cleanLabel(label) || 'web';
-  return BUILTIN_TRUSTED.has(l) ? `web-${l}` : l;
-}
-
-/** Which client a web connector is, from where it wants the code sent. */
-export function labelFor(redirectUri: string, clientName?: string): string {
-  let host = '';
-  try { host = new URL(redirectUri).hostname; } catch { /* fall through */ }
-  if (/(^|\.)claude\.(ai|com)$/.test(host) || /(^|\.)anthropic\.com$/.test(host)) return 'claude-ai';
-  if (/(^|\.)(chatgpt|openai)\.com$/.test(host)) return 'chatgpt';
-  if (/(^|\.)(grok\.com|x\.ai)$/.test(host)) return 'grok';
-  if (/(^|\.)meta\.(ai|com)$/.test(host)) return 'meta-ai';
-  if (/(^|\.)(doubao|volcengine|bytedance)\.com$/.test(host)) return 'doubao';
-  if (/(^|\.)deepseek\.com$/.test(host)) return 'deepseek';
-  return remoteLabel(cleanLabel(clientName ?? '') || cleanLabel(host) || 'web');
-}
-
-function allowedRedirect(uri: string): boolean {
-  try {
-    const u = new URL(uri);
-    if (u.hash) return false;
-    if (u.protocol === 'https:') return true;
-    return u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-  } catch { return false; }
-}
-
 interface Session {
   transport: StreamableHTTPServerTransport;
   vault: Vault;
@@ -137,15 +60,9 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   const auth = new AuthStore(opts.root);
   const approvalCode = opts.approvalCode ?? randomBytes(5).toString('hex').slice(0, 8);
   const sessions = new Map<string, Session>();
-  const cimd = new Map<string, { client: OAuthClient; at: number }>();
-  /** Wrong approval codes, per client id, plus a global ceiling: one client cannot lock out the others. */
-  const failures = new Map<string, number[]>();
-  let allFailures: number[] = [];
-  let registrations: number[] = [];
-  /** The two resources this server protects; anything else is not ours. */
-  const ourResource = (r: string) => [`${base}/mcp`, `${base}/mcp/readonly`].includes(r.replace(/\/+$/, ''));
   let base = (opts.publicUrl ?? '').replace(/\/+$/, '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
+  const oauth = createOAuth({ auth, root: opts.root, approvalCode, base: () => base });
 
   const resourceMeta = (path: string) => `${base}/.well-known/oauth-protected-resource${path}`;
   const unauthorized = (res: ServerResponse, path: string, why = 'missing or invalid token') => {
@@ -161,77 +78,6 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     const m = /^Bearer\s+(\S+)$/i.exec(h);
     return m ? auth.verify(m[1]!) : null;
   };
-
-  // ------------------------------------------------------------ OAuth helpers
-
-  async function resolveClient(clientId: string): Promise<OAuthClient | null> {
-    const registered = auth.getClient(clientId);
-    if (registered) return registered;
-    // Client ID metadata document: the client id IS an https URL describing the client.
-    if (!/^https:\/\/[^/]+\/./.test(clientId)) return null;
-    const cached = cimd.get(clientId);
-    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.client;
-    try {
-      const r = await fetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return null;
-      const text = await r.text();
-      if (text.length > 20_000) return null;
-      const doc = JSON.parse(text) as { client_id?: string; client_name?: string; redirect_uris?: unknown };
-      if (doc.client_id !== clientId || !Array.isArray(doc.redirect_uris)) return null;
-      const uris = doc.redirect_uris.filter((u): u is string => typeof u === 'string' && allowedRedirect(u));
-      if (!uris.length) return null;
-      const client: OAuthClient = { clientId, name: doc.client_name, redirectUris: uris, created: new Date().toISOString() };
-      cimd.set(clientId, { client, at: Date.now() });
-      return client;
-    } catch { return null; }
-  }
-
-  /** Validate an authorization request. Errors before the redirect URI is trusted are shown, not redirected. */
-  async function checkAuthorize(p: Record<string, string>): Promise<{ client: OAuthClient; redirectUri: string }> {
-    const client = p.client_id ? await resolveClient(p.client_id) : null;
-    if (!client) throw new HttpError(400, 'invalid_client', '未知的客户端（client_id 无效或元数据文档无法读取）。');
-    const redirectUri = p.redirect_uri ?? (client.redirectUris.length === 1 ? client.redirectUris[0]! : '');
-    if (!client.redirectUris.includes(redirectUri)) throw new HttpError(400, 'invalid_request', 'redirect_uri 不在这个客户端登记的地址里。');
-    return { client, redirectUri };
-  }
-
-  function redirectError(res: ServerResponse, redirectUri: string, state: string | undefined, error: string, description: string) {
-    const u = new URL(redirectUri);
-    u.searchParams.set('error', error);
-    u.searchParams.set('error_description', description);
-    if (state) u.searchParams.set('state', state);
-    u.searchParams.set('iss', base);
-    res.writeHead(302, { location: u.toString() });
-    res.end();
-  }
-
-  function consentPage(res: ServerResponse, p: Record<string, string>, client: OAuthClient, redirectUri: string, error?: string) {
-    const label = p.label ?? labelFor(redirectUri, client.name);
-    const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource', 'scope', 'response_type']
-      .filter((k) => p[k] !== undefined)
-      .map((k) => `<input type="hidden" name="${k}" value="${esc(p[k]!)}">`).join('');
-    const host = new URL(redirectUri).host;
-    res.writeHead(error ? 400 : 200, {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http:",
-    });
-    res.end(`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>连接 Zhiwo</title><style>
-body{font:16px/1.6 system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;color:#222;background:#fafafa}
-h1{font-size:1.3rem}.box{background:#fff;border:1px solid #ddd;border-radius:10px;padding:1.2rem}
-label{display:block;margin-top:.8rem;font-weight:600}input[type=text]{width:100%;box-sizing:border-box;padding:.5rem;font-size:1rem;border:1px solid #bbb;border-radius:6px}
-button{margin-top:1rem;padding:.6rem 1.2rem;font-size:1rem;border:0;border-radius:6px;background:#222;color:#fff}
-.err{color:#b00020}.muted{color:#666;font-size:.9rem}
-@media (prefers-color-scheme:dark){body{background:#151515;color:#eee}.box{background:#1e1e1e;border-color:#333}input[type=text]{background:#111;color:#eee;border-color:#444}button{background:#eee;color:#111}.muted{color:#aaa}}
-</style></head><body><h1>允许连接到你的 Zhiwo？</h1><div class="box">
-<p><b>${esc(client.name ?? '一个客户端')}</b>（${esc(host)}）想读取你的资料，并把对话交给 Zhiwo。</p>
-<p class="muted">它按客户端 <b>${esc(label)}</b> 的权限访问。除非你在配置里信任它，它写入的内容都要你确认后才生效。</p>
-${error ? `<p class="err">${esc(error)}</p>` : ''}
-<form method="post" action="${esc(`${base}/oauth/authorize`)}">${hidden}
-<label for="code">批准码（运行 zhiwo serve 的终端里显示的那串）</label><input type="text" id="code" name="approval_code" autocomplete="off" autofocus required>
-<label for="label">客户端名</label><input type="text" id="label" name="label" value="${esc(label)}">
-<button type="submit">允许</button></form></div></body></html>`);
-  }
 
   // ------------------------------------------------------------ MCP sessions
 
@@ -358,144 +204,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 
     if (path === '/' || path === '/health') { json(res, 200, { name: 'zhiwo', mcp: `${base}/mcp` }); return; }
 
-    // RFC 9728 — per resource path, plus the bare form some clients try first.
-    if (path.startsWith('/.well-known/oauth-protected-resource')) {
-      const rest = path.slice('/.well-known/oauth-protected-resource'.length);
-      json(res, 200, {
-        resource: `${base}${rest === '/mcp/readonly' ? '/mcp/readonly' : '/mcp'}`,
-        authorization_servers: [base],
-        bearer_methods_supported: ['header'],
-        scopes_supported: ['zhiwo'],
-        resource_name: 'Zhiwo',
-      }, corsHeaders());
-      return;
-    }
-    if (path.startsWith('/.well-known/oauth-authorization-server') || path.startsWith('/.well-known/openid-configuration')) {
-      json(res, 200, {
-        issuer: base,
-        authorization_endpoint: `${base}/oauth/authorize`,
-        token_endpoint: `${base}/oauth/token`,
-        registration_endpoint: `${base}/oauth/register`,
-        revocation_endpoint: `${base}/oauth/revoke`,
-        response_types_supported: ['code'],
-        response_modes_supported: ['query'],
-        grant_types_supported: ['authorization_code', 'refresh_token'],
-        code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
-        // Claude and ChatGPT ask for offline_access to get a refresh token when it is listed.
-        scopes_supported: ['zhiwo', 'offline_access'],
-        client_id_metadata_document_supported: true,
-        authorization_response_iss_parameter_supported: true,
-      }, corsHeaders());
-      return;
-    }
-
-    if (path === '/oauth/register' && req.method === 'POST') {
-      const raw = await readBody(req);
-      let b: Record<string, unknown>;
-      try { b = JSON.parse(raw); } catch { json(res, 400, { error: 'invalid_client_metadata', error_description: 'body must be JSON' }); return; }
-      const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris.filter((u): u is string => typeof u === 'string') : [];
-      if (!uris.length || !uris.every(allowedRedirect)) {
-        json(res, 400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be https (or http://localhost)' });
-        return;
-      }
-      const now = Date.now();
-      registrations = registrations.filter((t) => now - t < 3600_000);
-      if (registrations.length >= REGISTER_PER_HOUR || auth.pruneClients(UNUSED_CLIENT_MS, now) >= MAX_CLIENTS) {
-        json(res, 429, { error: 'temporarily_unavailable', error_description: 'too many client registrations; try again later' }, { 'retry-after': '3600' });
-        return;
-      }
-      registrations.push(now);
-      const name = typeof b.client_name === 'string' ? b.client_name.slice(0, 100) : undefined;
-      const c = auth.registerClient(uris, name);
-      json(res, 201, {
-        client_id: c.clientId, client_name: name, redirect_uris: uris, client_id_issued_at: Math.floor(Date.parse(c.created) / 1000),
-        token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-      }, corsHeaders());
-      return;
-    }
-
-    if (path === '/oauth/authorize') {
-      const p = req.method === 'POST' ? await readParams(req) : Object.fromEntries(url.searchParams);
-      let checked: { client: OAuthClient; redirectUri: string };
-      try { checked = await checkAuthorize(p); } catch (e) {
-        if (!(e instanceof HttpError)) throw e;
-        res.writeHead(e.status, { 'content-type': 'text/plain; charset=utf-8' });
-        res.end(e.message);
-        return;
-      }
-      const { client, redirectUri } = checked;
-      if (p.response_type !== 'code') { redirectError(res, redirectUri, p.state, 'unsupported_response_type', 'only code is supported'); return; }
-      if (!p.code_challenge || p.code_challenge_method !== 'S256') {
-        redirectError(res, redirectUri, p.state, 'invalid_request', 'PKCE with S256 is required');
-        return;
-      }
-      if (p.resource && !ourResource(p.resource)) { redirectError(res, redirectUri, p.state, 'invalid_target', 'unknown resource'); return; }
-      if (req.method !== 'POST') { consentPage(res, p, client, redirectUri); return; }
-
-      const now = Date.now();
-      const recent = (failures.get(client.clientId) ?? []).filter((t) => now - t < 10 * 60_000);
-      allFailures = allFailures.filter((t) => now - t < 10 * 60_000);
-      if (recent.length >= 5 || allFailures.length >= 100) { consentPage(res, p, client, redirectUri, '尝试太多次，请 10 分钟后再试。'); return; }
-      if (!sameSecret((p.approval_code ?? '').trim(), approvalCode)) {
-        recent.push(now);
-        failures.set(client.clientId, recent);
-        allFailures.push(now);
-        if (recent.length === 5 || allFailures.length === 100) {
-          const v = Vault.open(opts.root);
-          try { v.activity({ action: 'denied', detail: `授权页批准码连续输错，已暂停 10 分钟（${client.name ?? client.clientId}）` }); } finally { v.close(); }
-        }
-        consentPage(res, p, client, redirectUri, '批准码不对。');
-        return;
-      }
-      const label = remoteLabel(cleanLabel(p.label ?? '') || labelFor(redirectUri, client.name));
-      const code = auth.createCode({ clientId: client.clientId, label, redirectUri, challenge: p.code_challenge, resource: p.resource, scope: p.scope });
-      const vault = Vault.open(opts.root);
-      try { vault.activity({ action: 'authorize', detail: `${label}（${client.name ?? client.clientId}，${new URL(redirectUri).host}）` }); } finally { vault.close(); }
-      const u = new URL(redirectUri);
-      u.searchParams.set('code', code);
-      if (p.state) u.searchParams.set('state', p.state);
-      u.searchParams.set('iss', base);
-      res.writeHead(302, { location: u.toString() });
-      res.end();
-      return;
-    }
-
-    if (path === '/oauth/token' && req.method === 'POST') {
-      const p = await readParams(req);
-      const err = (error: string, d: string) => json(res, 400, { error, error_description: d }, corsHeaders());
-      if (p.grant_type === 'authorization_code') {
-        const code = p.code ? auth.takeCode(p.code) : null;
-        if (!code) { err('invalid_grant', 'code is invalid, used or expired'); return; }
-        if (!p.client_id) { err('invalid_request', 'client_id is required'); return; }
-        if (p.client_id !== code.clientId) { err('invalid_grant', 'code was issued to another client'); return; }
-        if (p.redirect_uri && p.redirect_uri !== code.redirectUri) { err('invalid_grant', 'redirect_uri mismatch'); return; }
-        if (p.resource && (!ourResource(p.resource) || (code.resource && p.resource !== code.resource))) {
-          err('invalid_target', 'resource is not this server, or differs from the authorization request');
-          return;
-        }
-        if (!p.code_verifier || !pkceMatches(p.code_verifier, code.challenge)) { err('invalid_grant', 'PKCE verification failed'); return; }
-        const resource = p.resource ?? code.resource;
-        json(res, 200, { ...auth.issuePair(code.label, code.clientId, undefined, resource), scope: code.scope ?? 'zhiwo' }, corsHeaders());
-        return;
-      }
-      if (p.grant_type === 'refresh_token') {
-        const r = p.refresh_token && p.client_id ? auth.refresh(p.refresh_token, p.client_id) : null;
-        if (!r) { err('invalid_grant', 'refresh token is invalid, revoked or expired'); return; }
-        json(res, 200, { ...r, scope: 'zhiwo' }, corsHeaders());
-        return;
-      }
-      err('unsupported_grant_type', 'use authorization_code or refresh_token');
-      return;
-    }
-
-    if (path === '/oauth/revoke' && req.method === 'POST') {
-      // RFC 7009: always 200; revoke only a token presented in full.
-      const p = await readParams(req);
-      if (p.token) auth.revokeToken(p.token);
-      json(res, 200, {});
-      return;
-    }
+    if (await oauth.handle(req, res, url, path)) return;
 
     if (path === '/mcp' || path === '/mcp/readonly') {
       const token = bearer(req);
@@ -534,11 +243,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 
   const sweep = setInterval(() => {
     const now = Date.now();
-    // Failure counts expire after 10 minutes: drop the empty ones, or bogus client ids pile up.
-    for (const [id, times] of failures) {
-      const live = times.filter((t) => now - t < 10 * 60_000);
-      if (live.length) failures.set(id, live); else failures.delete(id);
-    }
+    oauth.sweep(now);
     for (const [id, s] of sessions) if (now - s.lastSeen > idleMs) { sessions.delete(id); void s.transport.close(); }
   }, Math.min(idleMs, 60_000));
   sweep.unref();
@@ -562,12 +267,3 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
   };
 }
 
-/** Metadata and token endpoints are read by browser-based MCP clients and inspectors. */
-function corsHeaders(): Record<string, string> {
-  return {
-    'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type, mcp-session-id, mcp-protocol-version',
-    'access-control-expose-headers': 'mcp-session-id, www-authenticate',
-  };
-}

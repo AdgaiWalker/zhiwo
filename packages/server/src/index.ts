@@ -5,4 +5,5 @@
 export * from './mcp.js';
 export * from './auth.js';
 export * from './http.js';
+export { labelFor, remoteLabel } from './oauth.js';
 export * from './proxy.js';
