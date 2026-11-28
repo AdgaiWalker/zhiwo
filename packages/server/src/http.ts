@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, cleanLabel, pkceMatches, sameSecret, type OAuthClient, type TokenInfo } from './auth.js';
-import { createServer } from './index.js';
+import { createServer } from './mcp.js';
 
 /**
  * `zhiwo serve`: the same MCP server over Streamable HTTP, for clients that
