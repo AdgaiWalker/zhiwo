@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -9,6 +10,9 @@ import {
 } from '@zhiwo/core';
 import { z } from 'zod';
 import { cleanConversationId } from './conversation.js';
+
+/** This package's version, from its package.json (one level above both `src/` and `dist/`). */
+const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文库：用户是谁（语言风格、行为、知识、思维、偏好）、现在在做什么、各个项目的约定和决定。
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。
@@ -46,7 +50,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   const embedder = given === undefined ? embedderFromEnv() : given;
   const policy: ClientPolicy = vault.policy(client);
   const server = new McpServer(
-    { name: 'zhiwo', version: '0.1.0' },
+    { name: 'zhiwo', version: VERSION },
     { instructions: SERVER_INSTRUCTIONS },
   );
   const can = permissionsOf(policy);
