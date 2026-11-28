@@ -1,14 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import {
-  appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { withFileLock } from './lock.js';
 import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
-import { DEFAULT_CAPTURE, type CaptureConfig } from './capture.js';
-import { resolvePermissions, scanMemoryText, type ClientConfig } from './guard.js';
+import {
+  DEFAULT_CONFIG, captureConfigOf, configPath, policyFor, readConfig, setCaptureIn, setTrustIn, updateConfig,
+  type CaptureConfig, type VaultConfig,
+} from './config.js';
+import { atomicWrite } from './fsutil.js';
+import { scanMemoryText } from './guard.js';
 import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, PROMOTE_AT_EVIDENCE, traitEstablished } from './lifecycle.js';
@@ -25,21 +29,6 @@ export function defaultHome(): string {
   if (env) return resolve(env.replace(/^~(?=$|\/)/, homedir()));
   return join(homedir(), 'zhiwo');
 }
-
-export interface VaultConfig {
-  version: 1;
-  /** Per-client read/write policy; clients not listed get `defaultPolicy`. */
-  clients: Record<string, ClientConfig>;
-  defaultPolicy: ClientConfig;
-  /** Session capture switches (plan step 1, M4). */
-  capture?: Partial<CaptureConfig>;
-}
-
-const DEFAULT_CONFIG: VaultConfig = {
-  version: 1,
-  clients: {},
-  defaultPolicy: { spaces: ['*'], facets: ['*'], write: true },
-};
 
 export interface RememberInput {
   body: string;
@@ -198,13 +187,6 @@ function newId(now: Date): string {
   return `${d}-${randomBytes(4).toString('hex')}`;
 }
 
-function atomicWrite(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, 'utf8');
-  renameSync(tmp, path);
-}
-
 export class Vault {
   readonly index: VaultIndex;
   readonly history: History;
@@ -236,7 +218,7 @@ export class Vault {
   }
 
   static exists(root: string): boolean {
-    return existsSync(join(root, '.zhiwo', 'config.json'));
+    return existsSync(configPath(root));
   }
 
   /** Create the vault layout. Never overwrites existing files. */
@@ -348,61 +330,24 @@ export class Vault {
     return withFileLock(join(this.root, '.zhiwo', 'write.lock'), fn);
   }
 
-  config(): VaultConfig {
-    try {
-      const raw = JSON.parse(readFileSync(join(this.root, '.zhiwo', 'config.json'), 'utf8'));
-      return { ...DEFAULT_CONFIG, ...raw, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy } };
-    } catch {
-      return DEFAULT_CONFIG;
-    }
-  }
+  // Config and client policy live in config.ts; here they get the write lock and the activity log.
 
-  policy(client: string): ClientPolicy {
-    const cfg = this.config();
-    const merged: ClientConfig = { ...cfg.defaultPolicy, ...cfg.clients[client] };
-    const { trust, can } = resolvePermissions(client, merged);
-    return {
-      name: client,
-      spaces: merged.spaces ?? ['*'],
-      facets: merged.facets ?? ['*'],
-      write: can.propose || can.write,
-      trust,
-      can,
-    };
-  }
+  config(): VaultConfig { return readConfig(this.root); }
 
-  captureConfig(): CaptureConfig {
-    const c = this.config().capture ?? {};
-    const off = process.env.ZHIWO_CAPTURE_OFF === '1';
-    return {
-      enabled: !off && c.enabled !== false,
-      excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : DEFAULT_CAPTURE.excludeProjects,
-    };
-  }
+  policy(client: string): ClientPolicy { return policyFor(this.config(), client); }
+
+  captureConfig(): CaptureConfig { return captureConfigOf(this.config()); }
 
   /** Turn capture on or off, globally or for one project slug. */
   setCapture(on: boolean, project?: string): CaptureConfig {
-    this.locked(() => {
-      const file = join(this.root, '.zhiwo', 'config.json');
-      const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
-      const cur: Partial<CaptureConfig> = raw.capture ?? {};
-      const exclude = new Set(cur.excludeProjects ?? []);
-      if (project) { if (on) exclude.delete(project); else exclude.add(project); }
-      raw.capture = { enabled: project ? cur.enabled !== false : on, excludeProjects: [...exclude] };
-      atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
-    });
+    this.locked(() => updateConfig(this.root, (raw) => setCaptureIn(raw, on, project)));
     this.activity({ action: 'capture-config', detail: `${project ?? '全局'} → ${on ? '开' : '关'}` });
     return this.captureConfig();
   }
 
   /** Set a client's trust level in config.json, keeping the rest of its entry. */
   setTrust(client: string, trust: 'trusted' | 'untrusted'): void {
-    this.locked(() => {
-      const file = join(this.root, '.zhiwo', 'config.json');
-      const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
-      raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
-      atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
-    });
+    this.locked(() => updateConfig(this.root, (raw) => setTrustIn(raw, client, trust)));
     this.activity({ action: 'trust', detail: `${client} → ${trust}` });
   }
 

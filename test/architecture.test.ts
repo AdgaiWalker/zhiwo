@@ -72,14 +72,8 @@ describe('package layering', () => {
 });
 
 describe('no import cycles', () => {
-  /**
-   * Known cycles, type-only. Shrink this list; never add to it without a reason
-   * written next to the entry.
-   */
-  const ALLOWED = new Set([
-    // CaptureSettings is declared in capture.ts and stored in VaultConfig. Pending: move the type to types.ts.
-    'packages/core/src/capture.ts -> packages/core/src/vault.ts -> packages/core/src/capture.ts',
-  ]);
+  /** Known cycles. Empty, and meant to stay so: an entry needs a reason written next to it. */
+  const ALLOWED = new Set<string>([]);
 
   it.each(PACKAGES)('%s', (pkg) => {
     const files = sources(pkg);
@@ -123,6 +117,8 @@ describe('one implementation per rule', () => {
       pattern: /\['decision', 'convention', 'fact'\]/,
       homes: ['packages/core/src/project.ts'],
     },
+    { rule: 'write-then-rename → atomicWrite', pattern: /process\.pid\}\.tmp/, homes: ['packages/core/src/fsutil.ts'] },
+    { rule: 'where config.json is and how it is read → config.ts', pattern: /'config\.json'/, homes: ['packages/core/src/config.ts'] },
     {
       rule: 'a client-supplied conversation id → cleanConversationId',
       pattern: /A-Za-z0-9\._:-\]/,

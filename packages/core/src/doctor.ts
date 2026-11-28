@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { failedCaptures, pendingCaptures } from './capture.js';
+import { configPath } from './config.js';
 import { embedConfigFromEnv } from './lib/embedClient.js';
 import { isLlmConfigured } from './lib/llmClient.js';
 import { isGuessedTrait, standing, traitEstablished } from './lifecycle.js';
@@ -127,7 +127,7 @@ export function checkHealth(vault: Vault, opts: { now?: Date } = {}): HealthRepo
   }
 
   // ---------------------------------------------------------------- config
-  const cfgPath = join(vault.root, '.zhiwo', 'config.json');
+  const cfgPath = configPath(vault.root);
   if (existsSync(cfgPath)) {
     try { JSON.parse(readFileSync(cfgPath, 'utf8')); } catch {
       findings.push({ severity: 'error', area: 'config', message: '.zhiwo/config.json 不是有效的 JSON：现在用的是默认设置（客户端权限、采集开关都失效了）', hint: '手动修好这个文件' });

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { atomicWrite } from './fsutil.js';
 import { resolveProject, slugFromRemote } from './project.js';
 import { safeSourceName, type IngestResult } from './sources.js';
 import {
@@ -41,14 +42,6 @@ export function failedCaptures(root: string): string[] {
   }
 }
 
-export interface CaptureConfig {
-  enabled: boolean;
-  /** Project slugs (`owner-repo`) never captured. */
-  excludeProjects: string[];
-}
-
-export const DEFAULT_CAPTURE: CaptureConfig = { enabled: true, excludeProjects: [] };
-
 const queueDir = (root: string) => join(root, '.zhiwo', 'queue');
 
 export function isCaptureClient(v: unknown): v is TranscriptClient {
@@ -77,9 +70,7 @@ export function enqueueCapture(root: string, req: CaptureRequest): string {
     // Keep the failure count: a session that cannot be read stays unreadable however often its hook fires.
     attempts = prev.attempts;
   } catch { /* first request for this session */ }
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...req, event, ...(attempts ? { attempts } : {}) }), 'utf8');
-  renameSync(tmp, file);
+  atomicWrite(file, JSON.stringify({ ...req, event, ...(attempts ? { attempts } : {}) }));
   return file;
 }
 

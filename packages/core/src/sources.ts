@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import YAML from 'yaml';
+import { atomicWrite } from './fsutil.js';
 import { withFileLock } from './lock.js';
 import { parseFrontmatter } from './markdown.js';
 import { mergeRedactions, redact, type Redaction } from './redact.js';
@@ -346,10 +347,8 @@ export class SourceStore {
       mkdirSync(dirname(abs), { recursive: true });
       // A rewrite (not an append) would drop turns: keep the previous version next to it.
       if (found && replaced && old) renameSync(found, `${found}.gen${old.generation}`);
-      const tmp = `${abs}.${process.pid}.tmp`;
       source.path = this.rel(abs);
-      writeFileSync(tmp, serializeSource(source), 'utf8');
-      renameSync(tmp, abs);
+      atomicWrite(abs, serializeSource(source));
       if (source.conversation) this.noteConversation(source.client, source.conversation, source.id);
       return { source, created: !old, added, replaced, grew: rel.grew, redactions: reds };
     });
@@ -400,8 +399,7 @@ export class SourceStore {
       if (!s) throw new Error(`no source ${ref}`);
       const next: Source = { ...s, ...patch };
       const abs = join(this.root, s.path);
-      writeFileSync(`${abs}.tmp`, serializeSource(next), 'utf8');
-      renameSync(`${abs}.tmp`, abs);
+      atomicWrite(abs, serializeSource(next));
       return next;
     });
   }

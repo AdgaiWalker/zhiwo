@@ -26,8 +26,8 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 0 基础 | `types` `lock` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
-| 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` | 记录和来源怎么读写、怎么判断成立 |
+| 0 基础 | `types` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` `config` | 记录和来源怎么读写、怎么判断成立 |
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
 | 4 加工 | `extract` `pipeline` `time` `skills` | 抽取、流水线、回看、技能库 |
@@ -48,11 +48,13 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | 一条记录现在能不能交给这个客户端（策略、成立性、场合） | `refusal()`（`delivery.ts`） | `deliver()`；需要先挑出 N 条能交付的候选的调用方（`recall()`） |
 | 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
 | 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
+| 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`） | `Vault.policy` / `setTrust` / `setCapture` |
+| 先写临时文件再改名的原子写入 | `atomicWrite()`（`fsutil.ts`） | 记录、来源、采集队列、配置 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
 | `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |
 | 命令行选项 | `FLAGS`（`cli/command.ts`） | 所有命令 |
 
-前五行、`cleanConversationId` 和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
+前五行、`config.json` 的位置、`atomicWrite`、`cleanConversationId` 和 `selfLaunch` 由测试守住：这些写法出现在别的文件里测试会失败。
 
 ## 状态归谁管
 
@@ -72,7 +74,8 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `.zhiwo/auth.sqlite` | token、OAuth 客户端 | `server/auth` | 不能（例外） |
 | `.zhiwo/ops.sqlite` | 流水线进度 | `pipeline` | 能（重跑） |
 | `.zhiwo/queue/` `process.lock` | 采集队列、后台进程锁 | `capture`、`cli/ops` | 临时 |
-| `.zhiwo/config.json` `.env` | 客户端策略、模型配置 | `vault` | 用户配置 |
+| `.zhiwo/config.json` | 客户端策略、信任、采集开关 | `config`（经 `vault` 加锁和记日志） | 用户配置 |
+| `.zhiwo/.env` | 模型配置 | `vault`（启动时载入环境） | 用户配置 |
 | `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
 | `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
 
