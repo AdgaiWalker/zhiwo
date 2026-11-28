@@ -501,3 +501,4 @@ export async function serveStdio(opts: ServerOptions): Promise<void> {
 
 export * from './auth.js';
 export * from './http.js';
+export * from './proxy.js';

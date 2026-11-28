@@ -1,0 +1,105 @@
+/// <reference types="vitest" />
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Vault } from '@zhiwo/core';
+import { startProxy, streamedReply, type ProxyHandle } from './index.js';
+
+let root: string;
+let upstream: Server;
+let upUrl: string;
+let proxy: ProxyHandle;
+const seen: { path?: string; auth?: string; body?: any }[] = [];
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'zhiwo-proxy-'));
+  Vault.init(root);
+  const v = Vault.open(root);
+  v.remember({ body: '回答先给结论', facet: 'preference', space: 'personal', source: 'user' });
+  v.close();
+  seen.length = 0;
+  upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      seen.push({ path: req.url, auth: req.headers.authorization as string, body });
+      if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[]}'); return; }
+      if (body?.stream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"choices":[{"delta":{"content":"好的，"}}]}\n\n');
+        res.write('data: {"choices":[{"delta":{"content":"用 pnpm。"}}]}\n\n');
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.url?.endsWith('/messages') ? { content: [{ type: 'text', text: '明白' }] } : { choices: [{ message: { role: 'assistant', content: '收到' } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
+  upUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+});
+afterEach(async () => {
+  await proxy?.close();
+  await new Promise<void>((r) => upstream.close(() => r()));
+  rmSync(root, { recursive: true, force: true });
+});
+
+const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+  const p = join(dir, f);
+  return statSync(p).isDirectory() ? files(p) : [p];
+});
+
+describe('logging proxy', () => {
+  it('forwards untouched, keeps the conversation (not the system prompt, never the key), and extends it on the next call', async () => {
+    proxy = await startProxy({ root, upstream: upUrl, client: 'mybot', port: 0 });
+    const call = (messages: object[]) => fetch(`${proxy.url}/chat/completions`, {
+      method: 'POST', headers: { authorization: 'Bearer sk-secret-123', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', messages }),
+    });
+    const first = [{ role: 'system', content: '你是客服机器人' }, { role: 'user', content: '我们项目用 npm' }];
+    const r1 = await (await call(first)).json() as any;
+    expect(r1.choices[0].message.content).toBe('收到');
+    expect(seen[0]).toMatchObject({ path: '/v1/chat/completions', auth: 'Bearer sk-secret-123' });
+    await call([...first, { role: 'assistant', content: '收到' }, { role: 'user', content: [{ type: 'text', text: '改成 pnpm 吧' }] }]);
+    const v = Vault.open(root);
+    try {
+      const list = v.sources.list({ client: 'mybot' });
+      expect(list).toHaveLength(1);
+      const s = v.sources.get('mybot', list[0]!.id)!;
+      expect(s).toMatchObject({ channel: 'proxy', fidelity: 'verbatim' });
+      expect(s.turns.map((t) => [t.role, t.text])).toEqual([['user', '我们项目用 npm'], ['assistant', '收到'], ['user', '改成 pnpm 吧'], ['assistant', '收到']]);
+    } finally { v.close(); }
+    const everything = files(root).map((f) => readFileSync(f).toString('latin1')).join('\n');
+    expect(everything).not.toContain('sk-secret-123');
+    expect(everything).not.toContain('你是客服机器人');
+    // Other paths pass straight through.
+    expect((await fetch(`${proxy.url}/models`)).status).toBe(200);
+  });
+
+  it('reads streamed replies and Anthropic messages; injects context only when asked', async () => {
+    proxy = await startProxy({ root, upstream: upUrl, client: 'cli-app', port: 0, inject: true });
+    const sse = await (await fetch(`${proxy.url}/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', stream: true, messages: [{ role: 'user', content: '用什么包管理器' }] }),
+    })).text();
+    expect(streamedReply('openai', sse)).toBe('好的，用 pnpm。');
+    expect(seen[0]!.body.messages[0].role).toBe('system');
+    expect(seen[0]!.body.messages[0].content).toContain('回答先给结论');
+    await fetch(`${proxy.url}/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-zhiwo-conversation': 'conv-7' },
+      body: JSON.stringify({ model: 'c', system: '原来的系统提示', messages: [{ role: 'user', content: '你好' }] }),
+    });
+    expect(seen[1]!.body.system).toContain('原来的系统提示');
+    expect(seen[1]!.body.system).toContain('回答先给结论');
+    const v = Vault.open(root);
+    try {
+      const turns = v.sources.list({ client: 'cli-app' }).map((s) => v.sources.get('cli-app', s.id)!.turns.map((t) => t.text));
+      expect(turns).toEqual(expect.arrayContaining([['用什么包管理器', '好的，用 pnpm。'], ['你好', '明白']]));
+      expect(v.sources.get('cli-app', 'conv-7')).not.toBeNull();
+    } finally { v.close(); }
+  });
+});

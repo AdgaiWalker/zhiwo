@@ -1,0 +1,197 @@
+import { createHash } from 'node:crypto';
+import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { DATA_NOTICE, Vault, compileSession, type Turn } from '@zhiwo/core';
+
+/**
+ * The logging proxy (roadmap W5): an OpenAI- / Anthropic-compatible endpoint
+ * that forwards every request to the real API and keeps the conversation —
+ * for clients and self-built bots that let you change the API base URL but
+ * have no hooks, no MCP and no export.
+ *
+ *  - `POST …/chat/completions` (OpenAI and compatibles) and `POST …/messages`
+ *    (Anthropic) are read: the request's user and assistant messages plus the
+ *    model's reply (streamed or not) become one verbatim source. Every other
+ *    path is passed through untouched.
+ *  - The client's API key goes straight upstream; it is never stored or logged.
+ *  - System prompts are the APP's, not the user's: they are not stored.
+ *  - `inject` (opt-in) adds the user's compiled context as a system message.
+ *  - A conversation is recognised by its first user message (requests carry
+ *    the whole history, so each call extends the same source), or by an
+ *    `x-zhiwo-conversation` header when the client can send one.
+ *  - The proxy's client name is untrusted by default: what is extracted from it
+ *    waits in `zhiwo inbox`. Only point YOUR OWN client at it — a bot that
+ *    talks to other people would put their words in your mouth.
+ */
+
+export interface ProxyOptions {
+  root: string;
+  /** Base URL of the real API, e.g. https://api.openai.com/v1 or https://api.anthropic.com/v1. */
+  upstream: string;
+  /** Client name the conversations are filed under (policy, trust). */
+  client: string;
+  port?: number;
+  host?: string;
+  /** Add the user's context as a system message. */
+  inject?: boolean;
+  onIngest?: (sourceRef: string) => void;
+}
+
+export interface ProxyHandle { server: Server; url: string; close(): Promise<void> }
+
+type Kind = 'openai' | 'anthropic';
+
+const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'keep-alive', 'upgrade']);
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => { size += c.length; if (size > 32 * 1024 * 1024) { req.destroy(); reject(new Error('body too large')); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+/** Text of a message's content: a string, or the text parts of a content array. */
+export function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((p) => (typeof p === 'string' ? p : p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string'
+      && ['text', 'input_text', 'output_text', undefined].includes((p as { type?: string }).type) ? (p as { text: string }).text : '')).filter(Boolean).join('\n');
+  }
+  return '';
+}
+
+/** The user and assistant turns of a request (system and tool messages are left out). */
+export function requestTurns(body: Record<string, any>): Turn[] {
+  const turns: Turn[] = [];
+  for (const m of Array.isArray(body.messages) ? body.messages : []) {
+    if (m?.role !== 'user' && m?.role !== 'assistant') continue;
+    const text = contentText(m.content).trim();
+    if (text) turns.push({ role: m.role, text });
+  }
+  return turns;
+}
+
+/** The assistant's reply from a complete (non-streamed) response body. */
+export function replyText(kind: Kind, json: Record<string, any>): string {
+  if (kind === 'openai') return contentText(json?.choices?.[0]?.message?.content).trim();
+  return contentText(json?.content).trim();
+}
+
+/** The assistant's reply accumulated from a server-sent-events stream. */
+export function streamedReply(kind: Kind, sse: string): string {
+  let out = '';
+  for (const line of sse.split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') continue;
+    let ev: Record<string, any>;
+    try { ev = JSON.parse(data); } catch { continue; }
+    if (kind === 'openai') { const d = ev?.choices?.[0]?.delta?.content; if (typeof d === 'string') out += d; } else if (ev?.type === 'content_block_delta' && typeof ev?.delta?.text === 'string') out += ev.delta.text;
+  }
+  return out.trim();
+}
+
+function injectContext(kind: Kind, body: Record<string, any>, text: string): void {
+  const block = `${DATA_NOTICE}\n\n${text}`;
+  if (kind === 'openai') {
+    body.messages = [{ role: 'system', content: block }, ...(Array.isArray(body.messages) ? body.messages : [])];
+  } else if (typeof body.system === 'string') body.system = `${body.system}\n\n${block}`;
+  else if (Array.isArray(body.system)) body.system = [...body.system, { type: 'text', text: block }];
+  else body.system = block;
+}
+
+export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
+  const upstream = opts.upstream.replace(/\/+$/, '');
+  const conversationOf = (req: IncomingMessage, turns: Turn[]): string => {
+    const given = req.headers['x-zhiwo-conversation'];
+    if (typeof given === 'string' && given.trim()) return given.trim().replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
+    const first = turns.find((t) => t.role === 'user')?.text ?? '';
+    return `p-${createHash('sha256').update(first).digest('hex').slice(0, 16)}`;
+  };
+
+  const store = (id: string, turns: Turn[]) => {
+    const vault = Vault.open(opts.root);
+    try {
+      vault.via = 'proxy';
+      vault.actor = `agent:${opts.client}`;
+      const now = new Date().toISOString();
+      const existing = vault.sources.get(opts.client, id);
+      const r = vault.sources.ingest({
+        id, client: opts.client, channel: 'proxy', kind: 'chat', fidelity: 'verbatim',
+        occurredAt: existing?.occurredAt ?? now, updatedAt: now, space: 'personal', conversation: id, ended: true,
+      }, turns.map((t) => ({ ...t, at: t.at ?? now })));
+      if (r.created || r.added || r.replaced) {
+        vault.activity({ action: 'proxy', detail: `${opts.client}:${id} ${r.created ? '新对话' : `+${r.added} 轮`}` });
+        opts.onIngest?.(`${opts.client}:${id}`);
+      }
+    } finally { vault.close(); }
+  };
+
+  const contextText = (): string => {
+    const vault = Vault.open(opts.root);
+    try { return compileSession(vault, vault.policy(opts.client), {}).text; } finally { vault.close(); }
+  };
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = (req.url ?? '/').replace(/^\/v1(?=\/)/, ''); // clients send /v1/...; the upstream base already ends in /v1
+    const kind: Kind | null = req.method === 'POST' && /\/chat\/completions$/.test(path.split('?')[0]!) ? 'openai'
+      : req.method === 'POST' && /\/messages$/.test(path.split('?')[0]!) ? 'anthropic' : null;
+    const raw = req.method === 'GET' || req.method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
+    let body: Record<string, any> | null = null;
+    let forward = raw;
+    if (kind) {
+      try { body = JSON.parse(raw.toString('utf8')); } catch { body = null; }
+      if (body && opts.inject) {
+        const text = contextText();
+        if (text) { injectContext(kind, body, text); forward = Buffer.from(JSON.stringify(body)); }
+      }
+    }
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (HOP_HEADERS.has(k) || k === 'x-zhiwo-conversation' || v === undefined) continue;
+      headers[k] = Array.isArray(v) ? v.join(', ') : v;
+    }
+    const up = await fetch(`${upstream}${path}`, {
+      method: req.method, headers, body: forward.length ? new Uint8Array(forward) : undefined, redirect: 'manual',
+    });
+    const outHeaders: Record<string, string> = {};
+    up.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) && k !== 'content-encoding') outHeaders[k] = v; });
+    res.writeHead(up.status, outHeaders);
+    const chunks: Buffer[] = [];
+    if (up.body) {
+      for await (const chunk of up.body as unknown as AsyncIterable<Uint8Array>) {
+        const b = Buffer.from(chunk);
+        res.write(b);
+        if (kind) chunks.push(b);
+      }
+    }
+    res.end();
+    if (!kind || !body || up.status >= 400) return;
+    // Keep the conversation (after the client has its answer: logging never delays the reply).
+    try {
+      const text = Buffer.concat(chunks).toString('utf8');
+      const streamed = (up.headers.get('content-type') ?? '').includes('text/event-stream');
+      const reply = streamed ? streamedReply(kind, text) : replyText(kind, JSON.parse(text));
+      const turns = requestTurns(body);
+      if (!turns.some((t) => t.role === 'user')) return;
+      if (reply) turns.push({ role: 'assistant', text: reply });
+      store(conversationOf(req, turns), turns);
+    } catch { /* a reply we cannot read is passed through, just not kept */ }
+  }
+
+  const server = createHttpServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      console.error('zhiwo proxy:', e);
+      if (!res.headersSent) { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'zhiwo proxy could not reach the upstream API' } })); } else res.end();
+    });
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(opts.port ?? 8788, opts.host ?? '127.0.0.1', () => resolve()); });
+  const a = server.address() as AddressInfo;
+  return {
+    server, url: `http://${a.family === 'IPv6' ? `[${a.address}]` : a.address}:${a.port}/v1`,
+    close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections(); }),
+  };
+}

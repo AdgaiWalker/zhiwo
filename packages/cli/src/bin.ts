@@ -54,6 +54,8 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
   zhiwo serve [--port 8787] [--host 127.0.0.1] [--public-url https://…]
                                      启动 HTTP 服务（远程 MCP + OAuth + /v1/ingest），供网页端和个人 agent 接入
+  zhiwo proxy --upstream https://api.openai.com/v1 [--client 名字] [--port 8788] [--inject]
+                                     日志代理：把客户端的接口地址改成它，转发的同时记下对话原文（OpenAI / Anthropic 兼容）
   zhiwo token [list|create <客户端名>|revoke <编号|客户端名>]   管理 HTTP 服务的访问 token
   zhiwo connect --remote [--url 地址]  各个网页端 / 个人 agent 的接入步骤
   zhiwo export user-md|soul-md|instructions|agent-skill [--out 路径] [--sync] [--client c]
@@ -157,6 +159,8 @@ async function main(argv: string[]): Promise<void> {
       accept: { type: 'string' },
       alias: { type: 'string', multiple: true },
       sync: { type: 'boolean' },
+      upstream: { type: 'string' },
+      inject: { type: 'boolean' },
       host: { type: 'string' },
       'public-url': { type: 'string' },
       out: { type: 'string' },
@@ -674,6 +678,26 @@ async function main(argv: string[]): Promise<void> {
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
       const bin = realpathSync(fileURLToPath(import.meta.url));
       await serveCommand(home, o, (l = '') => console.log(l), () => spawnWorker(home, { node: process.execPath, bin }));
+      return;
+    }
+
+    case 'proxy': {
+      if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
+      if (typeof o.upstream !== 'string' || !/^https?:\/\//.test(o.upstream)) fail('需要 --upstream <真实接口地址>，例如 https://api.openai.com/v1 或 https://api.anthropic.com/v1');
+      const { startProxy } = await import('@zhiwo/server');
+      const bin = realpathSync(fileURLToPath(import.meta.url));
+      const name = (o.client ?? 'proxy').toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+      let pending: NodeJS.Timeout | null = null;
+      const p = await startProxy({
+        root: home, upstream: o.upstream as string, client: name, inject: o.inject === true,
+        port: o.port ? Number.parseInt(String(o.port), 10) : 8788, host: typeof o.host === 'string' ? o.host : '127.0.0.1',
+        onIngest: () => { if (isLlmConfigured() && !pending) pending = setTimeout(() => { pending = null; spawnWorker(home, { node: process.execPath, bin }); }, 5000); },
+      });
+      console.log(`日志代理：${p.url}  →  ${o.upstream}`);
+      console.log(`把客户端的接口地址（base URL）改成 ${p.url}，API key 照旧填真实的（只转发，不保存）。`);
+      console.log(`对话记在客户端 ${name} 名下${o.inject ? '，并在每次请求前加上你的上下文' : ''}；默认不受信任，抽出的记录要你在 zhiwo inbox 里确认（zhiwo trust ${name} trusted 可以改）。`);
+      console.log('只给你自己用的客户端接这个代理：别人的话会被当成你说的。Ctrl+C 停止。');
+      await new Promise<void>((resolve) => { const stop = () => { void p.close().then(resolve); }; process.once('SIGINT', stop); process.once('SIGTERM', stop); });
       return;
     }
 

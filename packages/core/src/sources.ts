@@ -29,7 +29,7 @@ export interface Turn {
   at?: string;
 }
 
-export type Channel = 'hook' | 'backfill' | 'import' | 'mcp' | 'api' | 'manual';
+export type Channel = 'hook' | 'backfill' | 'import' | 'mcp' | 'api' | 'proxy' | 'manual';
 export type Fidelity = 'verbatim' | 'reported';
 
 export interface SourceEnvelope {
