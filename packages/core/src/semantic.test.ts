@@ -297,3 +297,22 @@ describe('sqlite-vec with a filter', () => {
     expect(r.hits.map((h) => h.item.body)).toContain('给客户的回答要附上理由');
   });
 });
+
+describe('sqlite-vec pruning', () => {
+  it('drops rows of records that are no longer live', async () => {
+    seed();
+    const emb = fakeEmbedder();
+    await hybridRecall(vault, '回答', servedFilter(all, { limit: 5 }), emb);
+    const cache = VectorCache.for(vault);
+    try {
+      if (!cache.indexed) return;
+      const before = cache.size(emb.id, CONCEPTS.length);
+      const gone = vault.list({ statuses: ['active'], limit: 10 })[0]!.item;
+      vault.forget(gone.id);
+      const live = new Set(vault.list({ statuses: ['active', 'hypothesis'], limit: 100 }).map((h) => h.item.id));
+      expect(cache.prune(emb.id, live)).toBe(1);
+      expect(cache.size(emb.id, CONCEPTS.length)).toBe(before - 1);
+      expect(cache.nearest(emb.id, (await emb.embed(['回答']))[0]!, 10).map((n) => n.rid)).not.toContain(gone.id);
+    } finally { cache.close(); }
+  });
+});

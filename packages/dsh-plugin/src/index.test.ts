@@ -66,6 +66,17 @@ describe('dsh plugin', () => {
     expect(contexts[0]!.text({ session: { id: 'blog' } })).toBe('');
   });
 
+  it('finds the context whether assembly passes the session or only the agent', async () => {
+    const plugin = createPlugin({ home, now: () => 0, run: async (args) => (args[1] === 'session-start' ? JSON.stringify({ hookSpecificOutput: { additionalContext: 'ctx' } }) : '') });
+    const { ctx, emit, contexts } = fakeDsh();
+    plugin(ctx);
+    await emit('agent/created', { agent: { id: 'agent-1' } }); // no session on the agent yet
+    expect(contexts[0]!.text({ agent: { id: 'agent-1' } })).toBe('ctx');
+    await emit('agent/created', { agent: { id: 'agent-2', session: { id: 'sess-2' } } });
+    expect(contexts[0]!.text({ session: { id: 'sess-2' } })).toBe('ctx');
+    expect(contexts[0]!.text({ agent: { id: 'agent-2' } })).toBe('ctx');
+  });
+
   it('a failing zhiwo never breaks the harness', async () => {
     const plugin = createPlugin({ home: '/nonexistent/\0bad', now: () => 0, run: async () => 'not json' });
     const { ctx, emit, contexts } = fakeDsh();

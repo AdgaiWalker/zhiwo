@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { DATA_NOTICE, Vault, compileSession, type Turn } from '@zhiwo/core';
+import { DATA_NOTICE, Vault, compileSession, redact, type Turn } from '@zhiwo/core';
 
 /**
  * The logging proxy (roadmap W5): an OpenAI- / Anthropic-compatible endpoint
@@ -115,6 +115,28 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     known.set(keyOf(turns), id);
     if (known.size > 10_000) known.delete(known.keys().next().value!);
   };
+  /**
+   * A stored conversation this request continues: one whose turns are exactly
+   * the request's history (updated in the last week). A first message cannot be
+   * matched this way: a client retrying it and a new chat that opens with the
+   * same words look identical, and merging two chats would corrupt both.
+   */
+  const findStored = (redacted: Turn[], historyLength: number): string | undefined => {
+    const vault = Vault.open(opts.root);
+    try {
+      const now = Date.now();
+      const same = (a: Turn[], b: Turn[]) => a.length === b.length && a.every((t, i) => t.role === b[i]!.role && t.text === b[i]!.text.trim());
+      for (const env of vault.sources.list({ client: opts.client })) {
+        const age = now - Date.parse(env.updatedAt);
+        if (historyLength > 0 && env.turnCount === historyLength && age < 7 * 86_400_000) {
+          const s = vault.sources.get(env.client, env.id);
+          if (s && same(redacted.slice(0, historyLength), s.turns)) return s.id;
+        }
+      }
+      return undefined;
+    } finally { vault.close(); }
+  };
+
   /** `turns` is the request's history including its new user message (not yet the reply). */
   const conversationOf = (req: IncomingMessage, turns: Turn[]): string => {
     const given = req.headers['x-zhiwo-conversation'];
@@ -124,6 +146,10 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
     const before = turns.slice(0, Math.max(0, lastUser));
     const seen = before.length ? known.get(keyOf(before)) : undefined;
     if (seen) return seen;
+    // Not in this process's memory (the proxy restarted): look at what is stored. Stored turns are
+    // redacted, so compare the redacted request.
+    const stored = before.length ? findStored(turns.map((t) => ({ ...t, text: redact(t.text).text.trim() })), before.length) : undefined;
+    if (stored) return stored;
     const first = turns.find((t) => t.role === 'user')?.text ?? '';
     return `p-${createHash('sha256').update(`${first}\n${Date.now()}\n${Math.random()}`).digest('hex').slice(0, 16)}`;
   };

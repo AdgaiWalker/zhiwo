@@ -191,9 +191,15 @@ const CARD_TAG = 'voice-card';
 const SAMPLE_TAG = 'voice-sample';
 
 /** The current card record, if any. */
-export function currentVoiceCard(vault: Vault): Item | null {
+function voiceCards(vault: Vault): Item[] {
   return vault.list({ spaces: ['personal'], facets: ['voice'], statuses: ['active', 'hypothesis'], limit: 500 })
-    .map((h) => h.item).find((i) => i.tags.includes(CARD_TAG)) ?? null;
+    .map((h) => h.item).filter((i) => i.tags.includes(CARD_TAG));
+}
+
+/** The card in force: the active one (newest if several), else the newest proposed one. */
+export function currentVoiceCard(vault: Vault): Item | null {
+  const cards = voiceCards(vault).sort((a, b) => b.created.localeCompare(a.created));
+  return cards.find((c) => c.status === 'active') ?? cards[0] ?? null;
 }
 
 /**
@@ -201,8 +207,8 @@ export function currentVoiceCard(vault: Vault): Item | null {
  * conversations measured. A previous card becomes its past version.
  */
 export function writeVoiceCard(vault: Vault, card: VoiceCard, now = new Date()): Item {
-  const old = currentVoiceCard(vault);
-  if (old && old.body === card.text) return old;
+  const same = voiceCards(vault).find((c) => c.body === card.text);
+  if (same) return same;
   const latest = [...card.refs.values()].sort().at(-1);
   const r = vault.remember({
     body: card.text, title: '语言风格卡', facet: 'voice', kind: 'trait', basis: 'observed', space: 'personal',
@@ -210,8 +216,12 @@ export function writeVoiceCard(vault: Vault, card: VoiceCard, now = new Date()):
     evidence: [...card.refs].map(([ref, at]) => ({ ref, at })),
     observedAt: latest,
   }, now);
-  // Only a card that stands replaces one that does: a hypothesis waits in the inbox beside the old card.
-  if (old && r.item.status === 'active') vault.markReplaced(old.id, r.item.id, now);
+  // Only a card that stands replaces the others; a hypothesis waits in the inbox beside the card in force.
+  // Earlier proposals are always retired: there is one pending card at most.
+  for (const c of voiceCards(vault)) {
+    if (c.id === r.item.id) continue;
+    if (c.status === 'hypothesis' || r.item.status === 'active') vault.markReplaced(c.id, r.item.id, now);
+  }
   return r.item;
 }
 

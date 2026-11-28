@@ -309,8 +309,11 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   const me = typeof o.me === 'string' ? o.me : undefined;
   try { plan = await planChatImport(path, { since, generic, me }); } catch (err) { if (!docs.length) throw err; plan = null; }
   if (docs.length) {
-    out(`找到 agent 文件：${docs.map((d) => d.file.split('/').pop()).join('、')}${generic ? '' : '（Meta Muse 的导出？加 --from muse 也读其中的聊天）'}`);
-    if (!o['dry-run']) await importAgentDocs(vault, docs, client, out);
+    // Only an agent export explicitly named as one: a Memory.md elsewhere (a Drive folder, a coding
+    // workspace) is somebody's notes, not what an agent remembered about the user.
+    const agentExport = o.from === 'muse';
+    out(`找到 agent 文件：${docs.map((d) => d.file.split('/').pop()).join('、')}${agentExport ? '' : '（没有导入：如果这是 Meta Muse 的导出，加 --from muse）'}`);
+    if (agentExport && !o['dry-run']) await importAgentDocs(vault, docs, client, out);
   }
   if (!plan || (!plan.conversations && !plan.empty && !plan.skipped)) {
     if (!docs.length) out(`没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。${generic ? '' : '\n其他格式（Meta Muse、Meta AI 等）加 --from muse / --format generic，按结构识别。'}`);

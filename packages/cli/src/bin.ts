@@ -664,6 +664,8 @@ async function main(argv: string[]): Promise<void> {
           if (!p.pending) { console.log(`已为 ${done} 条记录建立向量，共 ${items.length - p.skipped} 条可检索${p.skipped ? `，${p.skipped} 条 vault 级记录未发送` : ''}。`); break; }
           console.log(`  已处理 ${done}，剩余 ${p.pending}…`);
         }
+        const pruned = cache.prune(embedder.id, new Set(items.map((i) => i.id)));
+        if (pruned) console.log(`清掉 ${pruned} 条已不再生效的记录的向量。`);
       } finally { cache.close(); }
       return;
     }

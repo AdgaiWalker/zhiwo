@@ -109,7 +109,8 @@ export function createPlugin(deps: Deps) {
       interpolate: false,
       // Must be synchronous: the text is fetched when the agent starts and cached.
       // Only this session's own context: another session's may belong to another project.
-      text: ({ agent, session }) => contextBySession.get(session?.id ?? agent?.session?.id ?? agent?.id ?? '') ?? '',
+      text: ({ agent, session }) => [session?.id, agent?.session?.id, agent?.id]
+        .map((id) => (id ? contextBySession.get(id) : undefined)).find((t) => t !== undefined) ?? '',
     });
 
     ctx.on('agent/created', async ({ agent }: { agent: Agent }) => {
@@ -119,7 +120,8 @@ export function createPlugin(deps: Deps) {
         const parsed = JSON.parse(out) as { hookSpecificOutput?: { additionalContext?: string } };
         const text = parsed.hookSpecificOutput?.additionalContext ?? '';
         if (text) {
-          contextBySession.set(agent?.session?.id ?? agent?.id ?? '', text);
+          // Under every id this agent may later be looked up by: its session's and its own.
+          for (const id of [agent?.session?.id, agent?.id]) if (id) contextBySession.set(id, text);
         }
       } catch { /* no context: the session simply runs without it */ }
     });

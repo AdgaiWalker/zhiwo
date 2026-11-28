@@ -262,3 +262,14 @@ describe('generic exports that name people instead of roles', () => {
     expect((await planChatImport(dir, { generic: true })).unknownSpeaker).toBe(2);
   });
 });
+
+describe('non-speakers in generic exports', () => {
+  it('system and tool messages are never the user', () => {
+    const c = parseGenericChats([{ id: 's1', messages: [
+      { role: 'system', text: 'Muse 已连接你的日历' }, { role: 'assistant', text: '早上好' }, { author: 'Qing', text: '早' },
+    ] }])[0]!;
+    expect(c.turns.map((t) => [t.role, t.text])).toEqual([['assistant', '早上好'], ['user', '早']]);
+    const onlySystem = parseGenericChats([{ id: 's2', messages: [{ role: 'tool', text: '{"ok":true}' }, { role: 'assistant', text: '好了' }] }])[0]!;
+    expect(onlySystem.turns.map((t) => t.role)).toEqual(['assistant']);
+  });
+});

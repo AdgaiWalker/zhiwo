@@ -97,6 +97,24 @@ describe('logging proxy', () => {
     } finally { v.close(); }
   });
 
+  it('a restart does not split a conversation', async () => {
+    const first = [{ role: 'user', content: '帮我看个问题' }];
+    proxy = await startProxy({ root, upstream: upUrl, client: 'bot2', port: 0 });
+    const call = (messages: object[]) => fetch(`${proxy.url}/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', messages }),
+    });
+    await call(first);
+    await proxy.close();
+    proxy = await startProxy({ root, upstream: upUrl, client: 'bot2', port: 0 }); // restarted
+    await call([...first, { role: 'assistant', content: '收到' }, { role: 'user', content: '第二句' }]);
+    const v = Vault.open(root);
+    try {
+      const all = v.sources.list({ client: 'bot2' });
+      expect(all).toHaveLength(1);
+      expect(v.sources.get('bot2', all[0]!.id)!.turns).toHaveLength(4);
+    } finally { v.close(); }
+  });
+
   it('reads streamed replies and Anthropic messages; injects context only when asked', async () => {
     proxy = await startProxy({ root, upstream: upUrl, client: 'cli-app', port: 0, inject: true });
     const sse = await (await fetch(`${proxy.url}/chat/completions`, {

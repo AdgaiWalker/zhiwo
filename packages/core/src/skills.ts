@@ -46,6 +46,13 @@ export function nameSlug(name: string, fallback = 'x'): string {
   return `${ascii || fallback}-${createHash('sha256').update(name.trim()).digest('hex').slice(0, 10)}`;
 }
 
+/** `host: claude` covers claude-code and claude-ai; an exact name still matches only itself. */
+export function hostMatches(declared: string, client: string): boolean {
+  const d = declared.trim().toLowerCase();
+  const c = client.trim().toLowerCase();
+  return d === c || c.startsWith(`${d}-`) || d.split('-')[0] === c.split('-')[0] && !d.includes('-');
+}
+
 export class SkillStore {
   constructor(private readonly vault: Vault) {}
 
@@ -87,7 +94,7 @@ export class SkillStore {
     const pieces = words.flatMap((w) => (/[㐀-鿿]/.test(w) && w.length > 2
       ? Array.from({ length: w.length - 1 }, (_, i) => w.slice(i, i + 2)) : []));
     return this.list('active')
-      .filter((s) => !opts.host || !s.hostCompat.length || s.hostCompat.includes(opts.host))
+      .filter((s) => !opts.host || !s.hostCompat.length || s.hostCompat.some((h) => hostMatches(h, opts.host!)))
       .map((s) => {
         const desc = s.description.toLowerCase();
         const rest = `${s.name} ${s.tags.join(' ')} ${s.body.slice(0, 2000)}`.toLowerCase();

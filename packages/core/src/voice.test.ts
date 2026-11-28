@@ -60,6 +60,16 @@ describe('voice card', () => {
     expect(vault.get(first.id)!.item.status).toBe('active');
   });
 
+  it('at most one pending card, and the active one stays in force until a better one stands', () => {
+    const narrow = (text: string) => ({ ...analyzeVoice(vault), text, refs: new Map([['source:chatgpt:c0', '2025-08-01T00:00:00Z']]) });
+    const a = writeVoiceCard(vault, analyzeVoice(vault));
+    const b = writeVoiceCard(vault, narrow('卡 B'));
+    const c = writeVoiceCard(vault, narrow('卡 C'));
+    expect(vault.get(b.id)!.item.status).toBe('superseded'); // the older proposal retired
+    expect(vault.get(c.id)!.item.status).toBe('hypothesis');
+    expect(vault.get(a.id)!.item.status).toBe('active');
+  });
+
   it('a new card replaces the old one as its past version', () => {
     const first = writeVoiceCard(vault, analyzeVoice(vault));
     for (let i = 0; i < 6; i += 1) conv(`d${i}`, `2025-0${i + 1}`, ['Please check this design, thanks!', 'Could you make it shorter please?']);

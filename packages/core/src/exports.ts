@@ -244,6 +244,8 @@ function sessionizeGemini(prompts: GeminiPrompt[]): ExportedConversation[] {
 const MSG_LISTS = ['messages', 'chat_messages', 'turns', 'items', 'entries', 'conversation', 'thread'];
 const USER_ROLES = /^(user|human|me|self|you_user|owner)$/i;
 const AI_ROLES = /^(assistant|ai|bot|model|agent|muse|meta ?ai|meta_ai|system_assistant|gemini|chatgpt|claude)$/i;
+/** Not a speaker at all: system notices, tool calls and their output. Never the user, never mapped to one. */
+const NON_SPEAKERS = /^(system|tool|tools|function|developer|notice|notification|status|event|context)$/i;
 
 function rawAuthor(m: Record<string, any>): string {
   const raw = m.role ?? m.author?.role ?? m.author?.name ?? m.author ?? m.sender?.role ?? m.sender?.name ?? m.sender ?? m.from ?? m.speaker ?? m.actor;
@@ -252,6 +254,7 @@ function rawAuthor(m: Record<string, any>): string {
 
 function speaker(m: Record<string, any>, me?: string): 'user' | 'assistant' | null {
   const r = rawAuthor(m);
+  if (NON_SPEAKERS.test(r)) return null;
   if (me && r && r.toLowerCase() === me.toLowerCase()) return 'user';
   if (USER_ROLES.test(r)) return 'user';
   if (AI_ROLES.test(r)) return 'assistant';
@@ -288,7 +291,7 @@ function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fal
   // Exports often name the user ("Qing") instead of a role. With the assistant known by role and exactly
   // one other name present, that name is the user; otherwise only an explicit --me tells them apart.
   if (!me) {
-    const unknown = new Set(msgs.filter((m) => speaker(m) === null && rawAuthor(m)).map(rawAuthor));
+    const unknown = new Set(msgs.filter((m) => speaker(m) === null && rawAuthor(m) && !NON_SPEAKERS.test(rawAuthor(m))).map(rawAuthor));
     if (unknown.size === 1 && msgs.some((m) => speaker(m) === 'assistant')) me = [...unknown][0];
   }
   const turns: Turn[] = [];
@@ -298,7 +301,7 @@ function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fal
     const who = speaker(m, me);
     const text = messageText(m).trim();
     if (!text) continue;
-    if (!who) { skipped += 1; continue; }
+    if (!who) { if (!NON_SPEAKERS.test(rawAuthor(m))) skipped += 1; continue; }
     const at = messageTime(m);
     if (who === 'user') for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
     else push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });

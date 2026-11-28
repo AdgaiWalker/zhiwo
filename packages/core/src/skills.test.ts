@@ -36,6 +36,14 @@ describe('skill library', () => {
     expect(s.list('proposed')).toHaveLength(0);
   });
 
+  it('host: claude covers claude-code and claude-ai, not codex', () => {
+    const s = new SkillStore(vault);
+    s.save('---\nname: review\ndescription: 代码评审时使用\nhost: [claude]\n---\n\n先读 diff', 'user');
+    expect(s.search('代码评审', { host: 'claude-code' })).toHaveLength(1);
+    expect(s.search('代码评审', { host: 'claude-ai' })).toHaveLength(1);
+    expect(s.search('代码评审', { host: 'codex' })).toHaveLength(0);
+  });
+
   it('Chinese names never share a folder', () => {
     const s = new SkillStore(vault);
     s.save(md('写周报', '写周报时使用'), 'user');

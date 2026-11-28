@@ -446,6 +446,16 @@ describe('watching for exports', () => {
 });
 
 describe('Meta Muse export (format unverified)', () => {
+  it('a Memory.md in an ordinary export is mentioned, never imported', () => {
+    const dir = join(tmp, 'workspace-export');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'MEMORY.md'), '- 项目用 Python 3.8（别人的笔记）');
+    writeFileSync(join(dir, 'conversations.json'), JSON.stringify([{ uuid: 'ws-1', name: 'x', chat_messages: [{ sender: 'human', text: '你好' }] }]));
+    const out = run(['import-chats', dir]);
+    expect(out).toContain('没有导入');
+    expect(run(['recall', 'Python'])).not.toContain('3.8');
+  });
+
   it('imports Memory.md as records, keeps Soul.md parked, and reads chats by shape', () => {
     const dir = join(tmp, 'muse-export');
     mkdirSync(join(dir, 'chats'), { recursive: true });

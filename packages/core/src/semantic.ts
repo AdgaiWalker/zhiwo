@@ -117,6 +117,22 @@ export class VectorCache {
     return Number((this.db.prepare('SELECT count(*) AS n FROM vec_rows WHERE tbl = ?').get(tbl) as { n: number | bigint }).n);
   }
 
+  /**
+   * Drop rows of records that are no longer live (forgotten, retracted,
+   * superseded, deleted): they only crowd the neighbour search. Returns how many.
+   */
+  prune(embedderId: string, live: ReadonlySet<string>): number {
+    if (!this.indexed) return 0;
+    const prefix = `vec_${createHash('sha256').update(embedderId).digest('hex').slice(0, 10)}_%`;
+    const dead = (this.db.prepare('SELECT n, rid, tbl FROM vec_rows WHERE tbl LIKE ?').all(prefix) as { n: number | bigint; rid: string; tbl: string }[])
+      .filter((r) => !live.has(r.rid));
+    for (const r of dead) {
+      this.db.prepare(`DELETE FROM ${r.tbl} WHERE rowid = ?`).run(BigInt(r.n));
+      this.db.prepare('DELETE FROM vec_rows WHERE n = ?').run(BigInt(r.n));
+    }
+    return dead.length;
+  }
+
   /** The `k` nearest records to `q`, with cosine similarity. */
   nearest(embedderId: string, q: Float32Array, k: number): { rid: string; sim: number }[] {
     if (!this.indexed) return [];
@@ -274,6 +290,11 @@ export async function hybridRecall(
     if (cache.indexed) {
       // Nearest neighbours inside SQLite, then only those this filter allows.
       const allowedIds = new Map(candidates.map((h) => [h.item.id, h]));
+      // Dead rows (no longer live records) count against the k limit: clear them out once the table nears it.
+      if (cache.size(embedder.id, q!.length) > VEC_MAX_K * 0.8) {
+        const live = new Set(vault.list({ statuses: ['active', 'hypothesis'], limit: 1_000_000 }).map((h) => h.item.id));
+        if (cache.size(embedder.id, q!.length) > live.size) cache.prune(embedder.id, live);
+      }
       // The table holds every record ever indexed — other spaces, forgotten ones — so asking for only as many
       // neighbours as there are candidates could let disallowed records crowd allowed ones out. Ask for all
       // rows (up to sqlite-vec's limit), then keep what this filter allows.
