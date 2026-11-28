@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+# a local vault must never be committed into this repo
+.zhiwo/
+vault/
+*.tsbuildinfo

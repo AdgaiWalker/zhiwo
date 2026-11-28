@@ -1,0 +1,28 @@
+{
+  "name": "@zhiwo/core",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Vault, self model, spaces, visibility, SQLite index, context compiler",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "yaml": "^2.8.1"
+  }
+}

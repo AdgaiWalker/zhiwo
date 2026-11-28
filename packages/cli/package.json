@@ -1,0 +1,25 @@
+{
+  "name": "zhiwo",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Zhiwo 知我 — let every AI know who you are. CLI: init / connect / mcp / hook",
+  "type": "module",
+  "main": "./dist/bin.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@zhiwo/core": "0.1.0",
+    "@zhiwo/server": "0.1.0"
+  },
+  "bin": {
+    "zhiwo": "./dist/bin.js"
+  }
+}

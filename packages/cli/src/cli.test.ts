@@ -1,0 +1,143 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connect } from './connect.js';
+
+/** These tests run the BUILT cli (npm run build first) with a fake HOME. */
+const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+let tmp: string;
+let home: string;
+let vault: string;
+let realHome: string | undefined;
+
+const run = (args: string[], input?: string) => execFileSync(process.execPath, [BIN, ...args, '--home', vault], {
+  encoding: 'utf8', input, env: { ...process.env, HOME: home }, cwd: tmp,
+});
+
+beforeAll(() => {
+  if (!existsSync(BIN)) throw new Error('build first: npm run build');
+  tmp = mkdtempSync(join(tmpdir(), 'zhiwo-cli-'));
+  home = join(tmp, 'home');
+  vault = join(tmp, 'vault');
+  mkdirSync(home);
+  realHome = process.env.HOME;
+  process.env.HOME = home; // connect() reads os.homedir()
+  run(['init']);
+});
+afterAll(() => {
+  process.env.HOME = realHome;
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('connect', () => {
+  const launch = () => ({ node: '/usr/bin/node', bin: '/opt/zhiwo/bin.js', home: vault });
+
+  it('adds hooks without clobbering existing entries, and is idempotent', () => {
+    const settings = join(home, '.claude', 'settings.json');
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(settings, JSON.stringify({
+      theme: 'dark',
+      hooks: { SessionStart: [{ matcher: '*', hooks: [{ type: 'command', command: 'echo mine' }] }] },
+    }));
+    const calls: string[][] = [];
+    const runClaude = (args: string[]) => { calls.push(args); };
+    connect('claude-code', launch(), { runClaude });
+    connect('claude-code', launch(), { runClaude });
+    expect(calls.filter((a) => a[1] === 'add')).toHaveLength(2);
+    expect(calls.at(-1)).toEqual(['mcp', 'add', '--scope', 'user', 'zhiwo', '--', '/usr/bin/node', '/opt/zhiwo/bin.js',
+      'mcp', '--client', 'claude-code', '--home', vault]);
+    const doc = JSON.parse(readFileSync(settings, 'utf8'));
+    expect(doc.theme).toBe('dark');
+    expect(doc.hooks.SessionStart).toHaveLength(2);
+    expect(doc.hooks.SessionStart[0].hooks[0].command).toBe('echo mine');
+    expect(doc.hooks.SessionStart[1].hooks[0].command).toContain('hook session-start --client claude-code');
+    expect(existsSync(`${settings}.bak-zhiwo`)).toBe(true);
+  });
+
+  it('writes and then replaces the codex TOML table', () => {
+    const config = join(home, '.codex', 'config.toml');
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    writeFileSync(config, 'model = "x"\n\n[mcp_servers.other]\ncommand = "o"\n');
+    connect('codex', launch());
+    connect('codex', { ...launch(), bin: '/opt/zhiwo2/bin.js' });
+    const toml = readFileSync(config, 'utf8');
+    expect(toml.match(/\[mcp_servers\.zhiwo\]/g)).toHaveLength(1);
+    expect(toml).toContain('/opt/zhiwo2/bin.js');
+    expect(toml).not.toContain('/opt/zhiwo/bin.js');
+    expect(toml).toContain('[mcp_servers.other]');
+    expect(toml).toContain('model = "x"');
+    const hooks = JSON.parse(readFileSync(join(home, '.codex', 'hooks.json'), 'utf8'));
+    expect(hooks.hooks.SessionStart).toHaveLength(1);
+  });
+
+  it('merges cursor mcp.json', () => {
+    const file = join(home, '.cursor', 'mcp.json');
+    mkdirSync(join(home, '.cursor'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ mcpServers: { other: { command: 'o' } } }));
+    connect('cursor', launch());
+    const doc = JSON.parse(readFileSync(file, 'utf8'));
+    expect(Object.keys(doc.mcpServers).sort()).toEqual(['other', 'zhiwo']);
+  });
+
+  it('refuses to touch invalid JSON', () => {
+    writeFileSync(join(home, '.cursor', 'mcp.json'), '{ broken');
+    expect(() => connect('cursor', launch())).toThrow(/not valid JSON/);
+  });
+});
+
+describe('hook session-start', () => {
+  it('emits Claude Code / Codex and Cursor shapes', () => {
+    run(['remember', '回答先给结论', '--facet', 'preference']);
+    const cc = JSON.parse(run(['hook', 'session-start', '--client', 'claude-code'], JSON.stringify({ cwd: tmp })));
+    expect(cc.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(cc.hookSpecificOutput.additionalContext).toContain('回答先给结论');
+    const cursor = JSON.parse(run(['hook', 'session-start', '--client', 'cursor'], '{}'));
+    expect(cursor.additional_context).toContain('<zhiwo>');
+  });
+
+  it('never fails the host tool, even without a vault', () => {
+    const out = execFileSync(process.execPath, [BIN, 'hook', 'session-start', '--client', 'codex', '--home', join(tmp, 'missing')], {
+      encoding: 'utf8', input: '{}',
+    });
+    expect(out).toBe('');
+  });
+});
+
+describe('mcp server over stdio', () => {
+  it('lists tools and round-trips remember → recall → get_me', async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [BIN, 'mcp', '--client', 'test', '--home', vault],
+      cwd: tmp,
+      stderr: 'pipe',
+    });
+    const client = new Client({ name: 'zhiwo-test', version: '0.0.0' });
+    await client.connect(transport);
+    try {
+      expect(client.getInstructions()).toContain('Zhiwo');
+      const tools = (await client.listTools()).tools.map((t) => t.name).sort();
+      expect(tools).toEqual(['forget', 'get_context', 'get_me', 'recall', 'remember']);
+
+      const saved = await client.callTool({
+        name: 'remember', arguments: { content: '写推特时喜欢用短句和反问', facet: 'voice' },
+      });
+      expect(JSON.stringify(saved.content)).toContain('已记住');
+
+      const found = await client.callTool({ name: 'recall', arguments: { query: '推特 短句' } });
+      expect(JSON.stringify(found.content)).toContain('反问');
+
+      const me = await client.callTool({ name: 'get_me', arguments: {} });
+      expect(JSON.stringify(me.content)).toContain('语言风格');
+
+      const receipts = readFileSync(join(vault, '.zhiwo', 'receipts.jsonl'), 'utf8');
+      expect(receipts).toContain('"tool":"recall"');
+    } finally {
+      await client.close();
+    }
+  }, 20_000);
+});
