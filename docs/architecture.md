@@ -49,7 +49,7 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | 写入是否要先扣下 | `heldFor` + `guard.ts`，在 `Vault.remember` 里执行 | 所有写入路径 |
 | 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
 | `.zhiwo/` 这个目录名、写锁的路径 | `statePath()` / `writeLockPath()`（`layout.ts`） | 所有读写状态文件的模块 |
-| 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`） | `Vault.policy` / `setTrust` / `setCapture` |
+| 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`）。改配置的函数不对包外导出 | 只有 `Vault.policy` / `setTrust` / `setCapture`（加写锁、记活动日志） |
 | 先写临时文件再改名的原子写入 | `atomicWrite()`（`fsutil.ts`） | 记录、来源、采集队列、配置 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
 | `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |

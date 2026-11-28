@@ -2,14 +2,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { atomicWrite } from './fsutil.js';
 import { resolvePermissions, type ClientConfig } from './guard.js';
 import type { ClientPolicy } from './types.js';
-import { statePath } from './layout.js';
+import { STATE_DIR, statePath } from './layout.js';
 
 /**
  * `.zhiwo/config.json`: who may read and write what (client policies, trust)
  * and the capture switches. This module owns the file — its location, its
  * defaults, how a client's policy is derived from it, and how it is changed.
  * `Vault` exposes it (`vault.policy()`, `vault.setTrust()`, …) and adds the
- * write lock and the activity log.
+ * write lock and the activity log — so the functions that CHANGE the file are
+ * for vault.ts only and are not part of the package's public surface.
  */
 
 export interface CaptureConfig {
@@ -29,13 +30,22 @@ export interface VaultConfig {
   capture?: Partial<CaptureConfig>;
 }
 
-export const DEFAULT_CONFIG: VaultConfig = {
+const DEFAULT_CONFIG: VaultConfig = {
   version: 1,
   clients: {},
   defaultPolicy: { spaces: ['*'], facets: ['*'], write: true },
 };
 
-export const configPath = (root: string): string => statePath(root, 'config.json');
+const CONFIG_FILE = 'config.json';
+
+export const configPath = (root: string): string => statePath(root, CONFIG_FILE);
+
+/** Write the default config if there is none. Returns the vault-relative name when it created the file. */
+export function initConfig(root: string): string | null {
+  if (existsSync(configPath(root))) return null;
+  atomicWrite(configPath(root), `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`);
+  return `${STATE_DIR}/${CONFIG_FILE}`;
+}
 
 /** The config as stored, with defaults filled in. An unreadable file reads as the defaults (`zhiwo doctor` reports it). */
 export function readConfig(root: string): VaultConfig {
@@ -43,7 +53,7 @@ export function readConfig(root: string): VaultConfig {
     const raw = JSON.parse(readFileSync(configPath(root), 'utf8'));
     return { ...DEFAULT_CONFIG, ...raw, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy } };
   } catch {
-    return DEFAULT_CONFIG;
+    return structuredClone(DEFAULT_CONFIG);
   }
 }
 
@@ -81,7 +91,7 @@ export function captureConfigOf(cfg: VaultConfig): CaptureConfig {
  */
 export function updateConfig(root: string, change: (raw: Record<string, any>) => void): void {
   const file = configPath(root);
-  const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { ...DEFAULT_CONFIG };
+  const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : structuredClone(DEFAULT_CONFIG);
   change(raw);
   atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
 }

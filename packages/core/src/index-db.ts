@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { LockBusyError } from './lock.js';
 import { parseItem } from './markdown.js';
 import type { Item } from './types.js';
 
@@ -143,7 +144,7 @@ export class VaultIndex {
     } catch (err) {
       // Another process is in the middle of a long write (an import, a backfill): read the index
       // as it is rather than stall — the next call picks the changes up.
-      if ((err as Error).name === 'LockBusyError') return { added: 0, updated: 0, removed: 0, skipped: plan.skipped };
+      if (err instanceof LockBusyError) return { added: 0, updated: 0, removed: 0, skipped: plan.skipped };
       throw err;
     }
   }

@@ -11,8 +11,14 @@ import {
 import { z } from 'zod';
 import { cleanConversationId } from './conversation.js';
 
-/** This package's version, from its package.json (one level above both `src/` and `dist/`). */
-const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+/**
+ * This package's version, from its package.json (one level above both `src/` and `dist/`). It is only a label
+ * in the MCP handshake: bundled into one file (a desktop build) there is no package.json beside it, and that
+ * must not stop the server from loading.
+ */
+const VERSION = (() => {
+  try { return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version; } catch { return '0.0.0'; }
+})();
 
 export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文库：用户是谁（语言风格、行为、知识、思维、偏好）、现在在做什么、各个项目的约定和决定。
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。

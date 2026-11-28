@@ -3,7 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_CONFIG, Vault, captureConfigOf, configPath, policyFor, readConfig, setTrustIn, updateConfig } from './index.js';
+import { captureConfigOf, configPath, policyFor, readConfig, setTrustIn, updateConfig } from './config.js';
+import { Vault } from './index.js';
+
+const DEFAULT_CONFIG = readConfig('/nonexistent-vault-for-defaults');
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'zhiwo-cfg-')); Vault.init(root); });
@@ -35,6 +38,9 @@ describe('config.ts', () => {
   it('an unreadable config reads as the defaults; capture defaults to on', () => {
     writeFileSync(configPath(root), '{ not json');
     expect(readConfig(root)).toEqual(DEFAULT_CONFIG);
+    // Each caller gets its own copy: changing one must not change what the next reader sees.
+    readConfig(root).clients.leak = { trust: 'trusted' };
+    expect(readConfig(root).clients).toEqual({});
     expect(captureConfigOf(readConfig(root))).toEqual({ enabled: true, excludeProjects: [] });
   });
 

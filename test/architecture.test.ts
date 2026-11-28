@@ -38,6 +38,8 @@ function imports(file: string): string[] {
   const visit = (n: ts.Node): void => {
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteralLike(n.moduleSpecifier)) {
       out.push(n.moduleSpecifier.text);
+    } else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && ts.isStringLiteralLike(n.moduleReference.expression)) {
+      out.push(n.moduleReference.expression.text);
     } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteralLike(n.argument.literal)) {
       out.push(n.argument.literal.text);
     } else if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) {
@@ -128,8 +130,14 @@ describe('no import cycles', () => {
 });
 
 describe('one implementation per rule', () => {
-  /** A pattern that spells a rule, and the only files allowed to contain it. */
-  const SINGLE_HOME: { rule: string; pattern: RegExp; homes: string[] }[] = [
+  /**
+   * A way of spelling a rule, and the only files allowed to spell it. `pattern` is matched against the source
+   * text; `piece` against each string in the code (comments and user-facing sentences that merely mention a
+   * path do not count). These catch the idiom coming back, not a determined workaround.
+   */
+  interface Rule { rule: string; homes: string[]; scope?: string[]; pattern?: RegExp; piece?: (s: string) => boolean }
+  const CORE_AND_SERVER = [...sources('core'), ...sources('server')];
+  const SINGLE_HOME: Rule[] = [
     { rule: 'what a bare "as of" date means → parseAsOf', pattern: /T23:59:59/, homes: ['packages/core/src/time.ts'] },
     {
       rule: 'space patterns (`projects/*`) → policyCoversSpace / servedFilter / the index query',
@@ -144,28 +152,39 @@ describe('one implementation per rule', () => {
     },
     {
       rule: 'the state directory name → statePath (the dsh plugin has no dependencies, so it spells it out)',
-      pattern: /'\.zhiwo'/,
+      piece: (s) => s === '.zhiwo' || s.startsWith('/.zhiwo') || s.startsWith('\\.zhiwo'),
       homes: ['packages/core/src/layout.ts', 'packages/dsh-plugin/src/index.ts'],
     },
-    { rule: 'the vault write lock path → writeLockPath', pattern: /'write\.lock'/, homes: ['packages/core/src/layout.ts'] },
+    {
+      rule: 'the vault write lock path → writeLockPath',
+      piece: (s) => s === 'write.lock' || s.endsWith('/write.lock'),
+      homes: ['packages/core/src/layout.ts'],
+    },
     { rule: 'the capture kill switch → captureOffByEnv', pattern: /env\.ZHIWO_CAPTURE_OFF/, homes: ['packages/core/src/config.ts'] },
-    { rule: 'write-then-rename → atomicWrite', pattern: /process\.pid\}\.tmp/, homes: ['packages/core/src/fsutil.ts'] },
-    { rule: 'where config.json is and how it is read → config.ts', pattern: /'config\.json'/, homes: ['packages/core/src/config.ts'] },
+    { rule: 'write-then-rename → atomicWrite', piece: (s) => s === '.tmp', homes: ['packages/core/src/fsutil.ts'] },
+    {
+      // Only in core and server: a tool that `connect` writes to may well have a config.json of its own.
+      rule: 'where config.json is and how it is read → config.ts',
+      piece: (s) => s === 'config.json' || s.endsWith('/config.json'),
+      scope: CORE_AND_SERVER,
+      homes: ['packages/core/src/config.ts'],
+    },
+    {
+      rule: 'config.json is changed only under the vault lock, with an activity entry → Vault.setTrust / setCapture',
+      pattern: /\bupdateConfig\(/,
+      homes: ['packages/core/src/config.ts', 'packages/core/src/vault.ts'],
+    },
     {
       rule: 'a client-supplied conversation id → cleanConversationId',
       pattern: /A-Za-z0-9\._:-\]/,
       homes: ['packages/server/src/conversation.ts'],
     },
-    {
-      rule: 'where this CLI lives on disk → selfLaunch',
-      pattern: /import\.meta\.url/,
-      homes: ['packages/cli/src/command.ts'],
-    },
+    { rule: 'where this CLI lives on disk → selfLaunch', pattern: /import\.meta\.url/, scope: sources('cli'), homes: ['packages/cli/src/command.ts'] },
   ];
 
-  it.each(SINGLE_HOME)('$rule', ({ pattern, homes }) => {
-    const scope = pattern.source.includes('import\\.meta') ? sources('cli') : ALL;
-    expect(scope.filter((f) => pattern.test(read(f)) && !homes.includes(f))).toEqual([]);
+  it.each(SINGLE_HOME)('$rule', ({ pattern, piece, homes, scope }) => {
+    const spelled = (f: string) => (pattern ? pattern.test(read(f)) : stringPieces(f).some(piece!));
+    expect((scope ?? ALL).filter((f) => spelled(f) && !homes.includes(f))).toEqual([]);
   });
 
   it('surfaces answer "what does Zhiwo know about X" through recall(), not by assembling the search themselves', () => {
@@ -200,8 +219,12 @@ describe('the CLI', async () => {
         const local = n.importClause.namedBindings.elements.find((e) => (e.propertyName ?? e.name).text === 'commands')?.name.text;
         if (local) imported.set(resolveRelative('packages/cli/src/bin.ts', n.moduleSpecifier.text), local);
       }
-      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'COMMANDS' && n.initializer && ts.isObjectLiteralExpression(n.initializer)) {
-        for (const p of n.initializer.properties) if (ts.isSpreadAssignment(p) && ts.isIdentifier(p.expression)) spread.add(p.expression.text);
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'COMMANDS' && n.initializer) {
+        // `{…}`, `{…} satisfies T`, `{…} as T`, `({…})` are all the same table.
+        let table: ts.Expression = n.initializer;
+        while (ts.isSatisfiesExpression(table) || ts.isAsExpression(table) || ts.isParenthesizedExpression(table)) table = table.expression;
+        expect(ts.isObjectLiteralExpression(table), 'COMMANDS must be an object literal that spreads the command groups').toBe(true);
+        for (const p of (table as ts.ObjectLiteralExpression).properties) if (ts.isSpreadAssignment(p) && ts.isIdentifier(p.expression)) spread.add(p.expression.text);
       }
       ts.forEachChild(n, visit);
     };
@@ -232,15 +255,45 @@ describe('the CLI', async () => {
   });
 });
 
-/** Names of the functions, constants and classes a file exports (not its types). */
+/**
+ * The text of every string in a file, from the syntax tree (so a path mentioned in a comment is not code):
+ * plain strings whole, template strings as the literal pieces between their `${…}`.
+ */
+function stringPieces(file: string): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push(n.text);
+    else if (ts.isTemplateExpression(n)) out.push(n.head.text, ...n.templateSpans.map((sp) => sp.literal.text));
+    ts.forEachChild(n, visit);
+  };
+  visit(parse(file));
+  return out;
+}
+
+/** Names of the functions, constants, classes and enums a file exports (not its types), however it spells the export. */
 function exportedValues(file: string): string[] {
   const exported = (n: ts.Node) => ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
   return parse(file).statements.flatMap((st) => {
+    // export { a, b as c }  (a re-export `export { a } from './x.js'` belongs to x)
+    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      return st.exportClause.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text);
+    }
     if (!exported(st)) return [];
-    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) return [st.name.text];
-    if (ts.isVariableStatement(st)) return st.declarationList.declarations.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : []));
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name) return [st.name.text];
+    if (ts.isVariableStatement(st)) {
+      const names = (b: ts.BindingName): string[] => (ts.isIdentifier(b) ? [b.text] : b.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : names(e.name))));
+      return st.declarationList.declarations.flatMap((d) => names(d.name));
+    }
     return [];
   });
+}
+
+/** Every identifier a file uses, from the syntax tree: a name in a comment or a string is not a use. */
+function identifiers(file: string): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: ts.Node): void => { if (ts.isIdentifier(n)) out.add(n.text); ts.forEachChild(n, visit); };
+  visit(parse(file));
+  return out;
 }
 
 describe('module interfaces stay as small as their users need', () => {
@@ -260,16 +313,14 @@ describe('module interfaces stay as small as their users need', () => {
       // Part of @zhiwo/server's documented interface (packages/server/README.md).
       'packages/server/src/mcp.ts: SERVER_INSTRUCTIONS',
     ]);
-    const everything = [
-      ...ALL,
-      ...PACKAGES.flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
-        .filter((f) => f.endsWith('.test.ts')).map((f) => posix(join('packages', pkg, 'src', f)))),
-      ...readdirSync(join(ROOT, 'scripts')).map((f) => `scripts/${f}`),
-    ].map((f) => ({ f, text: read(f) }));
+    const tests = PACKAGES.flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
+      .filter((f) => /\.test\.\w+$/.test(f)).map((f) => posix(join('packages', pkg, 'src', f))));
+    const scripts = readdirSync(join(ROOT, 'scripts'), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => `scripts/${e.name}`);
+    const users = [...ALL, ...tests, ...scripts].map((f) => ({ f, names: identifiers(f) }));
     const orphans = ALL
       .filter((f) => !f.endsWith('/index.ts') && !f.includes('/lib/'))
       .flatMap((f) => exportedValues(f).map((name) => ({ f, name })))
-      .filter(({ f, name }) => !everything.some((o) => o.f !== f && new RegExp(`\\b${name}\\b`).test(o.text)))
+      .filter(({ f, name }) => !users.some((o) => o.f !== f && o.names.has(name)))
       .map(({ f, name }) => `${f}: ${name}`)
       .filter((x) => !ALLOWED.has(x));
     expect(orphans).toEqual([]);

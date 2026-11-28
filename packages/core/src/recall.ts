@@ -4,6 +4,7 @@ import { entityNeighbours } from './entities.js';
 import type { Embedder } from './lib/embedClient.js';
 import { sanitizeQuery } from './lib/querySanitizer.js';
 import { hybridRecall } from './semantic.js';
+import type { Hit } from './index-db.js';
 import type { ClientPolicy } from './types.js';
 import type { Vault } from './vault.js';
 
@@ -42,13 +43,30 @@ export async function recall(vault: Vault, policy: ClientPolicy, rawQuery: strin
   const empty: Delivery = { items: [], dropped: [], tokens: 0, has: () => false };
   if (!q.query) return { ...empty, query: '', sanitized: q.sanitized, pending: 0 };
   const filter = servedFilter(policy, { facets: opts.facets, spaces: opts.spaces, limit });
-  // Ask for more than `limit`: a candidate that `deliver` will refuse (wrong situation, held, expired) must
-  // not use up a place a deliverable record could have had. Then keep the best `limit` that will survive.
-  const wide = await hybridRecall(vault, q.query, { ...filter, limit: limit * 3 }, opts.embedder ?? null);
-  const admissible = (item: Parameters<typeof refusal>[1]) => !refusal(policy, item, { context: opts.context });
-  const r = { ...wide, hits: wide.hits.filter((h) => admissible(h.item)).slice(0, limit) };
-  const neighbours = entityNeighbours(vault, q.query, filter).filter((h) => admissible(h.item)).slice(0, limit);
-  const d = deliver(vault, policy, [...r.hits, ...neighbours], {
+  const embedder = opts.embedder ?? null;
+  const admissible = (h: Hit) => !refusal(policy, h.item, { context: opts.context });
+  const r = await hybridRecall(vault, q.query, filter, embedder);
+  let hits = r.hits;
+  // A candidate `deliver` will refuse (wrong situation, held, expired) must not use up a place a deliverable
+  // record could have had. Only then look further down the ranking, and only to fill those places: when
+  // nothing is refused the search is exactly the one above. The refused candidates stay in the list, so
+  // `deliver` still records why each was not given.
+  const lost = hits.filter((h) => !admissible(h)).length;
+  if (lost) {
+    const wider = await hybridRecall(vault, q.query, { ...filter, limit: limit * 3 }, embedder);
+    const have = new Set(hits.map((h) => h.item.id));
+    hits = [...hits, ...wider.hits.filter((h) => !have.has(h.item.id) && admissible(h)).slice(0, lost)];
+  }
+  // Same for records that use another name of an entity in the query: up to `limit` that can be delivered,
+  // plus the refused ones ranked among them.
+  const neighbours: Hit[] = [];
+  let places = limit;
+  for (const h of entityNeighbours(vault, q.query, filter)) {
+    if (!places) break;
+    neighbours.push(h);
+    if (admissible(h)) places -= 1;
+  }
+  const d = deliver(vault, policy, [...hits, ...neighbours], {
     tool: opts.tool ?? 'recall', query: q.query, context: opts.context, budgetTokens: opts.budgetTokens, receipt: opts.receipt,
   });
   return { ...d, query: q.query, sanitized: q.sanitized, degraded: r.degraded, pending: r.pending };

@@ -32,6 +32,8 @@ describe('recall()', () => {
     expect(vault.search('评审语气', { limit: 1 })[0]!.item.id).not.toBe(ok.item.id);
     const d = await recall(vault, policy, '评审语气', { limit: 1, context: 'coding', embedder: null });
     expect(d.items.map((i) => i.id)).toEqual([ok.item.id]);
+    // The refused candidate is still reported, with the reason.
+    expect(d.dropped).toEqual([expect.objectContaining({ reason: 'not_applicable' })]);
   });
 
   it('an empty query delivers nothing and writes no receipt', async () => {

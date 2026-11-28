@@ -8,7 +8,7 @@ import { withFileLock } from './lock.js';
 import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
-  DEFAULT_CONFIG, captureConfigOf, configPath, policyFor, readConfig, setCaptureIn, setTrustIn, updateConfig,
+  captureConfigOf, configPath, initConfig, policyFor, readConfig, setCaptureIn, setTrustIn, updateConfig,
   type CaptureConfig, type VaultConfig,
 } from './config.js';
 import { atomicWrite } from './fsutil.js';
@@ -238,7 +238,8 @@ export class Vault {
     put('now.md', NOW_TEMPLATE);
     put('README.md', VAULT_README);
     put('.gitignore', `${GITIGNORE_LINES.join('\n')}\n`);
-    put('.zhiwo/config.json', `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`);
+    const config = initConfig(root);
+    if (config) created.push(config);
     return { created };
   }
 

@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText } from '@zhiwo/core';
+import { LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
 import { TARGETS, connect, installedTargets, type Target } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
@@ -95,7 +95,7 @@ function statusCmd({ home }: Ctx): void {
   const vault = openVault(home);
   const live = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 });
   console.log(`资料库    ${home}（${live.length} 条记录）`);
-  console.log(`配置文件  ${home}/.zhiwo/.env（不进 git；环境变量优先）`);
+  console.log(`配置文件  ${statePath(home, '.env')}（不进 git；环境变量优先）`);
   const src = vault.sources.size();
   const st = pipelineStatus(vault);
   console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.pending} 个窗口，只存不抽取 ${st.parked} 份${st.failed ? `，失败 ${st.failed} 份` : ''}`);
