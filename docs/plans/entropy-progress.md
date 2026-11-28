@@ -24,7 +24,7 @@
 | 13 | bfc3a8f | 收窄模块接口：35 个「自己文件之外完全没人用」的函数和常量不再导出，其中 2 个连自己文件里也没人用（`currentVoiceCard`、`PERMISSION_NAMES`），直接删掉。架构测试新增一条：函数、常量、类不许无人使用地导出（类型不算；`lib/` 不算）。按第二轮独立复审的意见，架构测试改用 TypeScript 编译器解析 import 和导出，不再用正则：注释和字符串里的 `from '…'` 不再误报，带注释的动态 import、按包名 `zhiwo` 引用 CLI、伸进别的包的 `dist/` 都能拦住 |
 | 14 | 98f6835 | MCP 服务器报告的版本号从 `package.json` 读，不再在 `mcp.ts` 里另写一份 |
 | 15 | a5bd4b6 | `ZHIWO_CAPTURE_OFF` 只在 `captureOffByEnv()` 读一次（原来三处） |
-| 16 | 本次 | 测试文件原来不做类型检查（构建排除了它们，vitest 只剥类型不检查）。新增 `tsconfig.test.json`，CI 多跑一步 `tsc -p tsconfig.test.json`；现有 4 处类型错误已修 |
+| 16 | ce857cf | 测试文件原来不做类型检查（构建排除了它们，vitest 只剥类型不检查）。新增 `tsconfig.test.json`，CI 多跑一步 `tsc -p tsconfig.test.json`；现有 4 处类型错误已修 |
 
 ## 独立复审
 
@@ -50,6 +50,7 @@
 | # | 任务 | 状态 |
 | --- | --- | --- |
 | T8 | core 的公开接口：非类型的无主导出已经收掉（批 13），由测试守住。剩下的问题是 `index.ts` 仍然 `export *`，测试在用的内部函数（各种 `parseXxx`、`buildQuery` 等约 30 个）也因此对外可见 | 等 D5 |
+| T11 | CLI 还剩一点两套写法的痕迹：`commands/*.ts` 里的命令函数收 `Ctx`，而 `ops.ts`（464 行）和 `remote.ts`（298 行）里较长的命令体收 `(vault, o, out)`，由 `commands/` 里一行的包装调用。测试并不直接调用它们，所以这层 `out` 参数没有换来什么。把这些函数并进对应的命令组、删掉 `ops.ts` / `remote.ts` | 等主分支：这两个文件正在被改，纯搬移会让那边的改动全部要手工重放 |
 | T9 | `server/mcp.ts` 的 `createServer` 是一个 490 行的函数，登记 16 个工具。再长的话按「读 / 写 / 技能」拆成几个登记函数 | 暂不做，超过 600 行再拆 |
 
 `catch` 审查已做完（全部约 100 处）：都是有意的容错（可选文件不存在、工具正在写的半行 JSON、钩子不能打断宿主），只有一处值得你定，见 D6。
