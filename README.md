@@ -197,7 +197,7 @@ zhiwo scan [--hold]                  # 检查已经生效的记录里有没有�
 | [docs/integrations.md](docs/integrations.md) | 接哪些 AI 工具和 agent，对话怎么写回来 |
 | [docs/roadmap.md](docs/roadmap.md) | 进度、顺序、已知的不足 |
 | [docs/reference.md](docs/reference.md) | 文件格式、配置、全部命令和 MCP 工具 |
-| [docs/client-app.md](docs/client-app.md) | 客户端设想：记账软件风格的桌面和手机应用（未开始） |
+| [docs/client-app.md](docs/client-app.md) | 客户端设想：主页是聊天的桌面和手机应用（未开始） |
 
 ## 开发
 
