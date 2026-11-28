@@ -8,6 +8,7 @@
 | [integrations.md](integrations.md) | 接哪些 AI 工具和个人 agent；八条写入通道；原文和转述的区别 |
 | [roadmap.md](roadmap.md) | 做到哪了、接下来按什么顺序做、已知的不足 |
 | [backlog.md](backlog.md) | 待办的每一项：为什么做、可参考的旧代码、依赖；对修订历史、pgvector、Postgres 的评估 |
+| [review-2026-11-29.md](review-2026-11-29.md) | 一次架构和路线图审查：安全缺口、结构问题、顺序调整 |
 | [reference.md](reference.md) | 当前代码的实际行为：目录结构、记录文件格式、配置、命令、MCP 工具、回执 |
 | [history/rememly-porting-notes.md](history/rememly-porting-notes.md) | 历史：项目开始前对 Rememly 的盘点 |
 

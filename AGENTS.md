@@ -35,6 +35,9 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - **Extraction is untrusted input.** The conversation is fenced with a nonce; a candidate claiming the user
   said something must quote it or is downgraded to an inference; a supersede executes only through the four
   evidence gates in `extract.ts`, otherwise it is recorded as a conflict.
+- **Known gap (F1): agent writes are not yet trust-checked.** A model claiming `basis: stated` via `remember`
+  is believed and will be injected into every session; no injection scan runs on writes. Do not add remote or
+  web-facing surfaces before F1 lands (see docs/review-2026-11-29.md).
 - **Usage is not evidence.** How often a record was served must never raise its confidence.
 - **Guesses do not overwrite statements.** `observed` / `inferred` records start as hypotheses and cannot
   supersede anything until believed. Guards and LLM verdicts only suggest; conflicts go to the inbox.
