@@ -36,6 +36,14 @@ describe('skill library', () => {
     expect(s.list('proposed')).toHaveLength(0);
   });
 
+  it('Chinese names never share a folder', () => {
+    const s = new SkillStore(vault);
+    s.save(md('写周报', '写周报时使用'), 'user');
+    s.save(md('做汇报', '做汇报时使用'), 'user');
+    expect(s.list().map((k) => k.name).sort()).toEqual(['做汇报', '写周报'].sort());
+    expect(s.get('写周报')!.description).toBe('写周报时使用');
+  });
+
   it('keeps the replaced version, and imports a folder of skills', () => {
     const s = new SkillStore(vault);
     s.save(md('weekly-report', '写周报时使用'), 'user');

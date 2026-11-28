@@ -57,6 +57,15 @@ describe('dsh plugin', () => {
     expect(JSON.parse(calls.at(-1)!.stdin).hook_event_name).toBe('SessionEnd');
   });
 
+  it('a session never gets another session’s context', async () => {
+    const plugin = createPlugin({ home, now: () => 0, run: async (args) => (args[1] === 'session-start' ? JSON.stringify({ hookSpecificOutput: { additionalContext: 'acme 的约定' } }) : '') });
+    const { ctx, emit, contexts } = fakeDsh();
+    plugin(ctx);
+    await emit('agent/created', { agent: { id: 'a', session: { id: 'acme' } } });
+    expect(contexts[0]!.text({ session: { id: 'acme' } })).toBe('acme 的约定');
+    expect(contexts[0]!.text({ session: { id: 'blog' } })).toBe('');
+  });
+
   it('a failing zhiwo never breaks the harness', async () => {
     const plugin = createPlugin({ home: '/nonexistent/\0bad', now: () => 0, run: async () => 'not json' });
     const { ctx, emit, contexts } = fakeDsh();

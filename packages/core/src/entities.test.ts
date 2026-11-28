@@ -39,6 +39,20 @@ describe('entities', () => {
     expect(entityNeighbours(vault, '知我 用什么数据库', { statuses: ['active'] }).map((h) => h.item.body)).toContain('Zhiwo 用 node:sqlite');
   });
 
+  it('long Chinese names that share a beginning stay two entities', () => {
+    const s = new EntityStore(vault);
+    s.save({ name: '爱新觉罗玄烨', kind: 'person' });
+    s.save({ name: '爱新觉罗胤禛', kind: 'person' });
+    expect(s.list().map((e) => e.name).sort()).toEqual(['爱新觉罗玄烨', '爱新觉罗胤禛'].sort());
+  });
+
+  it('an entity called Go is not mentioned by "google"', () => {
+    new EntityStore(vault).save({ name: 'Go', kind: 'tool' });
+    vault.remember({ body: 'Go 的错误处理很啰嗦', facet: 'knowledge', space: 'personal', source: 'user' });
+    expect(entityNeighbours(vault, 'google 登录问题', { statuses: ['active'] })).toHaveLength(0);
+    expect(entityNeighbours(vault, '用 go 写服务', { statuses: ['active'] })).toHaveLength(1);
+  });
+
   it('matches Latin names as whole words', () => {
     expect(mentions('we use Go here', ['go'])).toBe(true);
     expect(mentions('a good idea', ['go'])).toBe(false);

@@ -9,6 +9,8 @@ import { completeJSON, isLlmConfigured } from './lib/llmClient.js';
 import { whenOf } from './time.js';
 import type { ClientPolicy, Item } from './types.js';
 import type { Vault } from './vault.js';
+import { withFileLock } from './lock.js';
+import { nameSlug } from './skills.js';
 
 /**
  * Entities and pages (roadmap C2): the people, projects, tools and places the
@@ -36,10 +38,7 @@ export interface Entity {
   notes: string;
 }
 
-const slugOf = (name: string) => {
-  const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return ascii || `e-${Buffer.from(name).toString('hex').slice(0, 16)}`;
-};
+const slugOf = (name: string) => nameSlug(name, 'e');
 
 export class EntityStore {
   constructor(private readonly vault: Vault) {}
@@ -70,7 +69,13 @@ export class EntityStore {
     return this.list().find((e) => [e.name, ...e.aliases].some((a) => a.toLowerCase() === n)) ?? null;
   }
 
+  private locked<T>(fn: () => T): T { return withFileLock(join(this.vault.root, '.zhiwo', 'write.lock'), fn); }
+
   save(input: { name: string; kind?: EntityKind; aliases?: string[]; notes?: string }): Entity {
+    return this.locked(() => this.saveUnlocked(input));
+  }
+
+  private saveUnlocked(input: { name: string; kind?: EntityKind; aliases?: string[]; notes?: string }): Entity {
     const existing = this.find(input.name);
     const slug = existing?.slug ?? slugOf(input.name);
     const name = existing?.name ?? input.name.trim();
@@ -87,7 +92,9 @@ export class EntityStore {
     return e;
   }
 
-  remove(name: string): void {
+  remove(name: string): void { this.locked(() => this.removeUnlocked(name)); }
+
+  private removeUnlocked(name: string): void {
     const e = this.find(name);
     if (!e) throw new Error(`没有实体 ${name}`);
     rmSync(join(this.dir(), `${e.slug}.md`), { force: true });
@@ -142,11 +149,10 @@ export function writeEntityPage(vault: Vault, entity: Entity, text: string): str
 /** Extra hits for a query that names an entity: records using its OTHER names. */
 export function entityNeighbours(vault: Vault, query: string, filter: Parameters<Vault['list']>[0]): Hit[] {
   const store = new EntityStore(vault);
-  const q = query.toLowerCase();
   const out: Hit[] = [];
   for (const e of store.list()) {
     const names = [e.name, ...e.aliases];
-    if (!names.some((n) => q.includes(n.toLowerCase()))) continue;
+    if (!mentions(query, names)) continue; // word-aware: an entity called Go is not in "google"
     for (const h of vault.list({ ...filter, limit: 100_000 })) {
       if (mentions(`${h.item.title}\n${h.item.body}`, names)) out.push({ ...h, score: 0.5 });
     }

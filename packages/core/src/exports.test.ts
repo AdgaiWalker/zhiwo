@@ -248,3 +248,17 @@ describe('formats nobody documents (Meta Muse, Meta AI)', () => {
     expect(vault.sources.get('muse', 'm1')).toMatchObject({ channel: 'import', fidelity: 'verbatim' });
   });
 });
+
+describe('generic exports that name people instead of roles', () => {
+  it('the one unknown name beside a known assistant is the user; otherwise --me decides, and skips are counted', async () => {
+    const named = [{ id: 'n1', messages: [{ author: 'Qing Jiang', text: '我在学日语' }, { author: 'Muse', text: '加油' }] }];
+    expect(parseGenericChats(named)[0]!.turns.map((t) => t.role)).toEqual(['user', 'assistant']);
+    const twoNames = [{ id: 'n2', messages: [{ author: 'Qing', text: '你好' }, { author: 'Lily', text: '在吗' }] }];
+    expect(parseGenericChats(twoNames)[0]).toMatchObject({ turns: [], skipped: 2 });
+    expect(parseGenericChats(twoNames, 'x', 'Qing')[0]!.turns.map((t) => t.text)).toEqual(['你好']);
+    const dir = join(root, 'named');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'chats.json'), JSON.stringify(twoNames));
+    expect((await planChatImport(dir, { generic: true })).unknownSpeaker).toBe(2);
+  });
+});

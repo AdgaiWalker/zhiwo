@@ -85,7 +85,6 @@ const textOf = (content: unknown): string => {
 /** The plugin, with its outside world injectable (tests). */
 export function createPlugin(deps: Deps) {
   const contextBySession = new Map<string, string>();
-  let lastContext = '';
   /** The assistant's latest reply in the turn being played, per session. */
   const pendingReply = new Map<string, { text: string; at: number }>();
   const dir = join(deps.home, '.zhiwo', 'transcripts', 'dsh');
@@ -109,7 +108,8 @@ export function createPlugin(deps: Deps) {
       order: 900,
       interpolate: false,
       // Must be synchronous: the text is fetched when the agent starts and cached.
-      text: ({ agent, session }) => contextBySession.get(session?.id ?? agent?.session?.id ?? agent?.id ?? '') ?? lastContext,
+      // Only this session's own context: another session's may belong to another project.
+      text: ({ agent, session }) => contextBySession.get(session?.id ?? agent?.session?.id ?? agent?.id ?? '') ?? '',
     });
 
     ctx.on('agent/created', async ({ agent }: { agent: Agent }) => {
@@ -119,7 +119,6 @@ export function createPlugin(deps: Deps) {
         const parsed = JSON.parse(out) as { hookSpecificOutput?: { additionalContext?: string } };
         const text = parsed.hookSpecificOutput?.additionalContext ?? '';
         if (text) {
-          lastContext = text;
           contextBySession.set(agent?.session?.id ?? agent?.id ?? '', text);
         }
       } catch { /* no context: the session simply runs without it */ }

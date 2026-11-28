@@ -45,6 +45,8 @@ export interface ExportedConversation {
   startedAt: string;
   updatedAt: string;
   turns: Turn[];
+  /** Messages left out because their speaker could not be told (generic formats only). */
+  skipped?: number;
 }
 
 const iso = (v: unknown): string | undefined => {
@@ -243,9 +245,14 @@ const MSG_LISTS = ['messages', 'chat_messages', 'turns', 'items', 'entries', 'co
 const USER_ROLES = /^(user|human|me|self|you_user|owner)$/i;
 const AI_ROLES = /^(assistant|ai|bot|model|agent|muse|meta ?ai|meta_ai|system_assistant|gemini|chatgpt|claude)$/i;
 
-function speaker(m: Record<string, any>): 'user' | 'assistant' | null {
-  const raw = m.role ?? m.author?.role ?? m.author?.name ?? m.author ?? m.sender?.role ?? m.sender ?? m.from ?? m.speaker ?? m.actor;
-  const r = typeof raw === 'string' ? raw.trim() : '';
+function rawAuthor(m: Record<string, any>): string {
+  const raw = m.role ?? m.author?.role ?? m.author?.name ?? m.author ?? m.sender?.role ?? m.sender?.name ?? m.sender ?? m.from ?? m.speaker ?? m.actor;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function speaker(m: Record<string, any>, me?: string): 'user' | 'assistant' | null {
+  const r = rawAuthor(m);
+  if (me && r && r.toLowerCase() === me.toLowerCase()) return 'user';
   if (USER_ROLES.test(r)) return 'user';
   if (AI_ROLES.test(r)) return 'assistant';
   if (typeof m.is_user === 'boolean') return m.is_user ? 'user' : 'assistant';
@@ -264,8 +271,9 @@ function messageText(m: Record<string, any>): string {
 
 const messageTime = (m: Record<string, any>) => iso(m.timestamp ?? m.created_at ?? m.create_time ?? m.createdAt ?? m.time ?? m.date ?? m.timestamp_ms);
 
-const looksLikeMessage = (x: unknown): boolean => !!x && typeof x === 'object' && speaker(x as Record<string, any>) !== null
-  && messageText(x as Record<string, any>).trim().length > 0;
+/** A message by shape: some author field and some text (the author may be a person's name). */
+const looksLikeMessage = (x: unknown): boolean => !!x && typeof x === 'object' && !Array.isArray(x)
+  && rawAuthor(x as Record<string, any>) !== '' && messageText(x as Record<string, any>).trim().length > 0;
 
 function messageList(o: Record<string, any>): Record<string, any>[] | null {
   for (const k of MSG_LISTS) {
@@ -276,18 +284,26 @@ function messageList(o: Record<string, any>): Record<string, any>[] | null {
   return null;
 }
 
-function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fallbackId: string): ExportedConversation | null {
+function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fallbackId: string, me?: string): ExportedConversation | null {
+  // Exports often name the user ("Qing") instead of a role. With the assistant known by role and exactly
+  // one other name present, that name is the user; otherwise only an explicit --me tells them apart.
+  if (!me) {
+    const unknown = new Set(msgs.filter((m) => speaker(m) === null && rawAuthor(m)).map(rawAuthor));
+    if (unknown.size === 1 && msgs.some((m) => speaker(m) === 'assistant')) me = [...unknown][0];
+  }
   const turns: Turn[] = [];
+  let skipped = 0;
   const sorted = msgs.every((m) => messageTime(m)) ? [...msgs].sort((a, b) => messageTime(a)!.localeCompare(messageTime(b)!)) : msgs;
   for (const m of sorted) {
-    const who = speaker(m);
+    const who = speaker(m, me);
     const text = messageText(m).trim();
-    if (!who || !text) continue;
+    if (!text) continue;
+    if (!who) { skipped += 1; continue; }
     const at = messageTime(m);
     if (who === 'user') for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
     else push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });
   }
-  if (!turns.length) return null;
+  if (!turns.length) return skipped ? { format: 'generic', id: String(o.id ?? fallbackId), startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), turns: [], skipped } : null;
   const id = String(o.id ?? o.conversation_id ?? o.uuid ?? o.thread_id ?? o.chat_id ?? fallbackId);
   // No time anywhere (it happens in undocumented exports): date it now rather than 1970, or every
   // record learned from it would look decades old and fade at once.
@@ -295,11 +311,12 @@ function toConversation(o: Record<string, any>, msgs: Record<string, any>[], fal
   return {
     format: 'generic', id, title: typeof o.title === 'string' ? o.title : typeof o.name === 'string' ? o.name : undefined,
     startedAt, updatedAt: iso(o.updated_at ?? o.update_time) ?? turns.at(-1)?.at ?? startedAt, turns,
+    ...(skipped ? { skipped } : {}),
   };
 }
 
 /** Every conversation found in one parsed JSON document, by shape. */
-export function parseGenericChats(raw: unknown, fileName = 'export'): ExportedConversation[] {
+export function parseGenericChats(raw: unknown, fileName = 'export', me?: string): ExportedConversation[] {
   const out: ExportedConversation[] = [];
   const seen = new Set<unknown>();
   const visit = (x: unknown, path: string, depth: number) => {
@@ -314,7 +331,7 @@ export function parseGenericChats(raw: unknown, fileName = 'export'): ExportedCo
           groups.set(key, [...(groups.get(key) ?? []), m]);
         }
         for (const [key, msgs] of groups) {
-          const c = toConversation({}, msgs, key || `${fileName}${path}`);
+          const c = toConversation({}, msgs, key || `${fileName}${path}`, me);
           if (c) out.push(c);
         }
         return;
@@ -324,7 +341,7 @@ export function parseGenericChats(raw: unknown, fileName = 'export'): ExportedCo
     }
     const o = x as Record<string, any>;
     const msgs = messageList(o);
-    if (msgs) { const c = toConversation(o, msgs, `${fileName}${path}`); if (c) out.push(c); return; }
+    if (msgs) { const c = toConversation(o, msgs, `${fileName}${path}`, me); if (c) out.push(c); return; }
     for (const [k, v] of Object.entries(o)) visit(v, `${path}-${k}`, depth + 1);
   };
   visit(raw, '', 0);
@@ -413,7 +430,7 @@ export function exportFiles(path: string, opts: { generic?: boolean } = {}): Exp
 }
 
 /** Every conversation in an export, one at a time. */
-export async function* readExport(path: string, opts: { generic?: boolean } = {}): AsyncGenerator<ExportedConversation> {
+export async function* readExport(path: string, opts: { generic?: boolean; me?: string } = {}): AsyncGenerator<ExportedConversation> {
   const files = exportFiles(path, opts);
   if (!files.length) {
     throw new Error('这里面没有聊天记录：需要 ChatGPT / Claude 导出包里的 conversations.json，或 Google Takeout「我的活动 → Gemini Apps」的 JSON（导出时把格式选为 JSON）');
@@ -424,7 +441,7 @@ export async function* readExport(path: string, opts: { generic?: boolean } = {}
       for await (const c of file.open()) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
       let doc: unknown;
       try { doc = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { continue; }
-      yield* parseGenericChats(doc, basename(file.name, '.json'));
+      yield* parseGenericChats(doc, basename(file.name, '.json'), opts.me);
       continue;
     }
     if (file.kind === 'gemini') {
@@ -453,6 +470,8 @@ export interface ChatImportOptions {
   generic?: boolean;
   /** Client name for conversations found that way. */
   client?: string;
+  /** The user's display name in such exports (when messages carry names instead of roles). */
+  me?: string;
 }
 
 export interface ChatImportPlan {
@@ -463,6 +482,8 @@ export interface ChatImportPlan {
   /** Outside the --since range. */
   skipped: number;
   turns: number;
+  /** Messages left out: their speaker could not be told apart (pass the user's name with --me). */
+  unknownSpeaker: number;
   chars: number;
   windows: number;
   redactions: number;
@@ -473,10 +494,11 @@ export interface ChatImportPlan {
 /** Read the whole export and say what importing it would mean. Stores nothing. */
 export async function planChatImport(path: string, opts: ChatImportOptions = {}): Promise<ChatImportPlan> {
   const plan: ChatImportPlan = {
-    formats: [], conversations: 0, empty: 0, skipped: 0, turns: 0, chars: 0, windows: 0, redactions: 0,
+    formats: [], conversations: 0, empty: 0, skipped: 0, turns: 0, unknownSpeaker: 0, chars: 0, windows: 0, redactions: 0,
     tokens: { input: 0, low: 0, high: 0 }, range: {},
   };
-  for await (const c of readExport(path, { generic: opts.generic })) {
+  for await (const c of readExport(path, { generic: opts.generic, me: opts.me })) {
+    plan.unknownSpeaker += c.skipped ?? 0;
     if (opts.since && Date.parse(c.updatedAt) < opts.since) { plan.skipped += 1; continue; }
     if (!c.turns.length) { plan.empty += 1; continue; }
     if (!plan.formats.includes(c.format)) plan.formats.push(c.format);
@@ -507,7 +529,7 @@ export async function runChatImport(
 ): Promise<{ results: ChatImportResult[] }> {
   // Counts only: keeping every stored conversation's turns here would hold the whole export in memory.
   const results: ChatImportResult[] = [];
-  for await (const c of readExport(path, { generic: opts.generic })) {
+  for await (const c of readExport(path, { generic: opts.generic, me: opts.me })) {
     if (opts.since && Date.parse(c.updatedAt) < opts.since) continue;
     if (!c.turns.length) continue;
     const r = vault.sources.ingest({

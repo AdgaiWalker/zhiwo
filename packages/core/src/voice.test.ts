@@ -51,6 +51,15 @@ describe('voice card', () => {
     expect(compileMe(vault, all).text).toContain(`原句样本：「${c.samples[0]!.text}」`);
   });
 
+  it('a new card too narrow to stand does not knock out the active one', () => {
+    const first = writeVoiceCard(vault, analyzeVoice(vault));
+    expect(first.status).toBe('active');
+    // Measured on one conversation only: not enough spread to stand.
+    const narrow = writeVoiceCard(vault, { ...analyzeVoice(vault), text: '用户的语言风格（只量了一段对话）：很短。', refs: new Map([['source:chatgpt:c0', '2025-08-01T00:00:00Z']]) });
+    expect(narrow.status).toBe('hypothesis');
+    expect(vault.get(first.id)!.item.status).toBe('active');
+  });
+
   it('a new card replaces the old one as its past version', () => {
     const first = writeVoiceCard(vault, analyzeVoice(vault));
     for (let i = 0; i < 6; i += 1) conv(`d${i}`, `2025-0${i + 1}`, ['Please check this design, thanks!', 'Could you make it shorter please?']);

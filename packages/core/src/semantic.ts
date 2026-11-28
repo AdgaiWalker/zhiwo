@@ -102,6 +102,21 @@ export class VectorCache {
     return row?.key === hashOf(embedderId, text);
   }
 
+  /** rid → text key of every record indexed for this embedder (one query, for a whole recall). */
+  indexedKeys(embedderId: string): Map<string, string> {
+    if (!this.indexed) return new Map();
+    const prefix = `vec_${createHash('sha256').update(embedderId).digest('hex').slice(0, 10)}_%`;
+    const rows = this.db.prepare('SELECT rid, key FROM vec_rows WHERE tbl LIKE ?').all(prefix) as { rid: string; key: string }[];
+    return new Map(rows.map((r) => [r.rid, r.key]));
+  }
+
+  /** Rows in this embedder's table (every record ever indexed, whatever its status now). */
+  size(embedderId: string, dim: number): number {
+    if (!this.indexed) return 0;
+    const tbl = this.table(embedderId, dim);
+    return Number((this.db.prepare('SELECT count(*) AS n FROM vec_rows WHERE tbl = ?').get(tbl) as { n: number | bigint }).n);
+  }
+
   /** The `k` nearest records to `q`, with cosine similarity. */
   nearest(embedderId: string, q: Float32Array, k: number): { rid: string; sim: number }[] {
     if (!this.indexed) return [];
@@ -159,8 +174,11 @@ export async function ensureEmbedded(
 ): Promise<EmbedProgress> {
   const allowed = items.filter(embeddable);
   const missing: Item[] = [];
+  // Records already in the neighbour index with this very text need no lookup at all.
+  const indexed = cache.indexedKeys(embedder.id);
   for (const i of allowed) {
     const text = embedText(i);
+    if (indexed.size && indexed.get(i.id) === hashOf(embedder.id, text)) continue;
     const v = cache.get(embedder.id, text);
     if (!v) { missing.push(i); continue; }
     // Cached but not yet in the neighbour index (index added later, or the record was edited back).
@@ -256,7 +274,10 @@ export async function hybridRecall(
     if (cache.indexed) {
       // Nearest neighbours inside SQLite, then only those this filter allows.
       const allowedIds = new Map(candidates.map((h) => [h.item.id, h]));
-      scored = cache.nearest(embedder.id, q!, Math.min(VEC_MAX_K, Math.max(candidates.length, limit)))
+      // The table holds every record ever indexed — other spaces, forgotten ones — so asking for only as many
+      // neighbours as there are candidates could let disallowed records crowd allowed ones out. Ask for all
+      // rows (up to sqlite-vec's limit), then keep what this filter allows.
+      scored = cache.nearest(embedder.id, q!, Math.min(VEC_MAX_K, Math.max(cache.size(embedder.id, q!.length), limit)))
         .flatMap(({ rid, sim }) => { const h = allowedIds.get(rid); return h ? [{ ...h, score: sim }] : []; });
     } else {
       scored = candidates

@@ -80,6 +80,23 @@ describe('logging proxy', () => {
     expect((await fetch(`${proxy.url}/models`)).status).toBe(200);
   });
 
+  it('two chats with the same opening line stay two conversations', async () => {
+    proxy = await startProxy({ root, upstream: upUrl, client: 'bot', port: 0 });
+    const call = (messages: object[]) => fetch(`${proxy.url}/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', messages }),
+    });
+    await call([{ role: 'user', content: '你好' }]); // chat A
+    await call([{ role: 'user', content: '你好' }]); // chat B
+    await call([{ role: 'user', content: '你好' }, { role: 'assistant', content: '收到' }, { role: 'user', content: 'A 的第二句' }]);
+    const v = Vault.open(root);
+    try {
+      const all = v.sources.list({ client: 'bot' }).map((s) => v.sources.get('bot', s.id)!);
+      expect(all).toHaveLength(2);
+      expect(all.map((s) => s.generation)).toEqual([1, 1]); // never rewritten
+      expect(all.map((s) => s.turns.length).sort()).toEqual([2, 4]);
+    } finally { v.close(); }
+  });
+
   it('reads streamed replies and Anthropic messages; injects context only when asked', async () => {
     proxy = await startProxy({ root, upstream: upUrl, client: 'cli-app', port: 0, inject: true });
     const sse = await (await fetch(`${proxy.url}/chat/completions`, {

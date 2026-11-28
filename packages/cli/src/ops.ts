@@ -306,7 +306,8 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   const client = typeof o.client === 'string' ? o.client : o.from === 'meta-ai' ? 'meta-ai' : o.from === 'muse' ? 'muse' : 'imported';
   const docs = await readAgentDocs(path);
   let plan;
-  try { plan = await planChatImport(path, { since, generic }); } catch (err) { if (!docs.length) throw err; plan = null; }
+  const me = typeof o.me === 'string' ? o.me : undefined;
+  try { plan = await planChatImport(path, { since, generic, me }); } catch (err) { if (!docs.length) throw err; plan = null; }
   if (docs.length) {
     out(`找到 agent 文件：${docs.map((d) => d.file.split('/').pop()).join('、')}${generic ? '' : '（Meta Muse 的导出？加 --from muse 也读其中的聊天）'}`);
     if (!o['dry-run']) await importAgentDocs(vault, docs, client, out);
@@ -316,6 +317,7 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
     return;
   }
   if (generic) out('按结构识别（这类导出没有公开的格式说明，结果请先用 --dry-run 核对）。');
+  if (plan.unknownSpeaker) out(`有 ${plan.unknownSpeaker} 条消息分不清是谁说的，没有导入。如果导出里用的是你的名字，加 --me <你在导出里的名字>。`);
   const names = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', generic: '其他格式' } as const;
   out(`${plan.formats.map((f) => names[f]).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
     `${plan.range.from ? `（${plan.range.from.slice(0, 10)} ～ ${plan.range.to!.slice(0, 10)}）` : ''}`);
@@ -324,7 +326,7 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息。`);
   out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
   if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
-  const r = await runChatImport(vault, path, { since, extract: o.extract === true, generic, client });
+  const r = await runChatImport(vault, path, { since, extract: o.extract === true, generic, client, me });
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
   out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);

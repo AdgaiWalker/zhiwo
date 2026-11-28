@@ -16,9 +16,12 @@ import { DATA_NOTICE, Vault, compileSession, type Turn } from '@zhiwo/core';
  *  - The client's API key goes straight upstream; it is never stored or logged.
  *  - System prompts are the APP's, not the user's: they are not stored.
  *  - `inject` (opt-in) adds the user's compiled context as a system message.
- *  - A conversation is recognised by its first user message (requests carry
- *    the whole history, so each call extends the same source), or by an
- *    `x-zhiwo-conversation` header when the client can send one.
+ *  - A conversation is recognised by its HISTORY: every call carries the
+ *    whole conversation so far, so a request whose history (everything before
+ *    its last user message) is a conversation this proxy already saw continues
+ *    it; anything else starts a new one. Two chats that both open with "你好"
+ *    stay two. An `x-zhiwo-conversation` header overrides this. (The map lives
+ *    in the proxy process: after a restart, a continuing chat starts a new source.)
  *  - The proxy's client name is untrusted by default: what is extracted from it
  *    waits in `zhiwo inbox`. Only point YOUR OWN client at it — a bot that
  *    talks to other people would put their words in your mouth.
@@ -105,11 +108,24 @@ function injectContext(kind: Kind, body: Record<string, any>, text: string): voi
 
 export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const upstream = opts.upstream.replace(/\/+$/, '');
+  /** hash of a conversation's turns so far → its id; bounded, oldest dropped first. */
+  const known = new Map<string, string>();
+  const keyOf = (turns: Turn[]) => createHash('sha256').update(JSON.stringify(turns.map((t) => [t.role, t.text]))).digest('hex');
+  const remember = (turns: Turn[], id: string) => {
+    known.set(keyOf(turns), id);
+    if (known.size > 10_000) known.delete(known.keys().next().value!);
+  };
+  /** `turns` is the request's history including its new user message (not yet the reply). */
   const conversationOf = (req: IncomingMessage, turns: Turn[]): string => {
     const given = req.headers['x-zhiwo-conversation'];
     if (typeof given === 'string' && given.trim()) return given.trim().replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 120);
+    let lastUser = turns.length - 1;
+    while (lastUser >= 0 && turns[lastUser]!.role !== 'user') lastUser -= 1;
+    const before = turns.slice(0, Math.max(0, lastUser));
+    const seen = before.length ? known.get(keyOf(before)) : undefined;
+    if (seen) return seen;
     const first = turns.find((t) => t.role === 'user')?.text ?? '';
-    return `p-${createHash('sha256').update(first).digest('hex').slice(0, 16)}`;
+    return `p-${createHash('sha256').update(`${first}\n${Date.now()}\n${Math.random()}`).digest('hex').slice(0, 16)}`;
   };
 
   const store = (id: string, turns: Turn[]) => {
@@ -177,8 +193,11 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       const reply = streamed ? streamedReply(kind, text) : replyText(kind, JSON.parse(text));
       const turns = requestTurns(body);
       if (!turns.some((t) => t.role === 'user')) return;
+      const id = conversationOf(req, turns);
       if (reply) turns.push({ role: 'assistant', text: reply });
-      store(conversationOf(req, turns), turns);
+      // The next call of this conversation will carry exactly these turns as its history.
+      remember(turns, id);
+      store(id, turns);
     } catch { /* a reply we cannot read is passed through, just not kept */ }
   }
 

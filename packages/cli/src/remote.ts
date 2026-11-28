@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { AuthStore, cleanLabel, startHttpServer } from '@zhiwo/server';
 import { BUILTIN_TRUSTED, compileContext, compileMe, isLlmConfigured, type Vault } from '@zhiwo/core';
 
 /**
@@ -69,6 +68,8 @@ export async function serveCommand(home: string, o: Opts, out: Out, worker: () =
     throw new Error(`监听 ${host} 时要用 --public-url 指定客户端访问的地址（例如 http://192.168.1.5:${port}）`);
   }
   const llm = isLlmConfigured();
+  // Loaded here, not at the top: every hook runs this CLI, and hooks never need the HTTP server.
+  const { startHttpServer } = await import('@zhiwo/server');
   let pending: NodeJS.Timeout | null = null;
   const h = await startHttpServer({
     root: home, port, host, publicUrl,
@@ -94,7 +95,8 @@ export async function serveCommand(home: string, o: Opts, out: Out, worker: () =
   });
 }
 
-export function tokenCommand(home: string, args: string[], out: Out): void {
+export async function tokenCommand(home: string, args: string[], out: Out): Promise<void> {
+  const { AuthStore, cleanLabel } = await import('@zhiwo/server');
   const auth = new AuthStore(home);
   try {
     const [sub, arg] = args;

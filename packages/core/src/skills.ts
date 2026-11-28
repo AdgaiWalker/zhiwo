@@ -1,6 +1,8 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { buildSkillMd, parseSkillMd, scanForInjection, slugify, type ParsedSkillMd } from './lib/skillMd.js';
+import { withFileLock } from './lock.js';
 import type { Vault } from './vault.js';
 
 /**
@@ -32,6 +34,18 @@ export interface Skill extends ParsedSkillMd {
 
 const META = '.zhiwo.json';
 
+/**
+ * A folder name for a name. ASCII names keep their readable slug; a name with
+ * anything else (Chinese, say) gets a hash of the WHOLE name appended, so
+ * 写周报 and 做汇报 never share a folder.
+ */
+export function nameSlug(name: string, fallback = 'x'): string {
+  const ascii = slugify(name).replace(/^skill$/, '');
+  // eslint-disable-next-line no-control-regex
+  if (ascii && !/[^\x00-\x7f]/.test(name)) return ascii;
+  return `${ascii || fallback}-${createHash('sha256').update(name.trim()).digest('hex').slice(0, 10)}`;
+}
+
 export class SkillStore {
   constructor(private readonly vault: Vault) {}
 
@@ -61,7 +75,7 @@ export class SkillStore {
   }
 
   get(name: string, status: Skill['status'] = 'active'): Skill | null {
-    return this.read(status, slugify(name)) ?? this.list(status).find((s) => s.name === name) ?? null;
+    return this.read(status, nameSlug(name, 'skill')) ?? this.list(status).find((s) => s.name === name || s.slug === name) ?? null;
   }
 
   /**
@@ -91,9 +105,14 @@ export class SkillStore {
    * Save a skill. The user (`by: 'user'`) saves it active; anything else
    * proposes it. Returns the stored skill.
    */
-  save(text: string, by: string): Skill {
+  /** Every write holds the vault write lock (re-entrant): another process may be approving or proposing. */
+  private locked<T>(fn: () => T): T { return withFileLock(join(this.vault.root, '.zhiwo', 'write.lock'), fn); }
+
+  save(text: string, by: string): Skill { return this.locked(() => this.saveUnlocked(text, by)); }
+
+  private saveUnlocked(text: string, by: string): Skill {
     const parsed = parseSkillMd(text);
-    const slug = slugify(parsed.name);
+    const slug = nameSlug(parsed.name, 'skill');
     const status: Skill['status'] = by === 'user' ? 'active' : 'proposed';
     const findings = scanForInjection(parsed.body);
     const dir = join(this.dir(status), slug);
@@ -112,7 +131,9 @@ export class SkillStore {
   }
 
   /** The user approves a proposed skill: it becomes active (replacing an active one of that name). */
-  approve(name: string): Skill {
+  approve(name: string): Skill { return this.locked(() => this.approveUnlocked(name)); }
+
+  private approveUnlocked(name: string): Skill {
     const s = this.get(name, 'proposed');
     if (!s) throw new Error(`没有待批准的技能 ${name}`);
     this.keepHistory('active', s.slug);
@@ -125,7 +146,9 @@ export class SkillStore {
   }
 
   /** Remove a skill (active or proposed). The last version is kept in history. */
-  remove(name: string, status: Skill['status'] = 'active'): void {
+  remove(name: string, status: Skill['status'] = 'active'): void { this.locked(() => this.removeUnlocked(name, status)); }
+
+  private removeUnlocked(name: string, status: Skill['status']): void {
     const s = this.get(name, status);
     if (!s) throw new Error(`没有技能 ${name}`);
     this.keepHistory(status, s.slug);

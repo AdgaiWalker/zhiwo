@@ -210,7 +210,8 @@ export function writeVoiceCard(vault: Vault, card: VoiceCard, now = new Date()):
     evidence: [...card.refs].map(([ref, at]) => ({ ref, at })),
     observedAt: latest,
   }, now);
-  if (old) vault.markReplaced(old.id, r.item.id, now);
+  // Only a card that stands replaces one that does: a hypothesis waits in the inbox beside the old card.
+  if (old && r.item.status === 'active') vault.markReplaced(old.id, r.item.id, now);
   return r.item;
 }
 

@@ -279,3 +279,21 @@ describe('sqlite-vec index (A8)', () => {
     } finally { c2.close(); }
   });
 });
+
+describe('sqlite-vec with a filter', () => {
+  it('records outside the filter never crowd allowed ones out of the neighbours', async () => {
+    const cache = VectorCache.for(vault);
+    const indexed = cache.indexed;
+    cache.close();
+    if (!indexed) return;
+    // Many personal records about replies (closest to the query), one work record also about replies.
+    for (let i = 0; i < 30; i += 1) vault.remember({ body: `回答风格第 ${i} 条：先给结论`, facet: 'preference', space: 'personal', source: 'user' });
+    vault.remember({ body: '给客户的回答要附上理由', facet: 'convention', space: 'work', source: 'user' });
+    vault.remember({ body: '端口用 8080', facet: 'fact', space: 'work', source: 'user' });
+    const emb = fakeEmbedder();
+    await hybridRecall(vault, '回答', servedFilter(all, { limit: 50 }), emb); // index everything
+    const workOnly: ClientPolicy = { name: 'w', spaces: ['work'], facets: ['*'], write: false };
+    const r = await hybridRecall(vault, '沟通方式', servedFilter(workOnly, { limit: 3 }), emb);
+    expect(r.hits.map((h) => h.item.body)).toContain('给客户的回答要附上理由');
+  });
+});

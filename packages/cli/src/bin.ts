@@ -67,7 +67,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
   zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
-  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--from muse|meta-ai | --format generic] [--client c]
+  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--from muse|meta-ai | --format generic] [--client c] [--me 你的名字]
                                      导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）；
                                      Meta Muse 等没有格式说明的导出按结构识别，Memory.md 作为记忆导入
   zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from chatgpt,gemini] [--consolidate-only] [--force]
@@ -162,6 +162,7 @@ async function main(argv: string[]): Promise<void> {
       sync: { type: 'boolean' },
       upstream: { type: 'string' },
       format: { type: 'string' },
+      me: { type: 'string' },
       inject: { type: 'boolean' },
       host: { type: 'string' },
       'public-url': { type: 'string' },
@@ -325,7 +326,7 @@ async function main(argv: string[]): Promise<void> {
       console.log(card.text);
       if (o.write) {
         const item = writeVoiceCard(vault, card);
-        console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设：对话跨度还不够，zhiwo confirm 后生效'}）。`);
+        console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设：对话跨度还不够，旧的风格卡（如果有）仍然有效；zhiwo confirm 后生效'}）。`);
       }
       if (typeof o.accept === 'string') {
         const picks = o.accept.split(',').map((x) => Number.parseInt(x, 10)).filter((x) => x >= 1 && x <= card.samples.length);
@@ -712,7 +713,7 @@ async function main(argv: string[]): Promise<void> {
 
     case 'token': {
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-      tokenCommand(home, rest, (l = '') => console.log(l));
+      await tokenCommand(home, rest, (l = '') => console.log(l));
       return;
     }
 
