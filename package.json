@@ -17,9 +17,12 @@
     "typecheck": "tsc -b packages/cli packages/dsh-plugin packages/app-api packages/desktop && npm --prefix packages/desktop run typecheck:renderer",
     "test": "vitest run",
     "zhiwo": "node packages/cli/dist/bin.js",
+    "e2e:prototype": "playwright test e2e/html-prototype.spec.ts",
     "eval": "node scripts/eval-extraction.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^22.20.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"

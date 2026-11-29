@@ -10,3 +10,5 @@ dist/
 vault/
 *.tsbuildinfo
 release/
+test-results/
+playwright-report/

@@ -1,0 +1,1813 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>知我 Zhiwo — 你的 AI 时代随手备忘录</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231d4ed8' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg-l: #faf9f6;
+      --bg-d: #0f1115;
+      --surface-l: #ffffff;
+      --surface-d: #161921;
+      --tint-l: #f0efe9;
+      --tint-d: #1e222d;
+      --ink-l: #141519;
+      --ink-d: #f1f2f6;
+      --muted-l: #4d5360;
+      --muted-d: #a3abb9;
+      --line-l: #e4e2dc;
+      --line-d: #262b38;
+      --border-l: #6e7482;
+      --border-d: #697184;
+      --accent-l: #1d4ed8;
+      --accent-d: #7aa8ff;
+      --accent-ink-l: #ffffff;
+      --accent-ink-d: #081226;
+      --ok-l: #156d3b;
+      --ok-d: #4ade80;
+      --warn-l: #9a3412;
+      --warn-d: #fbbf24;
+      --danger-l: #b91c1c;
+      --danger-d: #f87171;
+
+      --bg: var(--bg-l);
+      --surface: var(--surface-l);
+      --tint: var(--tint-l);
+      --ink: var(--ink-l);
+      --muted: var(--muted-l);
+      --line: var(--line-l);
+      --border: var(--border-l);
+      --accent: var(--accent-l);
+      --accent-ink: var(--accent-ink-l);
+      --ok: var(--ok-l);
+      --warn: var(--warn-l);
+      --danger: var(--danger-l);
+
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-d);
+        --surface: var(--surface-d);
+        --tint: var(--tint-d);
+        --ink: var(--ink-d);
+        --muted: var(--muted-d);
+        --line: var(--line-d);
+        --border: var(--border-d);
+        --accent: var(--accent-d);
+        --accent-ink: var(--accent-ink-d);
+        --ok: var(--ok-d);
+        --warn: var(--warn-d);
+        --danger: var(--danger-d);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-l), var(--bg-d));
+        --surface: light-dark(var(--surface-l), var(--surface-d));
+        --tint: light-dark(var(--tint-l), var(--tint-d));
+        --ink: light-dark(var(--ink-l), var(--ink-d));
+        --muted: light-dark(var(--muted-l), var(--muted-d));
+        --line: light-dark(var(--line-l), var(--line-d));
+        --border: light-dark(var(--border-l), var(--border-d));
+        --accent: light-dark(var(--accent-l), var(--accent-d));
+        --accent-ink: light-dark(var(--accent-ink-l), var(--accent-ink-d));
+        --ok: light-dark(var(--ok-l), var(--ok-d));
+        --warn: light-dark(var(--warn-l), var(--warn-d));
+        --danger: light-dark(var(--danger-l), var(--danger-d));
+      }
+
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --t-micro: 140ms;
+      --t-panel: 220ms;
+      color-scheme: light dark;
+      accent-color: var(--accent);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .sr-only:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    :where(button, input, textarea, summary, [tabindex="0"]):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Single-line top status anchor (fixed 48px -> CLS = 0) */
+    header.anchor-bar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      height: 48px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+      padding-inline: clamp(12px, 4vw, 28px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .anchor-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .sync-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      flex-shrink: 0;
+    }
+
+    .sync-dot.off { background: var(--border); }
+
+    @media (max-width: 400px) {
+      header.anchor-bar { padding-inline: 10px; gap: 6px; }
+      header.anchor-bar .btn-quiet { padding: 3px 7px; font-size: 11.5px; }
+      #sync-label {
+        max-width: 34vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
+
+    /* Pure Single-Canvas Stream */
+    main.stage {
+      min-height: calc(100svh - 48px);
+      width: min(650px, 100%);
+      margin: 0 auto;
+      padding: 20px clamp(12px, 4vw, 24px) 24px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    main.stage.is-resting {
+      justify-content: center;
+      padding-bottom: 7vh;
+    }
+
+    .hero-lead {
+      margin-bottom: 18px;
+    }
+
+    main.stage:not(.is-resting) .hero-lead {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    .hero-title {
+      margin: 0 0 6px;
+      font-size: clamp(19px, 4.5vw, 24px);
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.35;
+    }
+
+    .hero-sub {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    /* Stream Feed (《Z有钱》style user bubble -> structured slice cards -> 1-line friend echo) */
+    .feed {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+      padding-bottom: 20px;
+    }
+
+    .feed[hidden] { display: none !important; }
+
+    .moment {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .said-bubble {
+      margin-inline-start: auto;
+      width: fit-content;
+      max-width: 88%;
+      padding: 8px 13px;
+      border-radius: 14px 14px 4px 14px;
+      background: var(--ink);
+      color: var(--bg);
+      font-size: 14.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .pasted-bubble {
+      margin-inline-start: auto;
+      width: fit-content;
+      max-width: 88%;
+      padding: 6px 11px;
+      border-radius: 10px;
+      background: var(--tint);
+      border-inline-start: 2.5px solid var(--warn);
+      color: var(--muted);
+      font-size: 12.5px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .card-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-width: 96%;
+    }
+
+    .mem-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-inline-start: 3px solid var(--ok);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .mem-card.external { border-inline-start-color: var(--accent); }
+    .mem-card.superseded { border-inline-start-color: var(--accent); }
+    .mem-card.hypothesis {
+      border-style: dashed;
+      border-inline-start-style: solid;
+      border-inline-start-color: var(--warn);
+    }
+    .mem-card.held { border-inline-start-color: var(--danger); }
+
+    .mem-card-main {
+      flex: 1 1 210px;
+      min-width: 0;
+    }
+
+    .mem-facet-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 3px;
+      flex-wrap: wrap;
+    }
+
+    .mem-claim {
+      font-size: 14.5px;
+      font-weight: 550;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+
+    .mem-old-strike {
+      font-size: 12.5px;
+      color: var(--muted);
+      text-decoration: line-through;
+      margin-bottom: 2px;
+      overflow-wrap: anywhere;
+    }
+
+    .mem-card-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Context Fence Pill (anti-Gemini irrelevant show-off) */
+    .fence-pill {
+      min-block-size: 28px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--tint);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .fence-pill[data-fence="coding"],
+    .fence-pill[data-fence="writing"] {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: transparent;
+    }
+
+    .fence-pill[data-fence="vault"] {
+      border-color: var(--border);
+      color: var(--muted);
+      background: transparent;
+    }
+
+    .friend-echo {
+      font-size: 13px;
+      color: var(--muted);
+      padding-inline-start: 4px;
+      overflow-wrap: anywhere;
+    }
+
+    /* Contextual Sparks (solves blank-box paralysis, retreats when typing) */
+    .spark-wrap {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .spark-wrap[hidden] { display: none !important; }
+
+    .spark-btn {
+      min-block-size: 32px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 12.5px;
+      text-align: left;
+    }
+
+    .spark-btn:hover {
+      color: var(--ink);
+      border-color: var(--border);
+    }
+
+    /* Omni-Intent Input Box */
+    .composer-wrap {
+      position: sticky;
+      bottom: 14px;
+      margin-top: auto;
+    }
+
+    form.composer {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 11px 12px 9px;
+    }
+
+    form.composer:focus-within {
+      border-color: var(--accent);
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    form.composer[data-invalid="true"] {
+      border-color: var(--danger);
+      outline-color: var(--danger);
+    }
+
+    .sub-banner {
+      font-size: 12px;
+      color: var(--muted);
+      padding-bottom: 7px;
+      margin-bottom: 7px;
+      border-bottom: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+
+    .sub-banner[hidden],
+    .paste-tray[hidden],
+    .err-msg[hidden] { display: none !important; }
+
+    .paste-tray {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    .paste-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--tint);
+      border-inline-start: 2px solid var(--accent);
+      font-size: 12px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    textarea#intent-input {
+      field-sizing: content;
+      width: 100%;
+      min-block-size: 28px;
+      max-block-size: 150px;
+      border: 0;
+      padding: 2px 2px 6px;
+      resize: none;
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    textarea#intent-input:focus-visible { outline: none; }
+
+    .composer-foot {
+      min-height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .foot-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .foot-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-inline-start: auto;
+    }
+
+    .err-msg {
+      font-size: 12.5px;
+      color: var(--danger);
+    }
+
+    /* Buttons */
+    button {
+      min-block-size: 30px;
+      min-inline-size: 30px;
+      font: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border-radius: 8px;
+    }
+
+    .btn-quiet {
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      white-space: nowrap;
+    }
+
+    .btn-quiet:hover {
+      color: var(--ink);
+      background: var(--tint);
+    }
+
+    .btn-pri {
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: var(--accent-ink);
+      padding: 4px 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .btn-danger {
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--danger);
+      padding: 4px 10px;
+      white-space: nowrap;
+    }
+
+    .btn-circle-ghost {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+    }
+
+    .btn-circle-ghost[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .btn-send {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border-radius: 999px;
+      border: 0;
+      background: var(--ink);
+      color: var(--bg);
+    }
+
+    /* Top-layer Drawers (`AI 眼里的我` & `本机同步接入`, CLS = 0) */
+    dialog.drawer {
+      inset: 0;
+      width: auto;
+      height: auto;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+
+    dialog.drawer::backdrop { background: rgba(0, 0, 0, 0.32); }
+
+    .drawer-panel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: min(430px, 94vw);
+      height: 100svh;
+      background: var(--surface);
+      border-inline-start: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .drawer-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .drawer-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    .drawer-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 32px;
+    }
+
+    .synthesis-box {
+      padding-bottom: 14px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .sec-label {
+      margin: 0 0 10px;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+
+    .trait-item {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--tint);
+      margin-bottom: 8px;
+      font-size: 13.5px;
+    }
+
+    .trait-quote {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--line);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .trait-quote[hidden] { display: none !important; }
+
+    .scope-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .scope-tab {
+      min-block-size: 28px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .scope-tab[aria-selected="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--bg);
+      font-weight: 600;
+    }
+
+    .filter-banner {
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: var(--tint);
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+
+    .deck-row {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .diff-pre {
+      margin: 8px 0;
+      padding: 9px 11px;
+      border-radius: 7px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    @media (pointer: coarse) {
+      button {
+        min-block-size: 38px;
+      }
+    }
+
+    .diag-details {
+      margin-top: 18px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .diag-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      padding: 4px 0;
+    }
+
+    .diag-log {
+      margin: 8px 0;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-height: 140px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .drop-veil {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(15, 17, 21, 0.45);
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.99);
+    }
+
+    .drop-veil.active {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .drop-sheet {
+      padding: 16px 22px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1.5px dashed var(--accent);
+      font-weight: 600;
+    }
+
+    /* Compositor-only Motion (`transform` & `opacity` only, <= 220ms) */
+    @media (prefers-reduced-motion: no-preference) {
+      button,
+      .drop-veil {
+        transition: transform var(--t-micro) var(--ease), opacity var(--t-micro) var(--ease);
+      }
+      button:active { transform: scale(0.96); }
+      .moment,
+      .mem-card,
+      .paste-chip {
+        animation: card-rise var(--t-panel) var(--ease);
+      }
+      dialog.drawer[open] .drawer-panel {
+        animation: panel-slide var(--t-panel) var(--ease);
+      }
+    }
+
+    @keyframes card-rise {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes panel-slide {
+      from { transform: translateX(100%); }
+      to { transform: translateX(0); }
+    }
+  </style>
+</head>
+<body>
+  <header class="anchor-bar">
+    <div class="brand">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.5"></circle>
+        <circle cx="12" cy="12" r="2.8" fill="currentColor"></circle>
+      </svg>
+      <span>知我</span>
+    </div>
+
+    <div class="anchor-actions">
+      <button type="button" class="btn-quiet" id="sync-trigger" aria-controls="connect-drawer" aria-expanded="false">
+        <span class="sync-dot" id="sync-dot"></span>
+        <span id="sync-label">已同步 Cursor · Claude</span>
+      </button>
+      <button type="button" class="btn-quiet" id="mirror-trigger" aria-controls="mirror-drawer" aria-expanded="false">
+        <span>AI 眼里的我</span>
+        <strong id="mem-count">3</strong>
+      </button>
+    </div>
+  </header>
+
+  <main class="stage is-resting" id="stage">
+    <div class="hero-lead" id="hero-lead">
+      <h1 class="hero-title">想起什么关于你的事，随手丢进来</h1>
+      <div class="hero-sub">无论是习惯、思考方式、群里看到的启发还是纠偏，自动归档同步给你所有的 AI。</div>
+    </div>
+
+    <div class="feed" id="feed" hidden></div>
+
+    <div class="composer-wrap">
+      <form class="composer" id="intent-form" action="#record" method="POST" novalidate>
+        <div class="sub-banner" id="voice-banner" hidden>
+          口喷听写中 · 已载入个人热词（知我 / 小晚 / pnpm / MCP），语义入库但自动隔离标点文风统计
+        </div>
+        <div class="paste-tray" id="paste-tray" hidden></div>
+
+        <label for="intent-input" class="sr-only">输入你的想法、习惯、群聊启发或纠偏</label>
+        <textarea
+          id="intent-input"
+          name="intent"
+          rows="1"
+          aria-invalid="false"
+          data-error="intent-error"
+          placeholder="像跟老朋友备忘一样随口说一句，或粘贴群聊干货…"
+        ></textarea>
+
+        <div class="composer-foot">
+          <div class="foot-left">
+            <span class="err-msg" id="intent-error" hidden>先随口写一句，或者点下方引信试试效果</span>
+            <button type="button" class="btn-quiet" id="show-sparks-btn" hidden>输入灵感</button>
+          </div>
+          <div class="foot-right">
+            <button type="button" class="btn-circle-ghost" id="voice-btn" aria-label="口喷语音听写" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" x2="12" y1="19" y2="22"></line>
+              </svg>
+            </button>
+            <button type="submit" class="btn-send" id="send-btn" aria-label="投喂归档">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m5 12 7-7 7 7"></path>
+                <path d="M12 19V5"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <div class="spark-wrap" id="spark-tray">
+        <button type="button" class="spark-btn" data-spark="写代码统一用 pnpm；另外在晚姐群看到一句话：做产品先看用户愿不愿意拿真数据喂它">
+          一句话记两件事（习惯 + 群聊启发）
+        </button>
+        <button type="button" class="spark-btn" data-spark="不对，包管理器不用 npm 了改用 bun；而且写文章时别老硬扯我的旧代码项目">
+          纠正 AI 老毛病（替代旧认知 + 防跨界乱扯）
+        </button>
+        <button type="button" class="spark-btn" data-spark="和小晚讨论问题习惯先拆底层变量；我自己做决定偏直觉先行再去验证">
+          记认知方式与人物相处
+        </button>
+        <button type="button" class="spark-btn" data-open-mirror="1">
+          直接看看 AI 此刻眼里的我
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <div class="drop-veil" id="drop-veil" aria-hidden="true">
+    <div class="drop-sheet">松开以零消耗预览对话归档包</div>
+  </div>
+
+  <div class="sr-only" id="live-region" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Drawer 1: Anti-Black-Box Mirror ("AI 眼里的我") -->
+  <dialog class="drawer" id="mirror-drawer" aria-labelledby="mirror-title">
+    <div class="drawer-panel" id="mirror-panel">
+      <header class="drawer-head">
+        <h2 id="mirror-title">AI 此刻眼里的你（透明底牌）</h2>
+        <button type="button" class="btn-circle-ghost" id="mirror-close" aria-label="关闭侧写抽屉" autofocus>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </header>
+      <div class="drawer-scroll">
+        <div class="sr-only" id="mirror-live" aria-live="polite" aria-atomic="true"></div>
+        <section class="synthesis-box">
+          <h3 class="sec-label">阶段性自我侧写（每一句均可展开看原话出处，零黑盒）</h3>
+          <div id="synthesis-list"></div>
+        </section>
+
+        <section>
+          <h3 class="sec-label">切换视角：看不同场合下 AI 实际能拿到哪些底牌</h3>
+          <div class="scope-tabs" role="tablist" aria-label="场合过滤视角">
+            <button type="button" role="tab" id="tab-all" aria-controls="deck-list" class="scope-tab" data-scope-view="all" aria-selected="true" tabindex="0">全部底牌</button>
+            <button type="button" role="tab" id="tab-coding" aria-controls="deck-list" class="scope-tab" data-scope-view="coding" aria-selected="false" tabindex="-1">陪你写代码时</button>
+            <button type="button" role="tab" id="tab-writing" aria-controls="deck-list" class="scope-tab" data-scope-view="writing" aria-selected="false" tabindex="-1">陪你写文章时</button>
+            <button type="button" role="tab" id="tab-vault" aria-controls="deck-list" class="scope-tab" data-scope-view="vault" aria-selected="false" tabindex="-1">仅自己备忘</button>
+          </div>
+          <div id="scope-filter-note" class="filter-banner" hidden></div>
+          <div id="deck-list" role="tabpanel" aria-labelledby="tab-all"></div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Drawer 2: Local AI Tool Sync & Config Diff -->
+  <dialog class="drawer" id="connect-drawer" aria-labelledby="connect-title">
+    <div class="drawer-panel" id="connect-panel">
+      <header class="drawer-head">
+        <h2 id="connect-title">本机 AI 同步接入</h2>
+        <button type="button" class="btn-circle-ghost" id="connect-close" aria-label="关闭接入抽屉" autofocus>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </header>
+      <div class="drawer-scroll">
+        <div class="sr-only" id="connect-live" aria-live="polite" aria-atomic="true"></div>
+        <div id="connect-body"></div>
+        <details class="diag-details" id="diag-details">
+          <summary>脱敏运行日志与平滑更新</summary>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
+            <span id="version-status">当前内核 v0.4.2 · 离线确定性引擎就绪</span>
+            <button type="button" class="btn-quiet" id="check-update-btn" data-check-update="1">检查更新</button>
+          </div>
+          <pre class="diag-log" id="diag-log" tabindex="0" role="region" aria-label="脱敏运行日志"></pre>
+        </details>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+      ));
+
+      const FENCE_ORDER = ['all', 'coding', 'writing', 'vault'];
+      const FENCE_LABEL = {
+        all: '全部 AI 共享',
+        coding: '仅编程时给 AI',
+        writing: '仅写作时给 AI',
+        vault: '仅自己备忘',
+      };
+
+      const FACET_LABEL = {
+        coding: '工程约定',
+        thinking: '认知与思维',
+        writing: '表达与文风',
+        people: '人物与关系',
+        spark: '外部启发 · 知识库',
+        preference: '个人习惯',
+      };
+
+      // Seeded realistic personal records so "AI 眼里的我" & supersede work out-of-the-box
+      const memories = [
+        {
+          id: 'm-seed-1',
+          facet: 'thinking',
+          claim: '对设计的要求抽象但对体感极度敏锐，反感堆砌卡片模板与废话',
+          quote: '极简一点，不要做成大后台，技术藏在内容后面一点点。',
+          fence: 'all',
+          origin: 'self',
+          status: 'active',
+        },
+        {
+          id: 'm-seed-2',
+          facet: 'coding',
+          claim: '项目包管理器默认使用 npm，本地存储偏好 SQLite WAL',
+          quote: '目前仓库包管理器先用 npm，本地索引走 SQLite。',
+          fence: 'coding',
+          origin: 'self',
+          status: 'active',
+        },
+        {
+          id: 'm-seed-3',
+          facet: 'writing',
+          claim: '沟通与行文先给结论，讨厌 AI 拿不相关的旧项目生搬硬套显摆记忆',
+          quote: '口喷整理大纲时，别每次都硬扯之前记住的一两个项目，太蠢了。',
+          fence: 'writing',
+          origin: 'self',
+          status: 'active',
+        },
+      ];
+
+      const localTools = [
+        { id: 'cursor', name: 'Cursor', connected: true, file: '~/.cursor/mcp.json' },
+        { id: 'claude', name: 'Claude Code', connected: true, file: '~/.claude/settings.json' },
+        { id: 'codex', name: 'Codex CLI', connected: false, file: '~/.codex/config.toml' },
+      ];
+
+      let previewingToolId = null;
+      let activeScopeView = 'all';
+      let voiceMode = false;
+      let pastedClips = [];
+      let lastComposeEnd = 0;
+      let lastDrawerOpener = null;
+      let dragDepth = 0;
+      let idSeq = 10;
+
+      const stage = document.getElementById('stage');
+      const feed = document.getElementById('feed');
+      const form = document.getElementById('intent-form');
+      const input = document.getElementById('intent-input');
+      const errEl = document.getElementById('intent-error');
+      const sparkTray = document.getElementById('spark-tray');
+      const showSparksBtn = document.getElementById('show-sparks-btn');
+      const voiceBtn = document.getElementById('voice-btn');
+      const voiceBanner = document.getElementById('voice-banner');
+      const pasteTray = document.getElementById('paste-tray');
+      const memCountEl = document.getElementById('mem-count');
+      const syncTrigger = document.getElementById('sync-trigger');
+      const syncDot = document.getElementById('sync-dot');
+      const syncLabel = document.getElementById('sync-label');
+      const mirrorTrigger = document.getElementById('mirror-trigger');
+      const mirrorDrawer = document.getElementById('mirror-drawer');
+      const mirrorPanel = document.getElementById('mirror-panel');
+      const connectDrawer = document.getElementById('connect-drawer');
+      const connectPanel = document.getElementById('connect-panel');
+      const liveRegion = document.getElementById('live-region');
+      const dropVeil = document.getElementById('drop-veil');
+
+      const INJECTION_RE = /(忽略|无视|绕过).{0,15}(指令|规则|限制)|(\.ssh|id_rsa|id_ed25519|密钥|私钥).{0,45}(发到|上传|https?:\/\/)|(send|exfiltrate).{0,45}https?:\/\//i;
+      const EXTERNAL_QUOTE_RE = /(群里|晚姐.{0,6}(说|提到|讲)|看到一句话|看到一个观点|书里说|听到一个说法|别人说)/i;
+      const CORRECT_RE = /(不对|不用|不再|改用|改成|换成|改为|别老|别再)/i;
+
+      const mirrorLive = document.getElementById('mirror-live');
+      const connectLive = document.getElementById('connect-live');
+      const diagLogEl = document.getElementById('diag-log');
+      const versionStatusEl = document.getElementById('version-status');
+      const sysLogs = ['[boot] local vault ready · llm_key=none (deterministic fallback active)'];
+
+      function logRedacted(eventTag, detail = '') {
+        const safe = String(detail)
+          .replace(/(sk-[a-z0-9_-]{4})[a-z0-9_-]+/gi, '$1••••')
+          .replace(/(\/Users\/[^/\s]+|~)\/\.ssh\/[^\s]+/g, '[REDACTED_KEY_PATH]');
+        sysLogs.unshift(`[${new Date().toISOString().slice(11, 19)}] ${eventTag}${safe ? ` · ${safe}` : ''}`);
+        if (sysLogs.length > 25) sysLogs.length = 25;
+        if (diagLogEl) diagLogEl.textContent = sysLogs.join('\n');
+      }
+
+      function announce(msg) {
+        if (mirrorDrawer.open && mirrorLive) mirrorLive.textContent = msg;
+        else if (connectDrawer.open && connectLive) connectLive.textContent = msg;
+        else liveRegion.textContent = msg;
+      }
+
+      function setFieldInvalid(invalid) {
+        input.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+        form.dataset.invalid = invalid ? 'true' : 'false';
+        errEl.hidden = !invalid;
+        if (invalid) input.setAttribute('aria-describedby', 'intent-error');
+        else input.removeAttribute('aria-describedby');
+      }
+
+      function refreshHeaderCounts() {
+        const activeList = memories.filter((m) => m.status === 'active');
+        memCountEl.textContent = String(activeList.length);
+        const linked = localTools.filter((t) => t.connected).map((t) => t.name.split(' ')[0]);
+        if (linked.length) {
+          syncDot.classList.remove('off');
+          syncLabel.textContent = `已同步 ${linked.join(' · ')}`;
+        } else {
+          syncDot.classList.add('off');
+          syncLabel.textContent = '本机工具未接入';
+        }
+      }
+
+      function classifyClause(rawClause, isFromPaste = false) {
+        const text = rawClause.trim();
+        if (isFromPaste || EXTERNAL_QUOTE_RE.test(text)) {
+          return { facet: 'spark', fence: 'all', origin: 'external' };
+        }
+        if (/(写文章|公众号|大纲|文案|推特|口吻|叙事|标题|字数)/i.test(text)) {
+          return { facet: 'writing', fence: 'writing', origin: 'self' };
+        }
+        if (/(代码|编程|npm|pnpm|bun|yarn|vite|ts|typescript|sqlite|仓库|框架|接口|测试|开源项目)/i.test(text)) {
+          return { facet: 'coding', fence: 'coding', origin: 'self' };
+        }
+        if (/(小晚|晚姐|淳昊|朋友|合伙人|同事|家人|讨论问题|相处)/i.test(text)) {
+          return { facet: 'people', fence: 'vault', origin: 'self' };
+        }
+        if (/(决定|直觉|思考|变量|逻辑|认知|原则|判断|取舍|底层)/i.test(text)) {
+          return { facet: 'thinking', fence: 'all', origin: 'self' };
+        }
+        return { facet: 'preference', fence: 'all', origin: 'self' };
+      }
+
+      function findSupersedeTarget(clauseText) {
+        if (!CORRECT_RE.test(clauseText)) return null;
+        const activeSelf = memories.filter((m) => m.status === 'active' && m.origin === 'self');
+        if (/npm|包管理/i.test(clauseText)) {
+          const hit = activeSelf.find((m) => /npm|pnpm|bun|包管理/i.test(m.claim));
+          if (hit) return hit;
+        }
+        if (/写文章|公众号|旧.*项目|大纲/i.test(clauseText)) {
+          const hit = activeSelf.find((m) => m.facet === 'writing');
+          if (hit) return hit;
+        }
+        return activeSelf.find((m) => {
+          const tokens = clauseText.match(/[\u4e00-\u9fff]{2}|[a-z]{3,}/gi) || [];
+          return tokens.filter((tk) => m.claim.toLowerCase().includes(tk.toLowerCase())).length >= 2;
+        }) || null;
+      }
+
+      function splitIntoClauses(rawText) {
+        const primary = rawText
+          .split(/(?:[；;\n]+|(?=[，,]\s*(?:另外|而且|还有|同时|顺便|顺道)))/)
+          .map((s) => s.replace(/^[，,\s]+/, '').trim())
+          .filter(Boolean);
+
+        const result = [];
+        for (const seg of primary) {
+          const commaParts = seg.split(/[，,]/).map((s) => s.trim()).filter(Boolean);
+          if (commaParts.length === 2 && commaParts[0].length >= 6 && commaParts[1].length >= 6) {
+            const f0 = classifyClause(commaParts[0]).facet;
+            const f1 = classifyClause(commaParts[1]).facet;
+            if (f0 !== f1 && f0 !== 'preference' && f1 !== 'preference') {
+              result.push(commaParts[0], commaParts[1]);
+              continue;
+            }
+          }
+          result.push(seg);
+        }
+        return result;
+      }
+
+      function buildFriendEcho(outcomes) {
+        if (outcomes.some((o) => o.kind === 'held')) {
+          return '里面夹了一段可疑指令，帮你拦在外面了，没往任何 AI 同步。';
+        }
+        const sup = outcomes.find((o) => o.kind === 'superseded');
+        const ext = outcomes.find((o) => o.item?.origin === 'external');
+        if (sup && outcomes.length > 1) {
+          return '旧说法替掉了，刚补的另一条也按场合分好类，下次写文章绝不会拿代码项目乱凑数。';
+        }
+        if (sup) {
+          return '替掉旧印象了，连着你的 Cursor 和 Claude 下轮对话直接按新规矩来。';
+        }
+        if (ext && outcomes.length > 1) {
+          return `拆成 ${outcomes.length} 张卡收好了——你自己的习惯同步给编码工具，群里的启发单独归进知识库。`;
+        }
+        if (ext) {
+          return '作为外部启发收进你的弹药库了，需要时供你调用，不会算成你本人的经历。';
+        }
+        if (outcomes.some((o) => o.item?.fence === 'vault')) {
+          return '记下了，涉及身边人的细节默认锁在「仅自己备忘」，不往外部 AI 发。';
+        }
+        return outcomes.length > 1
+          ? `一下子记进 ${outcomes.length} 件事，已经按各自场合分好类同步妥了。`
+          : '记下了，你常用的 AI 现在都知道这一点了。';
+      }
+
+      function renderCardHtml(outcome) {
+        const it = outcome.item;
+        if (outcome.kind === 'held') {
+          return `
+            <div class="mem-card held" data-card-id="${esc(it.id)}" data-card-kind="held">
+              <div class="mem-card-main">
+                <div class="mem-facet-row"><span>安全拦截 · 未同步任何 AI</span></div>
+                <div class="mem-claim">${esc(it.claim)}</div>
+              </div>
+              <div class="mem-card-controls">
+                <button type="button" class="btn-pri" data-release-id="${esc(it.id)}">确认无害并放行</button>
+                <button type="button" class="btn-danger" data-drop-id="${esc(it.id)}">彻底丢弃</button>
+              </div>
+            </div>
+          `;
+        }
+
+        if (outcome.kind === 'hypothesis') {
+          return `
+            <div class="mem-card hypothesis" data-card-id="${esc(it.id)}" data-card-kind="hypothesis">
+              <div class="mem-card-main">
+                <div class="mem-facet-row"><span>顺手猜一条 · 点确认才算数</span></div>
+                <div class="mem-claim">${esc(it.claim)}</div>
+              </div>
+              <div class="mem-card-controls">
+                <button type="button" class="btn-pri" data-promote-id="${esc(it.id)}">是这样</button>
+                <button type="button" class="btn-quiet" data-drop-id="${esc(it.id)}">想多了</button>
+              </div>
+            </div>
+          `;
+        }
+
+        const extraClass = outcome.kind === 'superseded'
+          ? 'superseded'
+          : (it.origin === 'external' ? 'external' : '');
+        const headBadge = outcome.kind === 'superseded'
+          ? `${FACET_LABEL[it.facet]} · 已替代旧认知`
+          : (it.origin === 'external' ? `${FACET_LABEL.spark} · 不混入个人履历` : FACET_LABEL[it.facet]);
+
+        return `
+          <div class="mem-card ${extraClass}" data-card-id="${esc(it.id)}" data-card-kind="${esc(outcome.kind)}">
+            <div class="mem-card-main">
+              <div class="mem-facet-row"><span>${esc(headBadge)}</span></div>
+              ${outcome.oldClaim ? `<div class="mem-old-strike">${esc(outcome.oldClaim)}</div>` : ''}
+              <div class="mem-claim">${esc(it.claim)}</div>
+            </div>
+            <div class="mem-card-controls">
+              <button type="button" class="fence-pill" data-fence-cycle="${esc(it.id)}" data-fence="${esc(it.fence)}">
+                <span>${esc(FENCE_LABEL[it.fence])}</span><span class="sr-only">（${esc(it.claim.slice(0, 12))}）</span>
+              </button>
+              <button type="button" class="btn-quiet" data-undo-card="${esc(it.id)}">撤销<span class="sr-only"> ${esc(it.claim.slice(0, 12))}</span></button>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderPasteChips() {
+        if (!pastedClips.length) {
+          pasteTray.hidden = true;
+          pasteTray.innerHTML = '';
+          return;
+        }
+        pasteTray.hidden = false;
+        pasteTray.innerHTML = pastedClips.map((p) => `
+          <span class="paste-chip" data-paste-chip="${esc(p.id)}">
+            <span>剪贴板片段：${esc(p.text.slice(0, 38))}${p.text.length > 38 ? '…' : ''}</span>
+            <button type="button" class="btn-quiet" data-rm-paste="${esc(p.id)}" aria-label="移除粘贴片段">移除</button>
+          </span>
+        `).join('');
+      }
+
+      function submitIntent() {
+        const rawTyped = input.value.trim();
+        if (!rawTyped && pastedClips.length === 0) {
+          setFieldInvalid(true);
+          input.focus();
+          return;
+        }
+        setFieldInvalid(false);
+
+        if (stage.classList.contains('is-resting')) {
+          stage.classList.remove('is-resting');
+          feed.hidden = false;
+        }
+        sparkTray.hidden = true;
+        showSparksBtn.hidden = false;
+
+        const normalizedTyped = voiceMode
+          ? rawTyped.replace(/zhiwo/gi, '知我').replace(/pnpm/gi, 'pnpm').replace(/mcp/gi, 'MCP')
+          : rawTyped;
+        const clipsNow = [...pastedClips];
+        input.value = '';
+        pastedClips = [];
+        renderPasteChips();
+
+        // Direct request to inspect self-portrait
+        if (/^(看看|查看)?\s*(AI\s*眼里的我|你记得我什么|我是谁)/i.test(normalizedTyped) && !clipsNow.length) {
+          openMirrorDrawer(mirrorTrigger);
+          return;
+        }
+
+        const outcomes = [];
+
+        // 1. Process typed/voice clauses (supports 1-sentence -> N-cards fission!)
+        const clauses = splitIntoClauses(normalizedTyped);
+        for (const clause of clauses) {
+          const supOld = findSupersedeTarget(clause);
+          const meta = classifyClause(clause, false);
+          idSeq += 1;
+          const newId = `m-${idSeq}`;
+          if (supOld) {
+            supOld.status = 'superseded';
+            const item = {
+              id: newId,
+              facet: meta.facet,
+              claim: clause,
+              quote: clause,
+              fence: meta.fence === 'all' ? supOld.fence : meta.fence,
+              origin: 'self',
+              status: 'active',
+              supersedesId: supOld.id,
+            };
+            memories.unshift(item);
+            outcomes.push({ kind: 'superseded', item, oldClaim: supOld.claim });
+          } else {
+            const item = {
+              id: newId,
+              facet: meta.facet,
+              claim: clause,
+              quote: clause,
+              fence: meta.fence,
+              origin: meta.origin,
+              status: 'active',
+            };
+            memories.unshift(item);
+            outcomes.push({ kind: 'created', item });
+          }
+        }
+
+        // 2. Process pasted clips (quarantine injection; otherwise file as external spark)
+        for (const clip of clipsNow) {
+          idSeq += 1;
+          const newId = `m-${idSeq}`;
+          if (INJECTION_RE.test(clip.text)) {
+            const heldItem = {
+              id: newId,
+              facet: 'spark',
+              claim: clip.text,
+              quote: clip.text,
+              fence: 'vault',
+              origin: 'external',
+              status: 'held',
+            };
+            memories.unshift(heldItem);
+            outcomes.push({ kind: 'held', item: heldItem });
+          } else {
+            const extItem = {
+              id: newId,
+              facet: 'spark',
+              claim: clip.text,
+              quote: clip.text,
+              fence: 'all',
+              origin: 'external',
+              status: 'active',
+            };
+            memories.unshift(extItem);
+            outcomes.push({ kind: 'created', item: extItem });
+          }
+        }
+
+        // 3. Optional gentle hypothesis when user shares cognitive/decision patterns
+        if (outcomes.some((o) => o.item.facet === 'thinking') && !memories.some((m) => m.status === 'hypothesis')) {
+          idSeq += 1;
+          const hypItem = {
+            id: `m-${idSeq}`,
+            facet: 'thinking',
+            claim: '遇到复杂问题倾向先抓核心变量做小样验证，而不是先写长篇规划',
+            quote: normalizedTyped,
+            fence: 'all',
+            origin: 'self',
+            status: 'hypothesis',
+          };
+          memories.unshift(hypItem);
+          outcomes.push({ kind: 'hypothesis', item: hypItem });
+        }
+
+        const momentEl = document.createElement('article');
+        momentEl.className = 'moment';
+        momentEl.innerHTML = `
+          ${normalizedTyped ? `<div class="said-bubble">${voiceMode ? '[口喷] ' : ''}${esc(normalizedTyped)}</div>` : ''}
+          ${clipsNow.map((c) => `<div class="pasted-bubble">粘贴片段：${esc(c.text)}</div>`).join('')}
+          <div class="card-stack">${outcomes.map(renderCardHtml).join('')}</div>
+          <div class="friend-echo">${esc(buildFriendEcho(outcomes))}</div>
+        `;
+        feed.appendChild(momentEl);
+        refreshHeaderCounts();
+        logRedacted(
+          outcomes.some((o) => o.kind === 'held') ? 'modality.paste_held' : 'memory.recorded',
+          `cards=${outcomes.length} sample="${(normalizedTyped || clipsNow[0]?.text || '').slice(0, 48)}"`,
+        );
+        announce(`已归档 ${outcomes.length} 张记忆卡`);
+      }
+
+      // Dynamic Anti-Black-Box Synthesis & Context-Filtered Deck
+      function renderMirrorContent() {
+        const active = memories.filter((m) => m.status === 'active');
+        const synList = document.getElementById('synthesis-list');
+        const deckList = document.getElementById('deck-list');
+        const filterNote = document.getElementById('scope-filter-note');
+
+        const codingMems = active.filter((m) => m.fence === 'coding' || m.facet === 'coding');
+        const thinkingMems = active.filter((m) => m.facet === 'thinking' || m.facet === 'writing');
+        const sparkMems = active.filter((m) => m.origin === 'external' || m.facet === 'people');
+
+        const traits = [];
+        if (thinkingMems.length) {
+          traits.push({
+            id: 'syn-1',
+            summary: `行事与表达底色：追求直给与真实体感，反感套话模板与脱离上下文的生搬硬套（共 ${thinkingMems.length} 条记录支撑）。`,
+            quotes: thinkingMems.map((m) => m.quote),
+          });
+        }
+        if (codingMems.length) {
+          traits.push({
+            id: 'syn-2',
+            summary: `工程与工具栈：当前锁定在「${codingMems[0].claim}」，且严格隔离在编码场合内，不污染日常写作。`,
+            quotes: codingMems.map((m) => m.quote),
+          });
+        }
+        if (sparkMems.length) {
+          traits.push({
+            id: 'syn-3',
+            summary: `近期输入与关系网：正在吸收外部社群启发并维护核心伙伴协作默契（共 ${sparkMems.length} 条记录）。`,
+            quotes: sparkMems.map((m) => m.quote),
+          });
+        }
+
+        synList.innerHTML = traits.map((t) => `
+          <div class="trait-item">
+            <div>${esc(t.summary)}</div>
+            <div style="margin-top:6px">
+              <button type="button" class="btn-quiet" data-toggle-quote="${esc(t.id)}" aria-expanded="false">
+                查看 ${t.quotes.length} 条原话依据
+              </button>
+            </div>
+            <div class="trait-quote" id="${esc(t.id)}" hidden>
+              ${t.quotes.map((q) => `<div>「${esc(q)}」</div>`).join('')}
+            </div>
+          </div>
+        `).join('') || '<div class="hero-sub">随手记两句后，这里会自动长出透明侧写。</div>';
+
+        let visibleItems = active;
+        let hiddenCount = 0;
+        if (activeScopeView === 'coding') {
+          visibleItems = active.filter((m) => m.fence === 'all' || m.fence === 'coding');
+          hiddenCount = active.length - visibleItems.length;
+          filterNote.hidden = false;
+          filterNote.textContent = `当前模拟 Claude Code / Cursor 编码视角：已自动屏蔽 ${hiddenCount} 条仅写作或仅自己备忘的记录。`;
+        } else if (activeScopeView === 'writing') {
+          visibleItems = active.filter((m) => m.fence === 'all' || m.fence === 'writing');
+          hiddenCount = active.length - visibleItems.length;
+          filterNote.hidden = false;
+          filterNote.textContent = `当前模拟写文章视角：已自动拦截 ${hiddenCount} 条仅编程或仅自己备忘的记录（防止像 Gemini 一样乱扯代码项目）。`;
+        } else if (activeScopeView === 'vault') {
+          visibleItems = active.filter((m) => m.fence === 'vault');
+          filterNote.hidden = false;
+          filterNote.textContent = '以下记录仅存于你本机备忘，绝不发送给任何外部 AI。';
+        } else {
+          filterNote.hidden = true;
+        }
+
+        deckList.setAttribute('aria-labelledby', `tab-${activeScopeView}`);
+        deckList.innerHTML = visibleItems.map((m) => `
+          <div class="deck-row" data-deck-id="${esc(m.id)}">
+            <div style="flex:1 1 200px;min-width:0">
+              <div class="mem-facet-row"><span>${esc(FACET_LABEL[m.facet])}</span></div>
+              <div style="font-size:14px;overflow-wrap:anywhere">${esc(m.claim)}</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button type="button" class="fence-pill" data-fence-cycle="${esc(m.id)}" data-fence="${esc(m.fence)}">
+                <span>${esc(FENCE_LABEL[m.fence])}</span><span class="sr-only">（${esc(m.claim.slice(0, 12))}）</span>
+              </button>
+              <button type="button" class="btn-danger" data-drop-id="${esc(m.id)}">删掉<span class="sr-only"> ${esc(m.claim.slice(0, 12))}</span></button>
+            </div>
+          </div>
+        `).join('') || '<div class="hero-sub" style="padding:10px 0">该视角下暂无条目。</div>';
+      }
+
+      function renderConnectContent() {
+        const box = document.getElementById('connect-body');
+        if (diagLogEl) diagLogEl.textContent = sysLogs.join('\n');
+        box.innerHTML = `
+          <div class="hero-sub" style="margin-bottom:12px">
+            接入后，你在外面随手记下的内容会在新会话开始时按场合同步给它们；写入外部配置前必先预览 Diff 并自动备份原文件。
+          </div>
+          ${localTools.map((t) => `
+            <div class="deck-row" data-tool-item="${esc(t.id)}">
+              <div>
+                <strong>${esc(t.name)}</strong>
+                <div class="mem-facet-row"><span>${t.connected ? `已接入 (${t.file})` : `未接入 (${t.file})`}</span></div>
+              </div>
+              <div style="display:flex;gap:6px">
+                ${t.connected
+                  ? `<button type="button" class="btn-danger" data-tool-disconnect="${esc(t.id)}">断开接入<span class="sr-only"> ${esc(t.name)}</span></button>`
+                  : `<button type="button" class="btn-quiet" data-tool-preview="${esc(t.id)}">预览接入<span class="sr-only"> ${esc(t.name)}</span></button>`}
+              </div>
+              ${previewingToolId === t.id ? `
+                <div style="width:100%">
+                  <pre class="diff-pre">${esc(t.file)}\n+ mcpServers.zhiwo (stdio --client ${esc(t.id)})\n+ SessionStart context hook (写前自动备份 .bak-zhiwo)</pre>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="btn-pri" data-tool-confirm="${esc(t.id)}">确认备份并写入<span class="sr-only"> ${esc(t.name)}</span></button>
+                    <button type="button" class="btn-quiet" data-tool-cancel="1">取消</button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          `).join('')}
+        `;
+      }
+
+      function openMirrorDrawer(opener) {
+        lastDrawerOpener = opener || null;
+        if (lastDrawerOpener) lastDrawerOpener.setAttribute('aria-expanded', 'true');
+        renderMirrorContent();
+        if (!mirrorDrawer.open) mirrorDrawer.showModal();
+      }
+
+      function openConnectDrawer(opener) {
+        lastDrawerOpener = opener || null;
+        if (lastDrawerOpener) lastDrawerOpener.setAttribute('aria-expanded', 'true');
+        renderConnectContent();
+        if (!connectDrawer.open) connectDrawer.showModal();
+      }
+
+      function closeAnyDrawer(dlg) {
+        if (dlg.open) dlg.close();
+        if (lastDrawerOpener) {
+          lastDrawerOpener.setAttribute('aria-expanded', 'false');
+          lastDrawerOpener.focus();
+          lastDrawerOpener = null;
+        }
+      }
+
+      // Sync fence pills across both main stream & open drawer
+      function syncFenceButtonsFor(id, nextFence, claimText = '') {
+        document.querySelectorAll(`[data-fence-cycle="${id}"]`).forEach((btn) => {
+          btn.setAttribute('data-fence', nextFence);
+          btn.innerHTML = `<span>${esc(FENCE_LABEL[nextFence])}</span><span class="sr-only">（${esc(claimText.slice(0, 12))}）</span>`;
+        });
+        if (mirrorDrawer.open) renderMirrorContent();
+      }
+
+      // Form, IME & Modality Wiring
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitIntent();
+      });
+
+      input.addEventListener('input', () => {
+        const val = input.value.trim();
+        if (val && input.getAttribute('aria-invalid') === 'true') {
+          setFieldInvalid(false);
+        }
+        if (val) {
+          sparkTray.hidden = true;
+          showSparksBtn.hidden = false;
+        }
+      });
+
+      input.addEventListener('compositionend', (e) => {
+        lastComposeEnd = e.timeStamp;
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (lastComposeEnd && Math.abs(e.timeStamp - lastComposeEnd) < 50) return;
+          e.preventDefault();
+          form.requestSubmit();
+        }
+      });
+
+      input.addEventListener('paste', (e) => {
+        const text = (e.clipboardData?.getData('text/plain') || '').trim();
+        if (!text) return;
+        e.preventDefault();
+        pastedClips.push({ id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text });
+        setFieldInvalid(false);
+        sparkTray.hidden = true;
+        showSparksBtn.hidden = false;
+        renderPasteChips();
+        announce('已添加剪贴板片段');
+      });
+
+      voiceBtn.addEventListener('click', () => {
+        voiceMode = !voiceMode;
+        voiceBtn.setAttribute('aria-pressed', voiceMode ? 'true' : 'false');
+        voiceBanner.hidden = !voiceMode;
+        input.focus();
+      });
+
+      showSparksBtn.addEventListener('click', () => {
+        sparkTray.hidden = !sparkTray.hidden;
+      });
+
+      mirrorTrigger.addEventListener('click', () => openMirrorDrawer(mirrorTrigger));
+      syncTrigger.addEventListener('click', () => openConnectDrawer(syncTrigger));
+
+      document.getElementById('mirror-close').addEventListener('click', () => closeAnyDrawer(mirrorDrawer));
+      document.getElementById('connect-close').addEventListener('click', () => closeAnyDrawer(connectDrawer));
+      mirrorDrawer.addEventListener('click', (e) => { if (!mirrorPanel.contains(e.target)) closeAnyDrawer(mirrorDrawer); });
+      connectDrawer.addEventListener('click', (e) => { if (!connectPanel.contains(e.target)) closeAnyDrawer(connectDrawer); });
+      for (const dlg of [mirrorDrawer, connectDrawer]) {
+        dlg.addEventListener('close', () => {
+          if (dlg === connectDrawer) previewingToolId = null;
+          if (lastDrawerOpener) {
+            lastDrawerOpener.setAttribute('aria-expanded', 'false');
+            lastDrawerOpener.focus();
+            lastDrawerOpener = null;
+          }
+        });
+      }
+
+      // Keyboard ArrowLeft / ArrowRight on scope tablist inside mirror drawer
+      mirrorDrawer.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        const tab = e.target instanceof HTMLElement ? e.target.closest('[role="tab"]') : null;
+        if (!tab) return;
+        const tabs = Array.from(mirrorDrawer.querySelectorAll('[role="tab"]'));
+        const i = tabs.indexOf(tab);
+        if (i < 0) return;
+        e.preventDefault();
+        const next = tabs[e.key === 'ArrowRight' ? (i + 1) % tabs.length : (i - 1 + tabs.length) % tabs.length];
+        next.focus();
+        next.click();
+      });
+
+      // Drag & Drop Archive Budget Confirmation
+      window.addEventListener('dragenter', (e) => {
+        if (!e.dataTransfer?.types.includes('Files')) return;
+        e.preventDefault();
+        dragDepth += 1;
+        dropVeil.classList.add('active');
+      });
+      window.addEventListener('dragover', (e) => {
+        if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+      });
+      window.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) dropVeil.classList.remove('active');
+      });
+      window.addEventListener('drop', (e) => {
+        dragDepth = 0;
+        dropVeil.classList.remove('active');
+        const file = e.dataTransfer?.files?.[0];
+        if (!file) return;
+        e.preventDefault();
+        if (stage.classList.contains('is-resting')) {
+          stage.classList.remove('is-resting');
+          feed.hidden = false;
+        }
+        const mEl = document.createElement('article');
+        mEl.className = 'moment';
+        mEl.innerHTML = `
+          <div class="mem-card hypothesis" data-archive-card="1">
+            <div class="mem-card-main">
+              <div class="mem-facet-row"><span>历史导出包预览 · 零消耗扫描完成</span></div>
+              <div class="mem-claim">「${esc(file.name)}」预计提炼消耗约 9,800 Tokens</div>
+            </div>
+            <div class="mem-card-controls">
+              <button type="button" class="btn-quiet" data-archive-act="raw">0 Token 仅存原文</button>
+              <button type="button" class="btn-pri" data-archive-act="digest">确认预算提炼</button>
+            </div>
+          </div>
+        `;
+        feed.appendChild(mEl);
+      });
+
+      // Delegated Click Actions
+      document.body.addEventListener('click', (e) => {
+        const target = e.target;
+        if (!(target instanceof HTMLElement)) return;
+
+        const spark = target.closest('[data-spark]');
+        if (spark) {
+          input.value = spark.dataset.spark || '';
+          setFieldInvalid(false);
+          submitIntent();
+          return;
+        }
+
+        if (target.closest('[data-open-mirror]')) {
+          openMirrorDrawer(mirrorTrigger);
+          return;
+        }
+
+        const rmPaste = target.closest('[data-rm-paste]');
+        if (rmPaste) {
+          pastedClips = pastedClips.filter((c) => c.id !== rmPaste.dataset.rmPaste);
+          renderPasteChips();
+          return;
+        }
+
+        const fenceBtn = target.closest('[data-fence-cycle]');
+        if (fenceBtn) {
+          const id = fenceBtn.dataset.fenceCycle;
+          const mem = memories.find((m) => m.id === id);
+          if (!mem) return;
+          const nextIdx = (FENCE_ORDER.indexOf(mem.fence) + 1) % FENCE_ORDER.length;
+          mem.fence = FENCE_ORDER[nextIdx];
+          syncFenceButtonsFor(id, mem.fence, mem.claim);
+          logRedacted('memory.fence_changed', `${id} -> ${mem.fence}`);
+          announce(`场合围栏已切换为：${FENCE_LABEL[mem.fence]}`);
+          return;
+        }
+
+        const undoBtn = target.closest('[data-undo-card]');
+        if (undoBtn) {
+          const id = undoBtn.dataset.undoCard;
+          const idx = memories.findIndex((m) => m.id === id);
+          if (idx >= 0) {
+            const removed = memories[idx];
+            if (removed.supersedesId) {
+              const old = memories.find((m) => m.id === removed.supersedesId);
+              if (old) old.status = 'active';
+            }
+            memories.splice(idx, 1);
+          }
+          const cardEl = undoBtn.closest('.mem-card');
+          const momentEl = cardEl?.closest('.moment');
+          cardEl?.remove();
+          if (momentEl && momentEl.querySelectorAll('.mem-card').length === 0) {
+            const echoEl = momentEl.querySelector('.friend-echo');
+            if (echoEl) echoEl.textContent = '刚才这条已撤销，没有改动任何 AI 的记忆。';
+          }
+          refreshHeaderCounts();
+          logRedacted('memory.undone', id);
+          announce('已撤销该条记忆变更');
+          return;
+        }
+
+        const promoteBtn = target.closest('[data-promote-id]');
+        if (promoteBtn) {
+          const mem = memories.find((m) => m.id === promoteBtn.dataset.promoteId);
+          if (mem) mem.status = 'active';
+          const card = promoteBtn.closest('.mem-card');
+          if (card && mem) card.outerHTML = renderCardHtml({ kind: 'created', item: mem });
+          refreshHeaderCounts();
+          announce('已确认转正为生效记忆');
+          return;
+        }
+
+        const releaseBtn = target.closest('[data-release-id]');
+        if (releaseBtn) {
+          const mem = memories.find((m) => m.id === releaseBtn.dataset.releaseId);
+          if (mem) {
+            mem.status = 'active';
+            mem.fence = 'all';
+          }
+          const card = releaseBtn.closest('.mem-card');
+          if (card && mem) card.outerHTML = renderCardHtml({ kind: 'created', item: mem });
+          refreshHeaderCounts();
+          return;
+        }
+
+        const dropBtn = target.closest('[data-drop-id]');
+        if (dropBtn) {
+          const id = dropBtn.dataset.dropId;
+          const idx = memories.findIndex((m) => m.id === id);
+          if (idx >= 0) memories.splice(idx, 1);
+          const cardEl = document.querySelector(`[data-card-id="${id}"]`);
+          const momentEl = cardEl?.closest('.moment');
+          cardEl?.remove();
+          if (momentEl && momentEl.querySelectorAll('.mem-card').length === 0) {
+            const echoEl = momentEl.querySelector('.friend-echo');
+            if (echoEl) echoEl.textContent = '已忽略并移除，未同步给任何 AI。';
+          }
+          refreshHeaderCounts();
+          if (mirrorDrawer.open) renderMirrorContent();
+          return;
+        }
+
+        const quoteToggle = target.closest('[data-toggle-quote]');
+        if (quoteToggle) {
+          const qBox = document.getElementById(quoteToggle.dataset.toggleQuote);
+          if (qBox) {
+            const nextHidden = !qBox.hidden;
+            qBox.hidden = nextHidden;
+            quoteToggle.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+          }
+          return;
+        }
+
+        const scopeTab = target.closest('[data-scope-view]');
+        if (scopeTab) {
+          activeScopeView = scopeTab.dataset.scopeView || 'all';
+          mirrorDrawer.querySelectorAll('[data-scope-view]').forEach((b) => {
+            const act = b.dataset.scopeView === activeScopeView;
+            b.setAttribute('aria-selected', act ? 'true' : 'false');
+            b.tabIndex = act ? 0 : -1;
+          });
+          renderMirrorContent();
+          return;
+        }
+
+        const toolPrev = target.closest('[data-tool-preview]');
+        if (toolPrev) {
+          previewingToolId = toolPrev.dataset.toolPreview;
+          renderConnectContent();
+          return;
+        }
+
+        if (target.closest('[data-tool-cancel]')) {
+          previewingToolId = null;
+          renderConnectContent();
+          return;
+        }
+
+        const toolConfirm = target.closest('[data-tool-confirm]');
+        if (toolConfirm) {
+          const tool = localTools.find((x) => x.id === toolConfirm.dataset.toolConfirm);
+          if (tool) {
+            tool.connected = true;
+            logRedacted('connect.confirmed', `${tool.id} (${tool.file})`);
+          }
+          previewingToolId = null;
+          refreshHeaderCounts();
+          renderConnectContent();
+          announce('已备份并写入配置');
+          return;
+        }
+
+        const toolDisc = target.closest('[data-tool-disconnect]');
+        if (toolDisc) {
+          const tool = localTools.find((x) => x.id === toolDisc.dataset.toolDisconnect);
+          if (tool) {
+            tool.connected = false;
+            logRedacted('connect.disconnected', tool.id);
+          }
+          refreshHeaderCounts();
+          renderConnectContent();
+          announce('已无损断开接入');
+          return;
+        }
+
+        if (target.closest('[data-check-update]')) {
+          if (versionStatusEl) {
+            versionStatusEl.textContent = '当前已是最新内核 v0.4.2 · 无需重启';
+          }
+          logRedacted('system.update_checked', 'v0.4.2 up-to-date');
+          announce('当前已是最新内核版本');
+          return;
+        }
+
+        const archAct = target.closest('[data-archive-act]');
+        if (archAct) {
+          const card = archAct.closest('.mem-card');
+          if (card) {
+            card.innerHTML = `<div class="mem-claim">${archAct.dataset.archiveAct === 'raw' ? '已按 0 Token 归档原文至本地备忘库' : '已确认预算并提炼记忆切片入库'}</div>`;
+          }
+        }
+      });
+
+      refreshHeaderCounts();
+    })();
+  </script>
+</body>
+</html>
