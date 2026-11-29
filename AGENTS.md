@@ -82,8 +82,9 @@ adding a file. In short:
   Layered; use-case functions (`recall`, `timeline`, `entityPage`, …) are what the surfaces call.
 - `packages/core/src/lib` — modules ported from Rememly with their tests. Keep their behaviour and tests
   intact; adapt at the call site.
-- `packages/server` — `mcp.ts` (the MCP tools), `http.ts` (Streamable HTTP, OAuth, ingest/context API),
-  `auth.ts` (tokens), `proxy.ts` (logging proxy). `index.ts` only re-exports.
+- `packages/server` — `mcp.ts` (builds the server and the per-session context), `tools/*.ts` (the MCP tools, by
+  group), `http.ts` (Streamable HTTP, ingest/context API), `oauth.ts` (the OAuth 2.1 endpoints), `auth.ts`
+  (tokens), `proxy.ts` (logging proxy). `index.ts` only re-exports.
 - `packages/cli` — `bin.ts` parses flags and dispatches; commands live in `src/commands/*.ts` and register
   themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
   command bodies; `connect.ts` rewrites other tools' configs.

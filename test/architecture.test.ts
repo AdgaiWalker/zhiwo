@@ -351,6 +351,24 @@ describe('the public surface of @zhiwo/core', () => {
   });
 });
 
+describe('the MCP server', () => {
+  const groups = sources('server').filter((f) => f.includes('/tools/') && !f.endsWith('/context.ts'));
+
+  it('registers tools only in the tool groups, and mcp.ts wires every group', () => {
+    const registering = sources('server').filter((f) => /registerTool\(/.test(read(f)));
+    expect(registering.filter((f) => !groups.includes(f))).toEqual([]);
+    const wired = imports('packages/server/src/mcp.ts').map((s) => resolveRelative('packages/server/src/mcp.ts', s));
+    expect(groups.filter((g) => !wired.includes(g))).toEqual([]);
+  });
+
+  it('tool groups do not import each other', () => {
+    const bad = groups.flatMap((f) => imports(f)
+      .filter((s) => s.startsWith('.') && groups.includes(resolveRelative(f, s)))
+      .map((s) => `${f} → ${s}`));
+    expect(bad).toEqual([]);
+  });
+});
+
 describe('documentation is the contract', () => {
   const reference = read('docs/reference.md');
 
@@ -364,7 +382,7 @@ describe('documentation is the contract', () => {
   });
 
   it('every MCP tool is documented in docs/reference.md', () => {
-    const tools = [...read('packages/server/src/mcp.ts').matchAll(/registerTool\('([a-z_]+)'/g)].map((m) => m[1]!);
+    const tools = sources('server').flatMap((f) => [...read(f).matchAll(/registerTool\('([a-z_]+)'/g)].map((m) => m[1]!));
     expect(tools.length).toBeGreaterThan(10);
     expect(tools.filter((t) => !reference.includes(`\`${t}\``))).toEqual([]);
   });

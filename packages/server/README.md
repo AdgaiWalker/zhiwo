@@ -2,7 +2,8 @@
 
 Zhiwo 的服务端：把资料库交给 AI 工具。
 
-- `src/mcp.ts`：MCP 工具（`createServer`、本地 stdio 的 `serveStdio`）。
+- `src/mcp.ts`：`createServer`（建服务器、算好每个会话的上下文）、本地 stdio 的 `serveStdio`。
+- `src/tools/*.ts`：MCP 工具，按读 / 写 / 技能 / 只读分组。
 - `src/http.ts`：`zhiwo serve` 用的 Streamable HTTP 服务、接入 API（`/v1/ingest`、`/v1/context`）。
 - `src/oauth.ts`：HTTP 服务前面的 OAuth 2.1 授权端点。
 - `src/auth.ts`：token 和 OAuth 客户端的存储（`.zhiwo/auth.sqlite`，只存哈希）。

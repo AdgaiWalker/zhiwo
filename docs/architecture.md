@@ -7,7 +7,7 @@
 ## 包
 
 ```
-cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别的工具进程里）
+cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进程里）
  └───────────────▶ core
 ```
 
@@ -16,7 +16,7 @@ cli ──▶ server ──▶ core          dsh-plugin（零依赖，跑在别�
 | `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层 | `src/index.ts` 按名字列出的函数、常量、类，加上全部类型 |
 | `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth、接入 API、记录代理 | `createServer`、`serveStdio`、`startHttpServer`、`startProxy`、`AuthStore` |
 | `zhiwo`（cli） | 命令行；`connect` 改写各工具的配置 | 二进制 `zhiwo` |
-| `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件，只通过子进程调用 `zhiwo` | Cordis 插件入口 |
+| `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件；用 core 做脱敏和读采集设置，通过子进程调用 `zhiwo` | Cordis 插件入口 |
 
 规则（测试守住）：依赖只能沿箭头方向；不许用相对路径伸进别的包；包内代码不引用自己的 `index.ts`；包内没有循环依赖。
 
@@ -78,6 +78,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `.zhiwo/config.json` | 客户端策略、信任、采集开关 | `config`（经 `vault` 加锁和记日志） | 用户配置 |
 | `.zhiwo/.env` | 模型配置 | `vault`（启动时载入环境） | 用户配置 |
 | `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
+| `.zhiwo/transcripts/dsh/` | dsh 插件暂存的对话，采集后删除 | 写：`dsh-plugin`；读和删：`capture`、`sources`（路径在 `layout.dshTranscriptsPath`） | 临时 |
 | `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
 
 ## 模块接口（测试守住）
@@ -97,7 +98,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | 要加 | 改哪里 |
 | --- | --- |
 | 一个命令 | `packages/cli/src/commands/` 里对应的那组文件：写函数、登记到该文件的 `commands`；新选项加进 `FLAGS`；写进 `HELP` 和 reference.md |
-| 一个 MCP 工具 | `packages/server/src/mcp.ts` 里 `registerTool`；读取必须走 `deliver()` 或 core 的用例函数；写进 reference.md |
+| 一个 MCP 工具 | `packages/server/src/tools/` 里对应的那组（`read` / `write` / `skills` / `readonly`）里 `registerTool`，需要的东西从 `ToolContext` 取；读取必须走 `deliver()` 或 core 的用例函数；写进 reference.md |
 | 一种读取方式 | 在 core 第 5 层写一个用例函数，内部调用 `deliver()`；CLI 和 server 只调用它 |
 | 一条写入路径 | 走 `Vault.remember` / `extract`，不可信的调用方必须传 `heldFor` |
 | 一种对话导出格式 | `core/exports.ts` 里加解析函数 |
