@@ -102,6 +102,44 @@ function undoCmd({ o, rest, home }: Ctx): void {
   console.log(`已回到${to ? `第 ${to} 版` : '上一版'}的内容：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；撤销本身也记在历史里）`);
 }
 
+function pinCmd({ o, rest, home }: Ctx): void {
+  const vault = openVault(home);
+  const [sub, arg] = rest;
+  if (!sub || sub === 'list') {
+    const packs = vault.config().contextPacks;
+    console.log(`L5 上下文包默认开启：${packs?.enabled ? '开' : '关'}`);
+    const pins = packs?.pins ?? {};
+    const scopes = Object.keys(pins);
+    if (!scopes.length) { console.log('还没有置顶记录。zhiwo pin <id> [--context 场合] 置顶，最多 5 条。'); return; }
+    for (const scope of scopes) {
+      console.log(`\n[${scope}]`);
+      for (const id of pins[scope] ?? []) {
+        const hit = vault.get(id);
+        console.log(hit ? `  ${renderItem(hit.item, { max: 100 })}` : `  - ${id}（不存在或已删除）`);
+      }
+    }
+    return;
+  }
+  if (sub === 'on' || sub === 'off') {
+    vault.setContextPacks(sub === 'on');
+    console.log(sub === 'on'
+      ? '已设为默认使用 L5 上下文包（会话开始钩子和 zhiwo context 将使用工作集与置顶）。'
+      : '已恢复默认传统会话编译（仍可用 zhiwo context --pack 预览）。');
+    return;
+  }
+  if (sub === 'rm' || sub === 'remove') {
+    if (!arg) fail('zhiwo pin rm <id> [--context 场合]');
+    const removed = vault.unpin(arg, o.context);
+    console.log(removed ? `已取消置顶 ${arg}${o.context ? `（场合 ${o.context}）` : ''}。` : `${arg} 没有在置顶列表里。`);
+    return;
+  }
+  const id = sub === 'add' ? arg : sub;
+  if (!id) fail('zhiwo pin [<id> | rm <id> | on | off | list] [--context 场合]');
+  const scope = o.context ?? '*';
+  const next = vault.pin(id, scope);
+  console.log(`已置顶 ${id} 到场合 ${scope}（共 ${next.length}/5 条）。`);
+}
+
 export const commands: Record<string, Command> = {
   remember: rememberCmd,
   confirm: confirmCmd,
@@ -110,4 +148,5 @@ export const commands: Record<string, Command> = {
   extract: extractCmd,
   import: importCmd,
   undo: undoCmd,
+  pin: pinCmd,
 };

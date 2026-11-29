@@ -4,7 +4,7 @@ import { processSources, recallAsOf, timeline } from './index.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, internalize, planInternalize, type Item, type LlmCall, type Turn } from './index.js';
+import { consolidateEntities, EntityStore, entityPage, Vault, internalize, planInternalize, type Item, type LlmCall, type Turn } from './index.js';
 import { parseGeminiActivity, htmlToText } from './exports.js';
 import { consolidate, triageSource } from './internalize.js';
 
@@ -265,5 +265,66 @@ describe('Gemini Takeout activity', () => {
 
   it('decodes HTML answers', () => {
     expect(htmlToText('<h2>标题</h2><p>a&lt;b &#x4e2d;&#25991;</p><script>x</script>')).toBe('标题\na<b 中文');
+  });
+});
+
+describe('entity consolidation & local-only planning (C3 / F8)', () => {
+  it('consolidates project traits onto the entity page and enforces relationship-only framing for person entities', async () => {
+    const entities = new EntityStore(vault);
+    const acme = entities.save({ name: 'Acme', kind: 'project', aliases: ['阿克梅'] });
+    const zhang = entities.save({ name: '张工', kind: 'person' });
+
+    const months = ['2025-01', '2025-04', '2025-08'];
+    months.forEach((m, i) => {
+      vault.remember({
+        body: `${i ? '阿克梅' : 'Acme'} 第 ${i + 1} 次采用灰度发布再全量`,
+        facet: 'convention', space: 'projects/acme', source: 'user',
+        evidence: [{ ref: `source:cc:p${i}`, at: `${m}-10T00:00:00Z` }],
+      });
+      vault.remember({
+        body: `第 ${i + 1} 次和张工先文字对设计稿再开会`,
+        facet: 'people', space: 'personal', source: 'user',
+        evidence: [{ ref: `source:cc:z${i}`, at: `${m}-12T00:00:00Z` }],
+      });
+    });
+
+    const prompts: string[] = [];
+    const llm: LlmCall = async (prompt) => {
+      prompts.push(prompt);
+      if (prompt.includes('PERSON "张工"')) {
+        return {
+          traits: [{ content: '和张工协作前习惯先文字确认方案细节', applies_to: ['work'], supports: [1, 2, 3], contradicts: [] }],
+        };
+      }
+      return {
+        traits: [{ content: '发布前统一走灰度验证再扩全量', applies_to: ['coding'], supports: [1, 2, 3], contradicts: [] }],
+      };
+    };
+
+    const res = await consolidateEntities(vault, { llm });
+    expect(res).toHaveLength(2);
+    expect(res.find((r) => r.entity === 'Acme')).toMatchObject({ created: 1, established: 1, facet: 'convention', space: 'projects/acme' });
+    expect(res.find((r) => r.entity === '张工')).toMatchObject({ created: 1, established: 1, facet: 'people', space: 'personal' });
+    expect(prompts.find((p) => p.includes('PERSON "张工"'))).toContain('NEVER profile 张工');
+
+    const page = entityPage(vault, { name: 't', spaces: ['*'], facets: ['*'], write: false }, acme, { receipt: false });
+    expect(page.text).toContain('灰度验证再扩全量');
+    const personPage = entityPage(vault, { name: 't', spaces: ['*'], facets: ['*'], write: false }, zhang, { receipt: false });
+    expect(personPage.text).toContain('先文字确认方案细节');
+
+    // Unchanged records are skipped on second run.
+    expect((await consolidateEntities(vault, { llm })).every((r) => r.skipped === 'unchanged')).toBe(true);
+  });
+
+  it('skips localOnly chats in internalize planning unless local LLM is allowed', () => {
+    vault.sources.ingest({
+      id: 'priv-chat', client: 'chatgpt', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2025-02-01T00:00:00Z', space: 'personal', ended: true, extract: false, localOnly: true,
+    }, [user('我喜欢在周末跑半程马拉松，记住。'.repeat(2))]);
+    const blocked = planInternalize(vault, { localLlm: false });
+    expect(blocked.selected).toHaveLength(0);
+    expect(blocked.skippedLocalOnly).toBe(1);
+    const allowed = planInternalize(vault, { localLlm: true });
+    expect(allowed.selected.map((s) => s.source)).toEqual(['chatgpt:priv-chat']);
   });
 });

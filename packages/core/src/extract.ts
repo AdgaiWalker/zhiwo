@@ -142,7 +142,12 @@ function toDate(value: unknown): string | undefined {
  *   text). When given, a `stated` / `corrected` claim must quote THEM — a line
  *   from a pasted article or from the assistant is not something the user said.
  */
-export function normalizeCandidates(arr: unknown[], conversationText: string, ownWords?: string): Candidate[] {
+export function normalizeCandidates(
+  arr: unknown[],
+  conversationText: string,
+  ownWords?: string,
+  ownQuotesOnly = false,
+): Candidate[] {
   const out: Candidate[] = [];
   for (const raw of arr) {
     if (!raw || typeof raw !== 'object') continue;
@@ -155,6 +160,7 @@ export function normalizeCandidates(arr: unknown[], conversationText: string, ow
     // A claim that the user SAID something must be able to point at the words.
     const inOwnWords = ownWords === undefined || (located && ownWords.includes(excerpt));
     if ((basis === 'stated' || basis === 'corrected') && (!located || !inOwnWords)) basis = 'inferred';
+    const keepQuote = located && (!ownQuotesOnly || inOwnWords);
     const appliesTo = Array.isArray(o.applies_to)
       ? o.applies_to.map((c) => String(c).trim().toLowerCase()).filter(isValidContext).slice(0, 4) : [];
     out.push({
@@ -166,7 +172,7 @@ export function normalizeCandidates(arr: unknown[], conversationText: string, ow
       appliesTo,
       eventDate: toDate(o.eventDate ?? o.event_date),
       ...parseRelation(o.relation),
-      quote: located ? excerpt : undefined,
+      quote: keepQuote ? excerpt : undefined,
     });
     if (out.length >= MAX_EXTRACTION_BATCH) break;
   }
@@ -213,6 +219,8 @@ export interface ExtractOptions {
   llm?: LlmCall;
   /** The user's own words in `conversationText`; see normalizeCandidates. */
   ownWords?: string;
+  /** Strip quotes that are not verbatim in `ownWords` (local-only third-party chat guard). */
+  ownQuotesOnly?: boolean;
   /** Hold everything written for the user (untrusted client). */
   heldFor?: string;
   /** Optional caller policy (MCP extract_memories): enforces readable neighbours and writable spaces/facets. */
@@ -291,7 +299,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   const raw = await llm(buildExtractionPrompt(text, existing, opts.guide, undefined, opts.referenceDate), {
     maxTokens: 6000, timeoutMs: 120_000,
   });
-  const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords);
+  const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords, opts.ownQuotesOnly);
 
   // Same wording already on record → that record's id, so a repeat adds evidence instead of a copy.
   const known = new Map(vault.list({ ...live, limit: 5000 })

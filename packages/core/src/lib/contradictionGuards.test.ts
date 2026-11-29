@@ -92,4 +92,20 @@ describe('judgeAgainstNeighbour', () => {
   it('precedence: marker outranks divergent numbers at exactly the floor (Jaccard 4/8 = 0.5)', () => {
     expect(judgeAgainstNeighbour('Rachel now has 3 kids, no longer 2.', 'Rachel has 2 kids.')).toBe('supersede');
   });
+
+  it('honors ZHIWO_GUARD_MIN_JACCARD and ZHIWO_GUARD_MIN_JACCARD_CJK overrides', () => {
+    const prev = process.env.ZHIWO_GUARD_MIN_JACCARD;
+    const prevCjk = process.env.ZHIWO_GUARD_MIN_JACCARD_CJK;
+    process.env.ZHIWO_GUARD_MIN_JACCARD = '0.99';
+    process.env.ZHIWO_GUARD_MIN_JACCARD_CJK = '0.99';
+    try {
+      expect(judgeAgainstNeighbour('Rachel has led 3 projects.', 'Rachel has led 2 projects.')).toBe('none');
+      expect(judgeAgainstNeighbour('价格改成 99 元了', '价格是 88 元')).toBe('none');
+    } finally {
+      if (prev === undefined) delete process.env.ZHIWO_GUARD_MIN_JACCARD;
+      else process.env.ZHIWO_GUARD_MIN_JACCARD = prev;
+      if (prevCjk === undefined) delete process.env.ZHIWO_GUARD_MIN_JACCARD_CJK;
+      else process.env.ZHIWO_GUARD_MIN_JACCARD_CJK = prevCjk;
+    }
+  });
 });

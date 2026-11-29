@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { compileContext, compileMe, compileSession, confidence, parseAsOf, recall, embedderFromEnv, recallAsOf, timeline, whenOf, renderItem, resolveProject, sanitizeQuery, standing, type Item } from '@zhiwo/core';
+import { compileContext, compileMe, compileSessionOrPack, confidence, parseAsOf, policyCovers, recall, embedderFromEnv, recallAsOf, timeline, whenOf, renderItem, resolveProject, sanitizeQuery, standing, type Item } from '@zhiwo/core';
 import { historyCommand, logCommand, readsCommand } from '../ops.js';
 import { fail, openVault, print, type Command, type Ctx } from '../command.js';
 
@@ -7,7 +7,11 @@ function contextCmd({ o, home, client }: Ctx): void {
   const vault = openVault(home);
   const policy = vault.policy(client);
   const cwd = resolve(o.cwd ?? process.cwd());
-  const s = compileSession(vault, policy, { cwd, context: o.context, receipt: false });
+  const budgetTokens = o.budget === undefined ? undefined : Number(o.budget);
+  if (o.budget !== undefined && (!/^\d+$/.test(o.budget) || !Number.isSafeInteger(budgetTokens))) fail('--budget 需要非负整数');
+  const s = compileSessionOrPack(vault, policy, {
+    cwd, context: o.context, receipt: false, pack: o.pack, task: o.task, budgetTokens,
+  });
   process.stdout.write(`${s.text}\n`);
   console.error(`\n(${s.ids.length} 条记录，${s.text.length} 字符，未列出 ${s.dropped.filter((d) => d.reason === 'budget').length} 条；客户端 ${client}；项目 ${resolveProject(cwd)?.space ?? '无'})`);
 }
@@ -20,6 +24,15 @@ function meCmd({ o, home, client }: Ctx): void {
 function nowCmd({ o, home, client }: Ctx): void {
   const vault = openVault(home);
   process.stdout.write(`${compileContext(vault, vault.policy(client), { cwd: resolve(o.cwd ?? process.cwd()), context: o.context, receipt: false }).text}\n`);
+}
+
+function glossaryCmd({ home, client }: Ctx): void {
+  const vault = openVault(home);
+  const policy = vault.policy(client);
+  const allowed = policy.can?.read !== false
+    && (policyCovers(policy, 'personal', 'preference') || policyCovers(policy, 'personal', 'knowledge') || policyCovers(policy, 'personal', 'voice'));
+  const text = allowed ? vault.readDoc('glossary').trim() : '';
+  process.stdout.write(`${text}\n`);
 }
 
 async function recallCmd({ o, rest, home, client }: Ctx): Promise<void> {
@@ -113,6 +126,7 @@ export const commands: Record<string, Command> = {
   context: contextCmd,
   me: meCmd,
   now: nowCmd,
+  glossary: glossaryCmd,
   recall: recallCmd,
   timeline: timelineCmd,
   reads: readsCmd,

@@ -1,5 +1,7 @@
+import { servedFilter, type Compiled } from './compile.js';
+import { DATA_NOTICE, byConfidence, deliver, policyCovers, renderItem } from './delivery.js';
 import { evidenceRef } from './pipeline.js';
-import type { Item } from './types.js';
+import type { ClientPolicy, Facet, Item } from './types.js';
 import type { Vault } from './vault.js';
 
 /**
@@ -229,4 +231,52 @@ export function acceptVoiceSamples(vault: Vault, samples: VoiceSample[], now = n
     body: `原句样本：「${s.text}」`, title: '原句样本', facet: 'voice', kind: 'episode', basis: 'stated', space: 'personal',
     source: 'user', tags: [SAMPLE_TAG], evidence: [{ ref: s.source, quote: s.text, at: s.at }],
   }, now).item);
+}
+
+/**
+ * Compile the `write_like_me` prompt: voice card, accepted verbatim voice samples,
+ * writing preferences and personal glossary through the Delivery Kernel.
+ */
+export function compileWriteLikeMe(
+  vault: Vault,
+  policy: ClientPolicy,
+  opts: { context?: string; topic?: string; receipt?: boolean; now?: Date } = {},
+): Compiled {
+  const now = opts.now ?? new Date();
+  const allowed = (facet: Facet) => (
+    policy.can?.read === false ? []
+      : vault.list(servedFilter(policy, { spaces: ['personal', 'work'], facets: [facet], limit: 200 }))
+  );
+  const voiceHits = allowed('voice');
+  const card = voiceHits.filter((h) => h.item.tags.includes(CARD_TAG)).sort(byConfidence(now));
+  const samples = voiceHits.filter((h) => h.item.tags.includes(SAMPLE_TAG)).sort(byConfidence(now));
+  const otherVoice = voiceHits.filter((h) => !h.item.tags.includes(CARD_TAG) && !h.item.tags.includes(SAMPLE_TAG)).sort(byConfidence(now));
+  const prefs = allowed('preference').sort(byConfidence(now)).slice(0, 10);
+  const d = deliver(vault, policy, [...card, ...otherVoice, ...prefs, ...samples], {
+    tool: 'write_like_me',
+    query: opts.topic?.trim() || undefined,
+    context: opts.context,
+    budgetTokens: 2000,
+    now,
+    receipt: opts.receipt,
+  });
+  const styleItems = d.items.filter((i) => !i.tags.includes(SAMPLE_TAG));
+  const sampleItems = d.items.filter((i) => i.tags.includes(SAMPLE_TAG));
+  const canGlossary = policy.can?.read !== false
+    && (policyCovers(policy, 'personal', 'voice') || policyCovers(policy, 'personal', 'preference') || policyCovers(policy, 'personal', 'knowledge'));
+  const glossary = canGlossary ? vault.readDoc('glossary').trim() : '';
+  const blocks: string[] = [DATA_NOTICE];
+  if (styleItems.length) blocks.push(`### 语言风格与表达偏好\n${styleItems.map((i) => renderItem(i, { now })).join('\n')}`);
+  if (sampleItems.length) blocks.push(`### 原句样本（参考用词、句长、标点与语气）\n${sampleItems.map((i) => renderItem(i, { now })).join('\n')}`);
+  if (glossary) blocks.push(`### 个人词汇表\n${glossary}`);
+  if (!styleItems.length && !sampleItems.length && !glossary) {
+    blocks.push('（当前没有可交付的语言风格、原句样本或个人词汇表。可先运行 zhiwo voice --write --accept 或填写 glossary.md。）');
+  }
+  const instructions = [
+    '请严格按上述语言风格、句长、标点习惯、语气和个人词汇起草或改写文字，不要用客套话或模板腔。',
+    ...(opts.context ? [`当前写作场合：${opts.context}`] : []),
+    ...(opts.topic?.trim() ? [`待写主题 / 草稿：\n${opts.topic.trim()}`] : []),
+  ];
+  blocks.push(instructions.join('\n'));
+  return { text: blocks.join('\n\n'), ids: d.items.map((i) => i.id), dropped: d.dropped };
 }

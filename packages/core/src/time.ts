@@ -50,7 +50,7 @@ export function readReceipts(vault: Vault, filter: ReceiptFilter = {}): Receipt[
 /** Receipts of these tools are reads (deliveries to an AI); the rest are writes. */
 export const READ_TOOLS: readonly string[] = [
   'session-start', 'get_me', 'get_context', 'recall', 'timeline', 'lookup_source', 'search', 'fetch', 'export',
-  'find_skills', 'load_skill', 'get_entity',
+  'find_skills', 'load_skill', 'get_entity', 'write_like_me',
 ];
 
 /** Per client: how many deliveries and how many distinct records, most active first. */

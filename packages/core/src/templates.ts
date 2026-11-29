@@ -23,6 +23,20 @@ export const NOW_TEMPLATE = `# 当下
 
 <!-- 最近在忙什么、正在推进的事、近期决定。AI 会在会话开始时读到它。 -->
 
+## 稳定背景
+-
+
+## 进行中
+-
+
+## 最近变化
+-
+`;
+
+export const GLOSSARY_TEMPLATE = `# 个人词汇表
+
+<!-- 你的缩写、内部代号、常提的人或项目简称。AI 会在需要理解你的用词时读到它；HTML 注释和 private 块不会发给 AI。 -->
+
 -
 `;
 
@@ -32,6 +46,7 @@ export const VAULT_README = `# Zhiwo vault
 
 - \`me.md\`：你写给 AI 的自我介绍（只有你会改）
 - \`now.md\`：当下在忙什么
+- \`glossary.md\`：你的缩写、代号和常用术语（只有你会改）
 - \`spaces/personal\`：个人
 - \`spaces/work\`：职业身份和工作方式（不绑定具体仓库）
 - \`spaces/projects/<仓库>\`：工程项目的决定、约定和事实

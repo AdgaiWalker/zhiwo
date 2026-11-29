@@ -130,5 +130,11 @@ describe('dsh plugin', () => {
     await emit('session/event', { id: 'off-sess' }, { type: 'user/message', time: 3, data: { source: { kind: 'user' }, content: 'should skip' } });
     await emit('session/event', { id: 'off-sess' }, { type: 'turn/end', time: 4, data: {} });
     expect(asyncCalls).toHaveLength(offBefore);
+
+    // Corrupt config fails closed rather than capturing when exclusions might exist.
+    writeFileSync(join(home, '.zhiwo', 'config.json'), '{ broken');
+    await emit('session/event', { id: 'badcfg-sess' }, { type: 'user/message', time: 5, data: { source: { kind: 'user' }, content: 'should fail closed' } });
+    await emit('session/event', { id: 'badcfg-sess' }, { type: 'turn/end', time: 6, data: {} });
+    expect(asyncCalls).toHaveLength(offBefore);
   });
 });

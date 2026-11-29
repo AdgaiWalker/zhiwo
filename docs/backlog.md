@@ -54,7 +54,7 @@
 | F5 | **部分完成**：CI 已加（Node 22 / 24，Ubuntu / macOS）。还差发布到 npm、Windows 验证 | 开源项目的基本条件；现在只在 macOS 上跑过 | 旧项目的 `.github/` 可参考 | 无 |
 | F6 | **已完成**：用 Cloudflare Workers AI 跑通；`eval/extraction/` 6 个样例和 `npm run eval` | 两条模型通路只用模拟服务测过 | `bench/` 的 fixtures 思路 | 无 |
 | F7 | **已完成**：`me.md` 6000 字、`now.md` 3000 字上限；篇幅预算对中文按每字 1.5 token 估 | 预算只管记录；按英文估算 token 对中文偏低 | 无 | 无 |
-| F8 | **云端处理的逐项同意**：来源可以标成「只用本地模型处理」 | `derive` 级内容会发给云端模型；聊天记录里有别人说的话 | 无 | 必须在 D3 之前 |
+| F8 | **已完成**：**云端处理的逐项同意**：来源可标为「仅本地模型处理」（`local_only`） | `derive` 级内容会发给云端模型；聊天记录里有别人说的话 | 无 | 必须在 D3 之前 |
 | F9 | **已完成**：同一批写入之间、事件类记录之间、日期不同的记录之间不标冲突 | 实测：模板化内容几乎全被标成冲突 | 旧项目 `contradictionGuards` 注释里列的已知局限 | E4、D3 之前 |
 
 ## C. 自我模型：让它真的「了解你」
@@ -63,9 +63,9 @@
 | --- | --- | --- | --- | --- |
 | C1 | **技能库**：`skills/<名字>/SKILL.md` 的保存、查找、加载 | 对应「动作」：你做某件事的固定步骤 | `skillMd.ts` 已搬；`skillService.ts`、`skillIndexService.ts` 的逻辑 | 无 |
 | C2 | **实体与页面（L4）**：人物、项目、主题各一页，带别名和链接 | 知识要围绕实体沉淀；recall 多一路「实体邻居」 | `entityMentionService.ts` | A1 |
-| C3 | **特征归纳（L3）**：某个实体或主题攒够经历后归纳成特征，列出证据，证据变了就重算 | 现在特征只能由 AI 当场提出 | `consolidationService.ts` | A3、C2 |
-| C4 | **语言风格卡 + 原句样本**，按场合 | 一句「喜欢短句」学不会口吻 | 无（新写） | A1 |
-| C5 | **上下文包和工作集**：按场合预编译；`now` 分成稳定 / 进行中 / 最近变化；最多 5 条置顶 | 注入现在是每次现算，没有置顶 | `profileService.ts`、`workingSetService.ts`、`CONTEXT_PRIORITY_EXPERIMENT.md` | 无 |
+| C3 | **已完成**：**特征归纳（L3）**：跨对话与按实体归纳成特征，列出证据，证据变了就重算（`person` 类仅归纳关系） | 现在特征只能由 AI 当场提出 | `consolidationService.ts` | A3、C2 |
+| C4 | **语言风格卡 + 原句样本**，按场合（含 MCP `write_like_me` 与 `glossary.md`） | 一句「喜欢短句」学不会口吻 | 无（新写） | A1 |
+| C5 | **已完成**：**上下文包和工作集**：L5 场合预编译（置顶 / 稳定 / 进行中 / 任务召回 / 最近变化）、`now.md` 工作集分层、每场合最多 5 条置顶 | 注入现在是每次现算，没有置顶 | `profileService.ts`、`workingSetService.ts`、`CONTEXT_PRIORITY_EXPERIMENT.md` | 无 |
 | C6 | **健康检查**：重复、过期、证据缺口、来源已提炼，进 `inbox` | `inbox` 现在只有假设、冲突、待复核 | `memoryCheckupService.ts`、`memoryHealthService.ts` 的建议类型 | 嵌入模型时效果更好 |
 
 ## D. 之后
@@ -76,7 +76,7 @@
 | D2 | 评测（`bench/`） | 采集和抽取接上真实模型后再搬，是开源时证明效果的依据 |
 | D3 | 外部数据来源：推特归档、飞书知识库、微信导出文件 | 依赖 A1、A3；微信只接受用户导出的文件 |
 | D4 | 落盘加密 | `sources/` 开始存聊天原文时再加；`encryption.ts` 可参考 |
-| D5 | 客户端：主页是聊天，底部是对话 / 记忆 / 连接 / 我；桌面和手机 | 设想见 [client-app.md](client-app.md)；取代原来的「网页控制台」。需要新写一个支持流式输出和工具调用的 LLM 客户端 |
+| D5 | 桌面客户端应用：主页是聊天，底部是对话 / 记忆 / 连接 / 我 | 实施计划见 [plans/desktop-app.md](plans/desktop-app.md)（取代 [client-app.md](client-app.md) 的早期网页壳草案）。需要支持流式输出和工具调用的 LLM 客户端 |
 
 ## 三项重新评估
 

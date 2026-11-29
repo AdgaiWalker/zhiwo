@@ -6,7 +6,7 @@ import { estimateTokens } from './delivery.js';
 import { buildExtractionPrompt, extract, type LlmCall } from './extract.js';
 import { contentHash } from './history.js';
 import type { Embedder } from './lib/embedClient.js';
-import { completeJSON, isLlmConfigured, LlmNotConfiguredError } from './lib/llmClient.js';
+import { completeJSON, isLlmConfigured, isLlmLocal, LlmNotConfiguredError } from './lib/llmClient.js';
 import { renderForExtraction, windowsOf, type Source, type Window } from './sources.js';
 import type { Vault } from './vault.js';
 import { statePath } from './layout.js';
@@ -191,6 +191,8 @@ export interface PipelineStatus {
   failed: number;
   /** Sources extracted with an older prompt. */
   outdated: number;
+  /** Sources marked local-only waiting for a local LLM. */
+  blockedLocalOnly: number;
   /** Rough input tokens of the pending work. */
   pendingTokens: number;
   version: string;
@@ -210,8 +212,9 @@ function isCaughtUpFast(env: Source, row: Cursor | undefined): boolean {
 
 export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; now?: number } = {}): PipelineStatus {
   const ops = OpsStore.for(vault);
+  const localLlm = isLlmLocal();
   const st: PipelineStatus = {
-    sources: 0, parked: 0, caughtUp: 0, pending: 0, open: 0, failed: 0, outdated: 0, pendingTokens: 0, version: EXTRACT_VERSION,
+    sources: 0, parked: 0, caughtUp: 0, pending: 0, open: 0, failed: 0, outdated: 0, blockedLocalOnly: 0, pendingTokens: 0, version: EXTRACT_VERSION,
   };
   try {
     const rows = ops.all();
@@ -229,6 +232,7 @@ export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; no
       const closed = plan.windows.filter((w) => w.closed);
       if (plan.windows.some((w) => !w.closed)) st.open += 1;
       if (!plan.windows.length) st.caughtUp += 1;
+      if (s.localOnly && !localLlm && closed.length) { st.blockedLocalOnly += 1; continue; }
       st.pending += closed.length;
       for (const w of closed) st.pendingTokens += estimateWindowTokens(renderForExtraction(s.turns.slice(w.start, w.end)).text).input;
     }
@@ -243,11 +247,13 @@ export function hasPendingWork(vault: Vault, now = Date.now()): boolean {
   if (pendingCaptures(vault.root).length > 0) return true;
   const envs = vault.sources.list();
   if (!envs.length) return false;
+  const localLlm = isLlmLocal();
   const ops = OpsStore.for(vault);
   try {
     const rows = ops.all();
     for (const env of envs) {
       if (!env.extract) continue;
+      if (env.localOnly && !localLlm) continue;
       const row = rows.get(sourceKey(env));
       if (row && row.attempts >= MAX_ATTEMPTS) continue;
       if (isCaughtUpFast(env, row)) continue;
@@ -265,6 +271,8 @@ export function hasPendingWork(vault: Vault, now = Date.now()): boolean {
 export interface ProcessOptions {
   llm?: LlmCall;
   embedder?: Embedder | null;
+  /** Allow `localOnly` sources with the given `llm` (otherwise gated on `isLlmLocal()`). */
+  localLlm?: boolean;
   /** Also process sources parked by backfill. */
   includeParked?: boolean;
   /** Re-extract sources done with an older prompt version, from their start. */
@@ -291,6 +299,7 @@ export interface ProcessResult {
   created: number;
   reinforced: number;
   held: number;
+  skippedLocalOnly: number;
   estimatedTokens: number;
   stoppedBy?: 'limit' | 'budget' | 'no-llm';
 }
@@ -300,9 +309,10 @@ export interface ProcessResult {
  * Needs a configured LLM (or `opts.llm`); without one it does nothing and says so.
  */
 export async function processSources(vault: Vault, opts: ProcessOptions = {}): Promise<ProcessResult> {
-  const result: ProcessResult = { windows: 0, failed: 0, created: 0, reinforced: 0, held: 0, estimatedTokens: 0 };
+  const result: ProcessResult = { windows: 0, failed: 0, created: 0, reinforced: 0, held: 0, skippedLocalOnly: 0, estimatedTokens: 0 };
   const llm = opts.llm ?? (isLlmConfigured() ? completeJSON : null);
   if (!llm) return { ...result, stoppedBy: 'no-llm' };
+  const localAllowed = opts.localLlm ?? isLlmLocal();
   const ops = OpsStore.for(vault);
   const prev = { actor: vault.actor, via: vault.via };
   try {
@@ -319,6 +329,10 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
       if (!source) continue;
       const plan = planSource(source, row, opts);
       if (plan.state !== 'ready') continue;
+      if (source.localOnly && !localAllowed) {
+        if (plan.windows.some((w) => w.closed)) result.skippedLocalOnly += 1;
+        continue;
+      }
       const policy = vault.policy(source.client);
       // Trust is about who WROTE the record. Sources the user brought in themselves (an export they
       // downloaded, a backfill they ran) are theirs; only what a client pushed is judged by that client.
@@ -342,6 +356,9 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
         vault.via = 'process';
         let ok = false;
         try {
+          const embedder = source.localOnly
+            ? (opts.embedder?.local ? opts.embedder : null)
+            : (opts.embedder ?? null);
           // eslint-disable-next-line no-await-in-loop
           const r = await extract(vault, text, {
             space: source.space,
@@ -353,7 +370,8 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
             history: source.channel === 'import' || source.channel === 'backfill',
             guide: vault.readGuide(source.space),
             ownWords,
-            embedder: opts.embedder ?? null,
+            ownQuotesOnly: Boolean(source.localOnly),
+            embedder,
             llm,
             heldFor,
           });

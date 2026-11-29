@@ -7,7 +7,8 @@
 ```
 ~/zhiwo/                       位置可用 --home 或 ZHIWO_HOME 改
 ├── me.md                      你写给 AI 的自我介绍。Zhiwo 不会改它
-├── now.md                     当下在忙什么。Zhiwo 不会改它
+├── now.md                     当下在忙什么。Zhiwo 不会改它（分稳定背景 / 进行中 / 最近变化）
+├── glossary.md                个人词汇表：缩写、代号和常用术语。Zhiwo 不会改它
 ├── README.md                  给你自己看的说明
 ├── .gitignore                 自动维护：索引、向量缓存、.env、来源层、队列不进 git
 ├── spaces/
@@ -41,8 +42,8 @@
 
 - 记录文件可以放在所属空间目录下的任何位置，子目录只是为了好找；空间由路径决定。
 - 没有 `id` 和 `facet` 的 Markdown 文件不算记录，会被忽略（所以 `guide.md`、你自己的笔记可以和记录放在一起）。
-- `me.md` 最多给 AI 6000 字，`now.md` 最多 3000 字，超出的部分不给，并在末尾注明。
-- `me.md` / `now.md` 给 AI 之前会去掉：HTML 注释、`<!-- private -->` 到 `<!-- /private -->` 之间的内容、没填的模板行（如 `- 称呼：`）、没有内容的标题。
+- `me.md` 最多给 AI 6000 字，`now.md` 和 `glossary.md` 各最多 3000 字，超出的部分不给，并在末尾注明。
+- `me.md` / `now.md` / `glossary.md` 给 AI 之前会去掉：HTML 注释、`<!-- private -->` 到 `<!-- /private -->` 之间的内容、没填的模板行（如 `- 称呼：`）、没有内容的标题。
 
 ## 记录文件
 
@@ -168,6 +169,7 @@ space: projects/owner-repo
 visibility: derive       # 默认只用来提炼，原文不给 AI
 ended: true
 extract: true            # false = 只存不抽取（回填的默认）
+local_only: false        # true = 仅本地模型处理，不发给云端 LLM 或云端嵌入接口（F8）
 generation: 1
 turns: 42
 cwd: /Users/me/code/repo
@@ -264,9 +266,10 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `capture` / `backfill` / `extract` | 采集、回填、抽取 |
 | `capture-failed` | 一个会话反复读取失败，请求已移到 `queue/failed/` |
 | `denied` | 客户端的操作被拒绝（不能写、不能确认、不能删除） |
-| `trust` / `capture-config` | 信任等级、采集开关的变更 |
+| `trust` / `capture-config` / `pin` / `unpin` / `context-packs` | 信任等级、采集开关、置顶与上下文包设置变更 |
 | `source-remove` | 删除了一份来源 |
 | `source-visibility` | 分享或取消分享一份来源的原文（分享算安全事件） |
+| `source-consent` | 切换来源是否允许发给云端模型（允许云端记作安全事件） |
 | `import-chats` | 导入了一个官方数据导出 |
 
 带 ⚠ 的是安全事件：`held`、`denied`、`trust`、`scan-hold`。`zhiwo log --security` 只看这些。
@@ -287,8 +290,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 ```
 
 - 客户端名字来自启动参数 `--client`（`zhiwo connect` 会填好）。没列出的客户端用 `defaultPolicy`。
+- `.zhiwo/config.json` 存在但损坏（非法 JSON 或非对象）时，读写配置的命令直接报错停下（不会退回默认宽松权限），可用 `zhiwo doctor` 检查并手动修复。
 - `spaces`：`*`、具体空间，或 `projects/*`。`facets`：`*` 或维度列表。两者同时约束读和写。
-- `me.md` 只给能读 `personal` 空间 `preference` 维度的客户端，`now.md` 只给能读 `personal` 空间 `note` 维度的客户端。
+- `me.md` 和 `glossary.md` 只给能读 `personal` 空间相关维度（`preference` / `knowledge`）的客户端，`now.md` 只给能读 `personal` 空间 `note` 维度的客户端。
 
 ### 信任等级和权限
 
@@ -365,7 +369,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `DSH_HOME` | DeepSeek Harness 的配置目录，默认 `~/.dsh`。`zhiwo connect dsh` 往这里写，`connect all` 只在它存在时包括 dsh |
 | `ZHIWO_TOKEN` | Zhiwo 自己不读。`zhiwo connect --remote` 和 `zhiwo export` 生成的脚本示例用它放 `zhiwo token create` 给的 token |
 | `ZHIWO_PERF=1` | 开发用：运行 1 万条记录的规模测试 |
-| `EXTRACTION_GUARD_MIN_JACCARD` / `EXTRACTION_GUARD_MIN_JACCARD_CJK` | 矛盾检测里「两条记录在说同一件事」的词重合下限，取值在 (0,1) 之间，默认 0.5 / 0.1。名字沿用自前身项目 |
+| `ZHIWO_GUARD_MIN_JACCARD` / `ZHIWO_GUARD_MIN_JACCARD_CJK` | 矛盾检测里「两条记录在说同一件事」的词重合下限，取值在 (0,1) 之间，默认 0.5 / 0.1 |
 
 ## 命令
 
@@ -374,15 +378,16 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo init` | 创建资料库。不覆盖已有文件 |
 | `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|antigravity\|dsh\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Claude 未装 CLI 时回退写入 `~/.claude.json`；Codex 开启 `[features].hooks` 并认 `$CODEX_HOME`；Gemini 设为 `trust: true` 与 `hooksConfig.enabled: true`；Antigravity 写入 `~/.gemini/config/{mcp_config,hooks}.json`）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行 |
 | `zhiwo connect --remote [--url 地址]` | 打印每个网页端和个人 agent 的接入步骤 |
-| `zhiwo context [--client c] [--cwd 目录] [--context 场合]` | 预览会话开始时 AI 会看到什么。不写回执 |
-| `zhiwo me` / `zhiwo now` | 分别预览「你是谁」和「当下」两部分 |
+| `zhiwo context [--client c] [--cwd 目录] [--context 场合] [--pack] [--task 文本] [--budget tokens]` | 预览会话开始时 AI 会看到什么；传 `--pack` / `--task` / `--budget` 或启用 `contextPacks` 时按 L5 场合上下文包编译。不写回执 |
+| `zhiwo me` / `zhiwo now` / `zhiwo glossary` | 分别预览「你是谁」「当下」「个人词汇表」 |
+| `zhiwo pin [<id>\|rm <id>\|on\|off\|list] [--context 场合]` | 管理 L5 上下文包的置顶记录（每个场合最多 5 条）以及是否默认开启 L5 上下文包 |
 | `zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--title t] [--supersedes id]` | 记一条。在 git 仓库里，`decision` / `convention` / `fact` 默认记到当前项目，其余默认 `personal` |
 | `zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]` | 查找；`--as-of` 查那一天成立的记录（包括后来被替代的） |
 | `zhiwo timeline <主题>` | 一个主题随时间的变化：所有曾经成立过的记录，从早到晚，顺着替代关系把新旧版本连起来 |
 | `zhiwo reads [--client c] [--since 日期] [--id id] [--limit n]` | AI 读了你的什么。不带参数时按客户端汇总；`--client` 看某一个的明细（含当时给出的版本）；`--id` 看某条记录被谁读过 |
-| `zhiwo import-chats <导出 zip \| 文件夹 \| JSON 文件> [--since 日期] [--dry-run] [--extract] [--from muse\|meta-ai \| --format generic] [--client c] [--me 名字]` | 导入 ChatGPT / Claude 官方数据导出、Google Takeout 的 Gemini 活动记录（JSON 格式）到来源层，默认只存不抽取。`--from muse` 等：按结构识别没有格式说明的导出里的对话（**没用真实导出包核对过**）；只有 `--from muse` 时才把导出里的 `Memory.md` 作为记忆导入、`Soul.md` / `Identity.md` 存为只存不抽取的来源（其他导出里的同名文件只提示）。消息用人名标注时，助手可识别则另一个名字就是你，否则用 `--me`；system、tool 等消息从不算你说的 |
-| `zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from 客户端,…] [--consolidate-only] [--force]` | 消化导入的对话，见 [internalize.md](internalize.md)：按分数挑出值得读的、在预算内按时间顺序抽取、再跨对话归纳特征。需要 LLM |
-| `zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]` | 发现新的导出包（zip 或解压后的文件夹）就导入，默认看 `~/Downloads`。只读 zip 的目录，不解压；还在下载的文件跳过；处理过的记在 `.zhiwo/watch.json` |
+| `zhiwo import-chats <导出 zip \| 文件夹 \| JSON 文件> [--since 日期] [--dry-run] [--extract] [--local-only] [--from muse\|meta-ai \| --format generic] [--client c] [--me 名字]` | 导入 ChatGPT / Claude 官方数据导出、Google Takeout 的 Gemini 活动记录（JSON 格式）到来源层，默认只存不抽取。`--local-only` 标为仅本地模型处理；`--from muse` 等按结构识别（**没用真实导出包核对过**）；只有 `--from muse` 时才导入 `Memory.md` |
+| `zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from 客户端,…] [--consolidate-only] [--force]` | 消化导入的对话，见 [internalize.md](internalize.md)：按分数挑出值得读的、在预算内按时间顺序抽取、再跨对话与按实体归纳特征。需要 LLM |
+| `zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n] [--local-only]` | 发现新的导出包（zip 或解压后的文件夹）就导入，默认看 `~/Downloads`。只读 zip 的目录，不解压；还在下载的文件跳过；`--local-only` 标为仅本地模型处理 |
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
 | `zhiwo inbox` | 待你处理的：待放行（被扣住的）、假设、冲突、待复核 |
 | `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突、待复核和扣住状态 |
@@ -396,9 +401,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo embed` | 为还没有向量的记录补建 |
 | `zhiwo reindex` | 从文件重建全文索引 |
 | `zhiwo capture [on\|off] [--project 项目]` | 查看或开关会话采集；显示每个工具最近一次采集的时间 |
-| `zhiwo backfill [--from 列表] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]` | 把磁盘上的历史会话（`claude-code` / `codex` / `cursor` / `gemini-cli` / `antigravity`）存进来源层。默认最近 30 天、只存不抽取 |
-| `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens` |
-| `zhiwo sources [list\|show\|search\|rm\|extract\|park\|share\|unshare] [来源\|关键词]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`search` 在原文里找（只在本机，不受可见级别限制）；`extract` / `park` 切换是否抽取；`share` / `unshare` 切换 AI 能否用 `lookup_source` 查到这份的原文 |
+| `zhiwo backfill [--from 列表] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract] [--local-only]` | 把磁盘上的历史会话（`claude-code` / `codex` / `cursor` / `gemini-cli` / `antigravity`）存进来源层。默认最近 30 天、只存不抽取；`--local-only` 标为仅本地模型处理 |
+| `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens`。标为 `local_only` 的来源在未配置本地 `ZHIWO_LLM_BASE_URL` 时自动跳过 |
+| `zhiwo sources [list\|show\|search\|rm\|extract\|park\|share\|unshare\|local-only\|allow-cloud] [来源\|关键词]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`search` 在原文里找（只在本机，不受可见级别限制）；`extract` / `park` 切换是否抽取；`share` / `unshare` 切换 AI 能否用 `lookup_source` 查到原文；`local-only` / `allow-cloud` 切换是否允许发往云端模型（支持 `--client` 批量设置） |
 | `zhiwo history <id>` | 一条记录的所有版本 |
 | `zhiwo undo <id> [--to 版本号]` | 回到上一版，或 `zhiwo history` 里列出的任意一版 |
 | `zhiwo log [--security] [--id id] [--limit n]` | 活动日志 |
@@ -409,7 +414,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo export sync\|list\|unsync [路径]` | 立即同步登记的导出 / 列出 / 取消登记 |
 | `zhiwo proxy --upstream <接口地址> [--client 名字] [--port 8788] [--inject]` | 日志代理（OpenAI `…/chat/completions`、`…/responses` 和 Anthropic `…/messages`）：转发请求（强制 `accept-encoding: identity`、按上游是否带 `/v1` 处理路径、客户端断开时中止上游），同时把用户和助手的话（含流式回复）记成原文来源。启动时预加载近 7 天已知对话，并在比对历史前对密钥做同等脱敏 |
 | `zhiwo skill [list\|proposed\|show\|add\|approve\|reject\|rm\|search]` | 技能库。`add` 收文件、技能目录或 `-`；AI 通过 `save_skill` 写的只是提议，`approve` 后才能被找到和加载；写入时检查像指令注入的写法 |
-| `zhiwo entity [list\|add <名字> [--kind k] [--alias a]\|show <名字> [--write]\|rm\|suggest]` | 实体（person / project / tool / place / org / topic）。`show` 编译页面：所有提到它任一名字的记录，按维度分组、按时间排序；`suggest` 列出反复出现、还不是实体的名字（有 LLM 时让模型读一批记录） |
+| `zhiwo entity [list\|add <名字> [--kind k] [--alias a]\|show <名字> [--write]\|rm\|suggest\|consolidate [名字] [--force]]` | 实体（person / project / tool / place / org / topic）。`show` 编译页面：所有提到它任一名字的记录，按维度分组、按时间排序；`suggest` 列出反复出现、还不是实体的名字；`consolidate` 归纳实体稳定特征（`person` 类仅归纳用户与对方的协作/相处关系） |
 | `zhiwo voice [--from 客户端,…] [--write] [--accept 1,3,…]` | 语言风格卡：只统计你自己写的原文。`--write` 存成观察到的特征（按对话跨度成立）；`--accept` 把选中的原句存成样本，之后才会给 AI |
 | `zhiwo doctor [--fix]` | 健康检查：被扣住的、积压的假设、冲突、待复核、重复、断掉的替代和依据关联、依据不够却已生效的特征、失败的抽取和采集、队列积压、模型和配置。`--fix` 只把可疑的记录标为待复核 |
 | `zhiwo hook session-start --client c` | 会话开始钩子。由 AI 工具调用；出任何错都静默退出，不影响工具 |
@@ -421,8 +426,8 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `get_me` | `context?` | `me.md` + 按维度整理的自我模型 |
-| `get_context` | `project?` `context?` | `now.md` + 当前项目的约定、决定、事实、笔记 + 最近 14 天的更新 |
+| `get_me` | `context?` | `me.md` + 个人词汇表 + 按维度整理的自我模型 |
+| `get_context` | `project?` `context?` `pack?` `task?` `budget_tokens?` `exclude_ids?` | 默认返回 `now.md`、当前项目和最近更新。传入 `pack`/`task`/`budget_tokens`/`exclude_ids` 后按 L5 上下文包编译 |
 | `recall` | `query` `facets?` `spaces?` `context?` `limit?` `as_of?` | 关键词 + 语义查找；`as_of` 查那一天成立的记录 |
 | `timeline` | `topic` `context?` | 一个主题随时间的变化，包括被替代的旧说法 |
 | `lookup_source` | `query` `limit?` | 在你分享出来的原始对话里找原文片段（见下方「查原文」） |
@@ -438,6 +443,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `save_skill` | `skill_md` | 提议一个技能；用户 `zhiwo skill approve` 后才生效 |
 
 - HTTP 服务的 `/mcp/readonly` 只有两个只读工具：`search`（`query` → `{results: [{id, title, url}]}`）和 `fetch`（`id` → `{id, title, text, url, metadata}`），是 ChatGPT 深度研究要求的格式。两者同样走统一出口、写回执。
+- **MCP 提示词（Prompt）**：`write_like_me`（参数 `context?`、`topic?`），经统一出口打包用户的语言风格卡、已确认的原句样本、`voice` / `preference` 记录和 `glossary.md`，写回执并用于按用户口吻起草或改写内容。
 - 每个工具都标了 `readOnlyHint` 和 `destructiveHint`：读取类为只读；`remember` / `extract_memories` / `reinforce` / `checkpoint` 是写入但不删除；`forget` 是删除。客户端据此把它们分组授权（Claude 可以让读取「始终允许」、写入「需要批准」）。
 - `get_me` / `get_context` 的结尾提醒模型在对话结束前调用 `checkpoint`（只对有写入权限的客户端）。
 - 一个 MCP 服务进程默认按当前工作区与活动间隔归档为同一次对话（stdio 下切换工作目录、空闲超过 30 分钟、或 `checkpoint` 之后再次 `get_me` / `get_context` 会自动轮换新的会话依据 id；可用 `conversation_id` 显式指定）。HTTP 下每个 MCP 会话各用独立会话 id。
@@ -473,6 +479,12 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 **会话。** 每个 MCP 会话单独打开资料库，互不干扰；会话 id 就是这次对话的依据 id，所以同一个常驻服务里的不同对话各算一份依据。会话只属于开它的那个客户端，30 分钟不活动自动关闭。
 
 **后台整理。** 收到 `checkpoint` 或 `/v1/ingest` 后，配置了 LLM 时 2 秒后启动一次后台抽取（连续收到多次只启动一次）。
+
+## L5 上下文包和工作集
+
+用 `zhiwo context --pack --context coding` 预览启动包；任务确定后，用 `zhiwo context --task "quasar protocol" --budget 1200` 检查任务召回。用 `zhiwo pin <id> [--context 场合]` 置顶记录（每场合最多 5 条），用 `zhiwo pin on` 开启会话启动钩子和默认 `zhiwo context` 使用 L5 上下文包（或直接改 `.zhiwo/config.json` 里的 `contextPacks`）。
+
+MCP 客户端可传 `get_context({ "pack": true, "context": "coding" })` 请求启动包，随后传 `task` 和可选 `exclude_ids`（最多 100 个）按需补充任务相关记录。工作集按置顶、稳定、进行中、任务召回、最近变化（14 天）组织，整包预算默认 Cursor 1600、其余客户端 2400（MCP 可传 0–16000）。
 
 ## 篇幅预算
 

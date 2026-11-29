@@ -1,3 +1,5 @@
+import { isLocalEndpoint } from './llmClient.js';
+
 /**
  * embedClient — text embeddings over any OpenAI-compatible `/embeddings`
  * endpoint (OpenAI, 阿里云百炼 DashScope, SiliconFlow, a local Ollama, …).
@@ -16,6 +18,8 @@
 export interface Embedder {
   /** Identifies the vector space: vectors from different ids are never compared. */
   id: string;
+  /** True when requests stay on loopback (safe for local-only sources). */
+  readonly local?: boolean;
   embed(texts: string[]): Promise<Float32Array[]>;
 }
 
@@ -49,7 +53,7 @@ export interface EmbedConfig {
 export function embedConfigFromEnv(): EmbedConfig | null {
   if (env('ZHIWO_EMBED_OFF') === '1') return null;
   const baseUrl = (env('ZHIWO_EMBED_BASE_URL') || 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(baseUrl);
+  const local = isLocalEndpoint(baseUrl);
   // OPENAI_API_KEY is only a fallback for OpenAI itself — never send it to another host.
   const apiKey = env('ZHIWO_EMBED_API_KEY') || (env('ZHIWO_EMBED_BASE_URL') ? '' : env('OPENAI_API_KEY'));
   if (!apiKey && !local) return null;
@@ -68,6 +72,7 @@ export function createEmbedder(cfg: EmbedConfig, fetchImpl: typeof fetch = fetch
   const host = (() => { try { return new URL(cfg.baseUrl).host; } catch { return cfg.baseUrl; } })();
   return {
     id: `${host}/${cfg.model}${cfg.dimensions ? `@${cfg.dimensions}` : ''}`,
+    local: isLocalEndpoint(cfg.baseUrl),
     async embed(texts: string[]): Promise<Float32Array[]> {
       const out: Float32Array[] = [];
       for (let i = 0; i < texts.length; i += cfg.batch) {

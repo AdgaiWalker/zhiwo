@@ -53,6 +53,8 @@ export interface SourceEnvelope {
   ended: boolean;
   /** Whether the pipeline should extract from it (backfill defaults to false). */
   extract: boolean;
+  /** Per-source cloud consent (roadmap F8): extract only when a local LLM is configured. */
+  localOnly?: boolean;
   /** Bumped when a resubmission did not extend the stored turns but replaced them. */
   generation: number;
   redactions: Redaction[];
@@ -80,8 +82,8 @@ export interface Source extends SourceEnvelope {
   path: string;
 }
 
-export type SourceInput = Omit<SourceEnvelope, 'updatedAt' | 'generation' | 'redactions' | 'ended' | 'extract' | 'visibility' | 'copiedTurns'>
-  & Partial<Pick<SourceEnvelope, 'ended' | 'extract' | 'visibility' | 'updatedAt'>>;
+export type SourceInput = Omit<SourceEnvelope, 'updatedAt' | 'generation' | 'redactions' | 'ended' | 'extract' | 'visibility' | 'copiedTurns' | 'localOnly'>
+  & Partial<Pick<SourceEnvelope, 'ended' | 'extract' | 'visibility' | 'updatedAt' | 'localOnly'>>;
 
 export interface IngestResult {
   source: Source;
@@ -122,6 +124,7 @@ export function serializeSource(s: Source): string {
     generation: s.generation,
     turns: s.turns.length,
   };
+  if (s.localOnly) fm.local_only = true;
   if (s.cwd) fm.cwd = s.cwd;
   if (s.conversation) fm.conversation = s.conversation;
   if (s.copiedTurns) fm.copied_turns = s.copiedTurns;
@@ -163,6 +166,7 @@ export function parseSource(text: string, path: string): Source | null {
     visibility: isVisibility(data.visibility) ? data.visibility : 'derive',
     ended: data.ended === true,
     extract: data.extract !== false,
+    localOnly: data.local_only === true,
     generation: Number(data.generation) || 1,
     conversation: str(data.conversation),
     copiedTurns: Number(data.copied_turns) || 0,
@@ -315,7 +319,9 @@ export class SourceStore {
       const added = old && !replaced ? turns.length - old.turns.length : turns.length;
       const ended = (input.ended ?? false) || (old?.ended ?? false);
       const extract = (input.extract ?? old?.extract ?? true) || (old?.extract ?? false);
-      if (old && !replaced && added === 0 && !rel.grew && ended === old.ended && extract === old.extract) {
+      const localOnly = (input.localOnly ?? false) || (old?.localOnly ?? false);
+      if (old && !replaced && added === 0 && !rel.grew && ended === old.ended && extract === old.extract
+        && localOnly === (old.localOnly ?? false)) {
         return { source: old, created: false, added: 0, replaced: false, grew: false, redactions: reds };
       }
       // A new file of a conversation already stored (resume, fork): find how much of it is a copy.
@@ -343,6 +349,7 @@ export class SourceStore {
         visibility: input.visibility ?? old?.visibility ?? 'derive',
         ended,
         extract,
+        localOnly,
         generation: (old?.generation ?? 1) + (replaced ? 1 : 0),
         redactions: !old || replaced ? reds : mergeRedactions(old.redactions, sum(perTurn.slice(old.turns.length))),
         conversation: input.conversation ?? old?.conversation,
@@ -401,7 +408,7 @@ export class SourceStore {
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  update(ref: string, patch: Partial<Pick<SourceEnvelope, 'extract' | 'visibility' | 'ended' | 'space'>>): Source {
+  update(ref: string, patch: Partial<Pick<SourceEnvelope, 'extract' | 'visibility' | 'ended' | 'space' | 'localOnly'>>): Source {
     return this.lock(() => {
       const s = this.find(ref);
       if (!s) throw new Error(`no source ${ref}`);

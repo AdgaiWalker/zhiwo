@@ -528,7 +528,7 @@ export async function planChatImport(path: string, opts: ChatImportOptions = {})
  * export of the same account only adds what changed.
  */
 export async function runChatImport(
-  vault: Vault, path: string, opts: ChatImportOptions & { extract?: boolean } = {},
+  vault: Vault, path: string, opts: ChatImportOptions & { extract?: boolean; localOnly?: boolean } = {},
 ): Promise<{ results: ChatImportResult[] }> {
   // Counts only: keeping every stored conversation's turns here would hold the whole export in memory.
   const results: ChatImportResult[] = [];
@@ -548,6 +548,7 @@ export async function runChatImport(
       conversation: c.id,
       ended: true,
       extract: opts.extract === true,
+      ...(opts.localOnly ? { localOnly: true } : {}),
     }, c.turns);
     results.push({ id: r.source.id, created: r.created, added: r.added, grew: r.grew, replaced: r.replaced });
   }

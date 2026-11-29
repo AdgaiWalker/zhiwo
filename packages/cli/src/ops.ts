@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import {
   captureOffByEnv,
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
-  isCaptureClient, isLlmConfigured, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
+  isCaptureClient, isLlmConfigured, isLlmLocal, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
   internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
   type TranscriptClient, statePath,
 } from '@zhiwo/core';
@@ -31,19 +31,21 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     const list = vault.sources.list({ client: typeof o.client === 'string' ? o.client : undefined });
     if (!list.length) { out('来源层是空的。会话采集、zhiwo backfill 和导入会往这里写。'); return; }
     for (const s of list.slice(0, num(o.limit) ?? 50)) {
-      const flags = [s.ended ? '' : '进行中', s.extract ? '' : '只存不抽取'].filter(Boolean).join('，');
+      const flags = [s.ended ? '' : '进行中', s.extract ? '' : '只存不抽取', s.localOnly ? '仅本地模型' : ''].filter(Boolean).join('，');
       out(`${s.client}:${s.id}  ${day(s.updatedAt)}  ${s.space}  ${s.turnCount} 轮${flags ? `  〔${flags}〕` : ''}`);
     }
     const size = vault.sources.size();
     out(`\n共 ${size.count} 份，${kb(size.bytes)}。`);
     return;
   }
-  if (!ref && sub !== 'search') throw new Error(`zhiwo sources ${sub} <来源>（写成 客户端:id，或 id 的开头）`);
+  if (!ref && sub !== 'search' && !((sub === 'local-only' || sub === 'allow-cloud') && typeof o.client === 'string')) {
+    throw new Error(`zhiwo sources ${sub} <来源>（写成 客户端:id，或 id 的开头）`);
+  }
   if (sub === 'show') {
-    const s = vault.sources.find(ref);
+    const s = vault.sources.find(ref!);
     if (!s) throw new Error(`没有找到来源 ${ref}`);
     out(`${s.client}:${s.id}\n文件    ${s.path}\n空间    ${s.space}\n时间    ${day(s.occurredAt)} → ${day(s.updatedAt)}${s.ended ? '（已结束）' : ''}`);
-    out(`通道    ${s.channel} · ${s.fidelity === 'verbatim' ? '原文' : '转述'} · 可见级别 ${s.visibility}${s.extract ? '' : ' · 只存不抽取'}`);
+    out(`通道    ${s.channel} · ${s.fidelity === 'verbatim' ? '原文' : '转述'} · 可见级别 ${s.visibility}${s.extract ? '' : ' · 只存不抽取'}${s.localOnly ? ' · 仅本地模型' : ''}`);
     if (s.redactions.length) out(`已隐去  ${s.redactions.map((r) => `${r.kind} ${r.count}`).join('，')}`);
     const label = { user: '你', assistant: '助手', pasted: '粘贴' } as const;
     out('');
@@ -52,7 +54,7 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     return;
   }
   if (sub === 'rm') {
-    const s = vault.sources.remove(ref);
+    const s = vault.sources.remove(ref!);
     vault.activity({ action: 'source-remove', detail: `${s.client}:${s.id}` });
     out(`已删除来源 ${s.client}:${s.id}。从它抽取出的记录还在，用 zhiwo log 能查到是哪些。`);
     return;
@@ -70,7 +72,7 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     return;
   }
   if (sub === 'share' || sub === 'unshare') {
-    const s = vault.sources.update(ref, { visibility: sub === 'share' ? 'agents' : 'derive' });
+    const s = vault.sources.update(ref!, { visibility: sub === 'share' ? 'agents' : 'derive' });
     vault.activity({ action: 'source-visibility', detail: `${s.client}:${s.id} → ${s.visibility}`, security: sub === 'share' });
     out(sub === 'share'
       ? `${s.client}:${s.id} 的原文现在可以被 AI 用 lookup_source 查到（仍受各客户端能看的空间限制）。`
@@ -78,11 +80,30 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     return;
   }
   if (sub === 'extract' || sub === 'park') {
-    const s = vault.sources.update(ref, { extract: sub === 'extract' });
+    const s = vault.sources.update(ref!, { extract: sub === 'extract' });
     out(sub === 'extract' ? `${s.client}:${s.id} 会在下次 zhiwo process 时抽取。` : `${s.client}:${s.id} 只存不抽取。`);
     return;
   }
-  throw new Error(`未知的子命令 ${sub}。可用：list / show / search / rm / extract / park / share / unshare`);
+  if (sub === 'local-only' || sub === 'allow-cloud') {
+    const localOnly = sub === 'local-only';
+    if (ref) {
+      const s = vault.sources.update(ref, { localOnly });
+      vault.activity({ action: 'source-consent', detail: `${s.client}:${s.id} → ${localOnly ? 'local-only' : 'allow-cloud'}`, security: !localOnly });
+      out(localOnly
+        ? `${s.client}:${s.id} 已标为仅本地模型处理，不会发往云端 LLM 或云端嵌入接口。`
+        : `${s.client}:${s.id} 已允许使用已配置的模型处理（含云端）。`);
+      return;
+    }
+    const client = String(o.client);
+    const list = vault.sources.list({ client });
+    for (const env of list) vault.sources.update(`${env.client}:${env.id}`, { localOnly });
+    vault.activity({ action: 'source-consent', detail: `client:${client} (${list.length}) → ${localOnly ? 'local-only' : 'allow-cloud'}`, security: !localOnly });
+    out(localOnly
+      ? `已将 ${client} 的 ${list.length} 份来源标为仅本地模型处理。`
+      : `已允许 ${client} 的 ${list.length} 份来源使用云端模型处理。`);
+    return;
+  }
+  throw new Error(`未知的子命令 ${sub}。可用：list / show / search / rm / extract / park / share / unshare / local-only / allow-cloud`);
 }
 
 export function historyCommand(vault: Vault, rest: string[], out: Out): void {
@@ -173,8 +194,9 @@ export async function processCommand(vault: Vault, o: Opts, out: Out): Promise<v
   if (o.status) {
     const st = pipelineStatus(vault, { includeParked: o['include-backfill'] === true });
     out(`来源 ${st.sources} 份（其中 ${st.parked} 份只存不抽取）`);
-    out(`已抽取完 ${st.caughtUp} 份 · 待处理 ${st.pending} 个窗口 · 会话还在进行 ${st.open} 份 · 失败 ${st.failed} 份 · 提示词已更新待重跑 ${st.outdated} 份`);
+    out(`已抽取完 ${st.caughtUp} 份 · 待处理 ${st.pending} 个窗口 · 会话还在进行 ${st.open} 份 · 失败 ${st.failed} 份 · 提示词已更新待重跑 ${st.outdated} 份${st.blockedLocalOnly ? ` · 仅本地等待 ${st.blockedLocalOnly} 份` : ''}`);
     if (st.pending) out(`待处理部分约 ${wan(st.pendingTokens)} 输入 token（不含模型输出）。`);
+    if (st.blockedLocalOnly) out('标为仅本地的来源：配置本地 ZHIWO_LLM_BASE_URL 后抽取，或用 zhiwo sources allow-cloud <来源> 放行。');
     if (st.failed) out('失败的来源：zhiwo process --retry 重新尝试。');
     if (st.outdated) out('提示词版本变了：zhiwo process --rerun 用新版本从头重抽这些来源。');
     const failedReq = failedCaptures(vault.root).length;
@@ -230,6 +252,7 @@ async function processTurn(vault: Vault, o: Opts, say: Out, first: boolean): Pro
           : `  ✓ ${source.client}:${source.id} 第 ${window.start + 1}～${window.end} 轮：新增 ${created}`),
       });
       if (r.windows) say(`处理了 ${r.windows} 个窗口：新增 ${r.created} 条，加依据 ${r.reinforced}，扣住 ${r.held}，失败 ${r.failed}；约 ${wan(r.estimatedTokens)} 输入 token。`);
+      if (r.skippedLocalOnly) say(`跳过 ${r.skippedLocalOnly} 份「仅本地模型处理」来源（当前未配置本地 LLM）。`);
       // Registered exports (USER.md, SOUL.md, …) follow the records they are made of.
       if (r.created || r.reinforced) syncExports(vault, say);
       if (r.stoppedBy === 'limit') say('达到 --limit，剩下的下次再处理。');
@@ -257,7 +280,7 @@ export async function backfillCommand(vault: Vault, o: Opts, out: Out): Promise<
   for (const s of plan.sessions) byProject.set(s.space, (byProject.get(s.space) ?? 0) + 1);
   out(`\n按空间：${[...byProject].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v}`).join('，')}`);
   if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
-  const r = runBackfill(vault, plan, { extract: o.extract === true });
+  const r = runBackfill(vault, plan, { extract: o.extract === true, localOnly: o['local-only'] === true });
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && x.added).length;
   out(`\n已存入来源层：新增 ${created} 个会话，${appended} 个补上了新的轮次，其余已经在了。`);
@@ -315,7 +338,7 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
     // workspace) is somebody's notes, not what an agent remembered about the user.
     const agentExport = o.from === 'muse';
     out(`找到 agent 文件：${docs.map((d) => basename(d.file)).join('、')}${agentExport ? '' : '（没有导入：如果这是 Meta Muse 的导出，加 --from muse）'}`);
-    if (agentExport && !o['dry-run']) await importAgentDocs(vault, docs, client, out);
+    if (agentExport && !o['dry-run']) await importAgentDocs(vault, docs, client, out, o['local-only'] === true);
   }
   if (!plan || (!plan.conversations && !plan.empty && !plan.skipped)) {
     if (!docs.length) out(`没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。${generic ? '' : '\n其他格式（Meta Muse、Meta AI 等）加 --from muse / --format generic，按结构识别。'}`);
@@ -331,10 +354,12 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息。`);
   out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
   if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
-  const r = await runChatImport(vault, path, { since, extract: o.extract === true, generic, client, me });
+  const r = await runChatImport(vault, path, {
+    since, extract: o.extract === true, localOnly: o['local-only'] === true, generic, client, me,
+  });
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
-  out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。`);
+  out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。${o['local-only'] ? '（已标为仅本地模型处理。）' : ''}`);
   // The imported conversations were just marked for extraction; parked sources from earlier runs stay parked.
   if (o.extract) { out('开始抽取……'); await processCommand(vault, {}, out); }
   else out('这些对话只存不抽取。下一步：zhiwo internalize --dry-run 看看会挑哪些对话、要花多少 token。');
@@ -346,17 +371,26 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
  * retract any of it); Soul.md / Identity.md describe the agent and its
  * boundaries with you — kept as a parked source, read only if you choose to.
  */
-async function importAgentDocs(vault: Vault, docs: Awaited<ReturnType<typeof readAgentDocs>>, client: string, out: Out): Promise<void> {
+async function importAgentDocs(
+  vault: Vault,
+  docs: Awaited<ReturnType<typeof readAgentDocs>>,
+  client: string,
+  out: Out,
+  localOnly = false,
+): Promise<void> {
   for (const d of docs) {
     if (d.name === 'memory') {
-      const parsed = await parseImport('muse', d.text);
-      const r = await importDrafts(vault, parsed.drafts, { source: 'muse', space: 'personal', embedder: embedderFromEnv() });
+      const parsed = await parseImport('muse', d.text, localOnly && !isLlmLocal() ? null : undefined);
+      const envEmbed = embedderFromEnv();
+      const embedder = localOnly ? (envEmbed?.local ? envEmbed : null) : envEmbed;
+      const r = await importDrafts(vault, parsed.drafts, { source: 'muse', space: 'personal', embedder });
       out(`  Memory.md：导入 ${r.created.length} 条记录（${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行拆分'}），跳过重复 ${r.duplicates}${r.held ? `，扣住 ${r.held}` : ''}`);
     } else {
       const now = new Date().toISOString();
       const r = vault.sources.ingest({
         id: d.name, client, channel: 'import', kind: 'doc', fidelity: 'reported', occurredAt: now, updatedAt: now,
         space: 'personal', title: `${d.name === 'soul' ? 'Soul' : 'Identity'}.md`, ended: true, extract: false,
+        ...(localOnly ? { localOnly: true } : {}),
       }, [{ role: 'pasted', text: d.text, at: now }]);
       out(`  ${d.name === 'soul' ? 'Soul' : 'Identity'}.md：存进来源层 ${client}:${r.source.id}（只存不抽取；要用：zhiwo sources extract ${client}:${r.source.id}）`);
     }
@@ -383,6 +417,7 @@ export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promi
       out(`  选中 ${plan.selected.length} 段（关于你 ${plan.byTier.self}，工作 ${plan.byTier.work}，任务 ${plan.byTier.task}），输入约 ${wan(plan.tokens)} token`);
       if (plan.later.length) out(`  超出预算、留到下次 ${plan.later.length} 段（约 ${wan(plan.later.reduce((n, t) => n + t.tokens, 0))} token）`);
       if (plan.skipped.length) out(`  分数太低、不读 ${plan.skipped.length} 段（原文仍保留；--min-score 0 可以全读）`);
+      if (plan.skippedLocalOnly) out(`  标为仅本地模型处理、已跳过云端抽取 ${plan.skippedLocalOnly} 段`);
       const top = plan.selected.slice(0, o['dry-run'] ? 15 : 5);
       if (top.length) {
         out('  分数最高的：');
@@ -416,6 +451,13 @@ export async function internalizeCommand(vault: Vault, o: Opts, out: Out): Promi
         out(`  ${FACET_NAME[t.facet] ?? t.facet}：新 ${t.created}（成立 ${t.established}，待确认 ${t.created - t.established}），加强 ${t.reinforced}${t.flagged ? `，可能已不成立 ${t.flagged}` : ''}`);
       }
     } else if (r.traits.length) out('特征：记录没有变化，没有重新归纳（--force 强制）。');
+    const entityMade = (r.entityTraits ?? []).filter((e) => !e.skipped);
+    if (entityMade.length) {
+      out('归纳出的实体特征：');
+      for (const e of entityMade) {
+        out(`  ${e.entity}（${e.kind}）：新 ${e.created}（成立 ${e.established}），加强 ${e.reinforced}${e.flagged ? `，可能已不成立 ${e.flagged}` : ''}`);
+      }
+    }
     const inbox = vault.inbox();
     const waiting = inbox.hypotheses.length + inbox.conflicts.length + inbox.review.length + inbox.held.length;
     if (waiting) out(`\nzhiwo inbox 里有 ${waiting} 条等你看：假设 ${inbox.hypotheses.length}，冲突 ${inbox.conflicts.length}，待复核 ${inbox.review.length}，待放行 ${inbox.held.length}。`);
@@ -444,7 +486,7 @@ export async function watchCommand(home: string, dirs: string[], o: Opts, out: O
           out(`发现导出包：${e.path}`);
           try {
             // eslint-disable-next-line no-await-in-loop
-            const r = await runChatImport(vault, e.path);
+            const r = await runChatImport(vault, e.path, { localOnly: o['local-only'] === true });
             const created = r.results.filter((x) => x.created).length;
             const grown = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
             out(`  存入 ${r.results.length} 段对话（新增 ${created}，有新内容 ${grown}）`);

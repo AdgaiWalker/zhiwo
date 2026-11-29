@@ -91,7 +91,7 @@ export async function planBackfill(opts: BackfillOptions): Promise<BackfillPlan>
  * or `zhiwo sources extract`. Sessions idle for longer than the capture idle
  * window are marked ended.
  */
-export function runBackfill(vault: Vault, plan: BackfillPlan, opts: { extract?: boolean } = {}): { results: IngestResult[] } {
+export function runBackfill(vault: Vault, plan: BackfillPlan, opts: { extract?: boolean; localOnly?: boolean } = {}): { results: IngestResult[] } {
   const results: IngestResult[] = [];
   const now = Date.now();
   vault.batch(() => {
@@ -109,6 +109,7 @@ export function runBackfill(vault: Vault, plan: BackfillPlan, opts: { extract?: 
         conversation: p.session.innerId,
         ended: now - Date.parse(p.session.updatedAt) > IDLE_CLOSE_MS,
         extract: opts.extract === true,
+        ...(opts.localOnly ? { localOnly: true } : {}),
       }, p.session.turns));
     }
   });

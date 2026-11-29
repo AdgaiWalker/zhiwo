@@ -107,12 +107,12 @@ export function isCjkDominant(text: string): boolean {
  * the default).
  */
 const guardMinJaccard = (): number => {
-  const raw = Number(process.env.EXTRACTION_GUARD_MIN_JACCARD);
+  const raw = Number(process.env.ZHIWO_GUARD_MIN_JACCARD);
   return Number.isFinite(raw) && raw > 0 && raw < 1 ? raw : 0.5;
 };
 
 const guardMinJaccardCjk = (): number => {
-  const raw = Number(process.env.EXTRACTION_GUARD_MIN_JACCARD_CJK);
+  const raw = Number(process.env.ZHIWO_GUARD_MIN_JACCARD_CJK);
   return Number.isFinite(raw) && raw > 0 && raw < 1 ? raw : 0.1;
 };
 

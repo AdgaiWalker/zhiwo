@@ -37,7 +37,15 @@
 | 26 | aaf3295 | 第五轮独立复审的两处：`serve` / `proxy` 取后台进程路径时不再可能抛错（`workerLaunch()`）；`readConfig` 返回深拷贝，默认策略里的数组也不再共享 |
 | 27 | 本次 | 修 CI：推送后 Ubuntu / Node 24 上的规模测试失败。测试本身通过了，但它一次同步写 1 万条记录，在慢的 CI 机器上把测试线程占了 63 秒，超过 vitest 内部 60 秒的通信超时（上一次是 46 秒，没越线）。本地对比写入速度没有变化（旧 `main` 40.2 秒，现在 38.8 秒）。测试改成分 10 批写、批间让出线程 |
 
-批 1–25 已推送到 GitHub 的 `main`。
+批 1–27 均已并入本地及远端 `main`。
+
+## PR #1（L5 上下文包）与 D1–D7 决策已落地
+
+- **PR #1（L5 上下文包）**：已按新结构落入 `core/context-pack.ts`、`core/config.ts`、`cli/commands/{read,write,ingest}.ts`、`server/tools/read.ts` 与 `server/mcp.ts`，复用 `delivery.ts` 的 `refusal()` 与单一入口 `compileSessionOrPack()`，并补充 `zhiwo pin` 命令。
+- **D1**：已删除无调用方的 `core/src/lib/serving.ts` 及其两个测试文件，并清空 `architecture.test.ts` 的环境变量例外列表。
+- **D2**：已将矛盾守护环境变量更名为 `ZHIWO_GUARD_MIN_JACCARD` 和 `ZHIWO_GUARD_MIN_JACCARD_CJK`（见 `docs/reference.md`）。
+- **D3 / D7**：HTTP `/v1/ingest` 的 `project` 统一改用 `project.ts` 的 `slugify()`，`conversation_id` 在 `cleanConversationId()` 统一先 `.trim()` 并拒绝纯空白 ID。
+- **D6**：`.zhiwo/config.json` 存在但损坏或非 JSON 对象时改为报错停下（`readConfig` / `updateConfig` 与 `dsh-plugin` 同步 fail-closed），不再静默降级为默认配置。
 
 ## 对照清单
 
@@ -97,11 +105,11 @@ PR #1 基于更早的 `017d618`，和现在的 `main` 就有 3 个文件冲突�
 6. **不认识的工具名会明确报错**（批 22、23）。往采集队列里手写一个不认识的客户端，原来会被当成 Claude Code 解析并入库，现在报 `unknown client <名字>`，重试三次后移到 `queue/failed/`。`findTranscripts` 对不认识的名字原来按 Codex 的目录去找，现在报错。命令行走不到这里（钩子和 `backfill --from` 都先校验名字）。
 7. **`config.json` 里 `clients` 不是对象时按「没有配置任何客户端」读**（批 23）。原来 `"clients": null` 会让每条命令都崩溃。
 
-## 任务池
+## 任务池与待确认决策
 
-空了。能不靠产品决定完成的治理项都已完成；剩下的在「等你定」。
+已清空：上述 D1、D2、D3、D6、D7 与 PR #1 均已完成并纳入代码与文档。
 
-`catch` 审查已做完（全部约 100 处）：都是有意的容错（可选文件不存在、工具正在写的半行 JSON、钩子不能打断宿主），只有一处值得你定，见 D6。
+`catch` 审查已做完（全部约 100 处）：都是有意的容错（可选文件不存在、工具正在写的半行 JSON、钩子不能打断宿主）；仅存 `D6` 已转为报错停下。
 
 评估后决定不做的：
 
@@ -111,15 +119,3 @@ PR #1 基于更早的 `017d618`，和现在的 `main` 就有 3 个文件冲突�
 - `http.ts` 和 `proxy.ts` 各有一个 `readBody`：上限、返回类型、错误类型都不同，合并后要加三个参数，比两份 8 行代码更难读。
 - `project.ts` 和 `lib/skillMd.ts` 各有一个 `slugify`：一个给项目名（保留 `.` `_`），一个给技能名，语义不同。
 - `extract.ts` 和 `doctor.ts` 各有一个 `fingerprint`：一个是哈希，一个是去标点比较，只是重名。
-
-## 等你定
-
-下面五件事都会改变已有的行为或数据的落点（环境变量名、来源 id、项目空间、出错时是否继续运行），或者删掉特意移植来的模块。按治理目标的约定，这类事项只记录、不自行执行。
-
-| # | 事项 | 我的建议 |
-| --- | --- | --- |
-| D1 | `lib/serving.ts`（篇幅规划器，约 400 行加两个测试文件）在 Zhiwo 里没有任何调用方；批 18 之后也不再对外导出，只有它自己的测试在用。删掉，还是留给将来「按窗口交付长原文」用？ | 没有近期计划就删；要用时从前身项目再移植 |
-| D2 | 几个调节用的环境变量沿用前身项目的名字，没有 `ZHIWO_` 前缀（`EXTRACTION_GUARD_MIN_JACCARD`、`EXTRACTION_GUARD_MIN_JACCARD_CJK`，以及 D1 里的四个）。改名会让已设置旧名的人失效 | 现在还没发布，直接改成 `ZHIWO_` 前缀 |
-| D3 | 接入 API 对 `project` 的归一化（`http.ts`）和 `slugify()` 规则略有不同（对开头的 `_` 和结尾的 `.` `_` 处理不一样）。统一到 `slugify()` 会让极少数项目名落到另一个空间 | 统一，趁还没有外部调用方 |
-| D6 | `.zhiwo/config.json` 写坏了（不是合法 JSON）时，程序静默退回默认设置：你给某个客户端设的限制（只许看某些空间、不许读）会全部失效，直到你运行 `zhiwo doctor` 才看得到提示。改成「文件存在但读不了就报错停下」更安全，代价是配置写坏时所有命令都不能用，钩子会静默不注入上下文 | 改成报错。这是安全相关的行为变化，所以先问你 |
-| D7 | 接入 API 不去掉对话 id 两头的空白（checkpoint 和代理会去），只有空白的 id 也会被接受成 `---`。统一成先去空白会让极少数带空白 id 的调用方落到新的来源 | 统一，趁还没有外部调用方 |

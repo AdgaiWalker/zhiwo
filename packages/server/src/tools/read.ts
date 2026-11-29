@@ -1,5 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { DATA_NOTICE, FACETS, compileContext, compileMe, deliver, readReceipts, recall, recallAsOf, parseAsOf, projectFromSlug, renderItem, EntityStore, entityPage, sanitizeQuery, searchSources, timeline, READ_TOOLS } from '@zhiwo/core';
+import { DATA_NOTICE, FACETS, compileContext, compileMe, compileTaskPack, compileWriteLikeMe, deliver, readReceipts, recall, recallAsOf, parseAsOf, projectFromSlug, renderItem, EntityStore, entityPage, sanitizeQuery, searchSources, timeline, READ_TOOLS } from '@zhiwo/core';
 import { z } from 'zod';
 import { fail, text, type ToolContext } from './context.js';
 
@@ -26,16 +26,26 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
 
   server.registerTool('get_context', {
     title: 'What the user is doing now',
-    description: '返回当下状态（now.md）、当前项目的约定/决定/事实，以及最近更新。会话开始时调用。',
+    description: '返回当下状态（now.md）、当前项目和最近更新。pack 为 true 时加载 L5 场合上下文包；任务明确后传入 task 按需召回。',
     inputSchema: {
       project: z.string().optional().describe('项目 slug（如 "acme-api"）。不填则按当前工作目录的 git 仓库识别。'),
       context: contextArg,
+      pack: z.boolean().optional(),
+      task: z.string().trim().min(1).max(2000).optional().describe('当前任务的简短描述。配置嵌入模型时用于语义检索。'),
+      budget_tokens: z.number().int().min(0).max(16000).optional(),
+      exclude_ids: z.array(z.string().max(128)).max(100).optional().describe('本对话已经加载的记录 ID，避免重复提供。'),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, async ({ project: slug, context }) => {
+  }, async ({ project: slug, context, pack, task, budget_tokens, exclude_ids }) => {
     const cwdNow = await resolveActiveCwd();
     currentSessionRef(cwdNow, undefined, true);
     const p = slug ? projectFromSlug(slug) : projectOf(cwdNow);
+    if (pack || task !== undefined || budget_tokens !== undefined || exclude_ids !== undefined) {
+      const c = await compileTaskPack(vault, policy, {
+        project: p, context, task, budgetTokens: budget_tokens, exclude: exclude_ids,
+      }, embedder);
+      return text(c.text);
+    }
     const c = compileContext(vault, policy, { project: p, context });
     return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}${nudge}`);
   });
@@ -152,5 +162,20 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     if (!e) return text(`Zhiwo 里没有名为「${name}」的实体。可以改用 recall 按关键词查。`);
     const p = entityPage(vault, policy, e);
     return text(`${DATA_NOTICE}\n\n${p.text}`);
+  });
+
+  server.registerPrompt('write_like_me', {
+    title: "Write in the user's voice",
+    description: '加载用户的语言风格卡、已确认的原句样本和个人词汇表，按用户的口吻起草或改写文字。',
+    argsSchema: {
+      context: contextArg,
+      topic: z.string().optional().describe('要写的主题或待改写的草稿'),
+    },
+  }, ({ context, topic }) => {
+    const c = compileWriteLikeMe(vault, policy, { context, topic });
+    return {
+      description: '按用户的语言风格起草或改写',
+      messages: [{ role: 'user', content: { type: 'text', text: c.text } }],
+    };
   });
 }

@@ -440,13 +440,22 @@ describe('plain HTTP API', () => {
     expect((await post('---')).status).toBe(400);
     expect((await post('acme-api')).status).toBe(403);
     expect((await post('My Project')).status).toBe(403); // normalised to my-project, then refused by policy
+    expect((await post('_my_proj_')).status).toBe(403); // normalised to my_proj via slugify, then refused by policy
     expect((await post('')).status).toBe(200); // personal
   });
 
-  it('rejects malformed ingest bodies', async () => {
+  it('rejects malformed ingest bodies and trims/validates conversation_id', async () => {
     const { token } = h.auth.createPersonal('x');
     const post = (body: string) => fetch(`${h.url}/v1/ingest`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body });
     expect((await post('not json')).status).toBe(400);
+    expect((await post(JSON.stringify({ conversation_id: '   ', messages: [{ role: 'user', content: 'hi' }] }))).status).toBe(400);
+    const trimmed = await post(JSON.stringify({ conversation_id: '  conv-1  ', project: '_my_proj_', messages: [{ role: 'user', content: 'hi' }] }));
+    expect(trimmed.status).toBe(200);
+    expect(await trimmed.json()).toMatchObject({ source: 'x:conv-1', created: true });
+    const v = Vault.open(root);
+    try {
+      expect(v.sources.get('x', 'conv-1')?.space).toBe('projects/my_proj');
+    } finally { v.close(); }
     expect((await post(JSON.stringify({ conversation_id: 'a', messages: [] }))).status).toBe(400);
     expect((await post(JSON.stringify({ conversation_id: 'a', messages: [{ role: 'system', content: 'x' }] }))).status).toBe(400);
   });

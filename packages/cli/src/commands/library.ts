@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, analyzeVoice, writeVoiceCard, acceptVoiceSamples } from '@zhiwo/core';
+import { SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, consolidateEntities, entityPage, isLlmConfigured, writeEntityPage, suggestEntities, analyzeVoice, writeVoiceCard, acceptVoiceSamples } from '@zhiwo/core';
 import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
 
 function voiceCmd({ o, home }: Ctx): void {
@@ -93,6 +93,17 @@ async function entityCmd({ o, rest, home, client }: Ctx): Promise<void> {
     for (const x of s) console.log(`  ${x.name.padEnd(16)} ${x.kind.padEnd(8)} ${x.records} 条记录${x.aliases.length ? `  别名：${x.aliases.join('、')}` : ''}`);
     return;
   }
+  if (sub === 'consolidate') {
+    if (!isLlmConfigured()) fail('归纳实体特征需要 LLM。运行 zhiwo status 查看怎么配置。');
+    const results = await consolidateEntities(vault, { entity: name || undefined, force: o.force === true });
+    if (!results.length) { console.log('还没有实体。先 zhiwo entity add <名字> 或 zhiwo entity suggest。'); return; }
+    for (const r of results) {
+      if (r.skipped === 'too-few') { console.log(`${r.entity}（${r.kind}）：相关记录太少，跳过`); continue; }
+      if (r.skipped === 'unchanged') { console.log(`${r.entity}（${r.kind}）：记录没有变化（--force 强制重跑）`); continue; }
+      console.log(`${r.entity}（${r.kind} → ${r.space}/${r.facet}）：新特征 ${r.created}（成立 ${r.established}），加强 ${r.reinforced}${r.flagged ? `，待复核 ${r.flagged}` : ''}`);
+    }
+    return;
+  }
   if (!name) fail(`zhiwo entity ${sub} <名字>`);
   if (sub === 'add') {
     const kind = o.kind as string | undefined;
@@ -110,7 +121,7 @@ async function entityCmd({ o, rest, home, client }: Ctx): Promise<void> {
     if (o.write) console.log(`\n已写入 ${writeEntityPage(vault, e!, p.text)}`);
     return;
   }
-  fail('zhiwo entity [list|add|show|rm|suggest]');
+  fail('zhiwo entity [list|add|show|rm|suggest|consolidate]');
 }
 
 export const commands: Record<string, Command> = {

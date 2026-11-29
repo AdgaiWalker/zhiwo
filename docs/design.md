@@ -118,7 +118,7 @@ spaces/
 - 两端靠资料库同步（第一版用 git，之后再考虑端到端加密同步）。
 - 临时方案：本地模式加内网穿透，也能让网页端连上。
 
-**工具要少。** 网页端和个人 agent 通常同时挂着很多 connector，工具太多会被忽略。现有 7 个工具见 [reference.md](reference.md)；计划增加的只有 `checkpoint`（提交对话要点）、`lookup_source`（查原文片段）、`timeline`（随时间的变化），以及一个 MCP prompt `write_like_me`（用语言风格卡和原句样本，帮 agent 用你的口吻写东西）。
+**工具要少。** 网页端和个人 agent 通常同时挂着很多 connector，工具太多会被忽略。现有的工具列表和 MCP prompt `write_like_me`（加载语言风格卡、原句样本与个人词汇表，帮 agent 用你的口吻写东西）见 [reference.md](reference.md)。
 
 ## 6. 已经定下来的
 

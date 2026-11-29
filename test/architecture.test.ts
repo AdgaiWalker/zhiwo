@@ -383,8 +383,7 @@ describe('documentation is the contract', () => {
   const reference = read('docs/reference.md');
 
   it('every environment variable the code reads is documented in docs/reference.md', () => {
-    /** Tuning knobs of lib/serving.ts, which nothing calls yet (see docs/architecture.md, pending decisions). */
-    const UNDOCUMENTED_ON_PURPOSE = new Set(['MCP_SERVE_BYTE_CEILING', 'MCP_SERVE_BUDGET_TOKENS', 'SERVE_MIN_REGION_CHARS', 'SERVE_RELATIVE_FLOOR']);
+    const UNDOCUMENTED_ON_PURPOSE = new Set<string>([]);
     const read_ = new Set(ALL.flatMap((f) => [...read(f).matchAll(/process\.env\.([A-Z][A-Z0-9_]+)|\benv\('([A-Z][A-Z0-9_]+)'\)|\b(ZHIWO_[A-Z0-9_]*[A-Z0-9])\b/g)]
       .map((m) => m[1] ?? m[2] ?? m[3]!)));
     const missing = [...read_].filter((v) => !UNDOCUMENTED_ON_PURPOSE.has(v) && !reference.includes(v)).sort();

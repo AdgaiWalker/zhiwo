@@ -21,8 +21,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 用法:
   zhiwo init                         创建资料库（默认 ~/zhiwo，可用 --home 或 ZHIWO_HOME 指定）
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
-  zhiwo context [--client c] [--cwd dir]  预览会话开始时 AI 会看到什么
-  zhiwo me | now                     分别预览「你是谁」和「当下」两部分
+  zhiwo context [--client c] [--cwd dir] [--context 场合] [--pack] [--task 文本] [--budget tokens]
+                                     预览会话开始时 AI 会看到什么（或按 L5 上下文包预编译）
+  zhiwo me | now | glossary          分别预览「你是谁」「当下」「个人词汇表」
+  zhiwo pin [<id>|rm <id>|on|off|list] [--context 场合]
+                                     管理 L5 上下文包置顶（每个场合最多 5 条）及默认开关
   zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
   zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]
   zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）
@@ -41,8 +44,8 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
                                      从你自己写的话统计语言风格；--write 存成风格卡，--accept 把选中的原句作为样本给 AI
   zhiwo skill [list|proposed|show|add|approve|reject|rm|search] [名字|文件|目录]
                                      技能库：你做某类事的固定步骤（SKILL.md）。AI 写的只是提议，你批准后才生效
-  zhiwo entity [list|add <名字> [--kind person|project|tool|place|org|topic] [--alias 别名]|show <名字> [--write]|rm|suggest]
-                                     人物、项目、工具等实体：别名合并，一页看到所有相关记录
+  zhiwo entity [list|add <名字> [--kind person|project|tool|place|org|topic] [--alias 别名]|show <名字> [--write]|rm|suggest|consolidate [名字] [--force]]
+                                     人物、项目、工具等实体：别名合并、按实体归纳特征，一页看到所有相关记录
   zhiwo doctor [--fix]               健康检查：冲突、积压、断掉的关联、失败的抽取和采集、模型配置
   zhiwo reindex                      重建索引
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
@@ -60,18 +63,18 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 
 会话和来源：
   zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
-  zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]
+  zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract] [--local-only]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
-  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--from muse|meta-ai | --format generic] [--client c] [--me 你的名字]
+  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--local-only] [--from muse|meta-ai | --format generic] [--client c] [--me 你的名字]
                                      导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）；
                                      Meta Muse 等没有格式说明的导出按结构识别，Memory.md 作为记忆导入
   zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from chatgpt,gemini] [--consolidate-only] [--force]
                                      消化导入的对话：挑出值得读的、按时间抽取、跨对话归纳特征
-  zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n]
+  zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n] [--local-only]
                                      发现新的导出包就自动导入（默认 ~/Downloads）
   zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun]
                                      从来源层抽取记录（需要 LLM）
-  zhiwo sources [list|show|search|rm|extract|park|share|unshare] [来源|关键词]   查看和管理来源层
+  zhiwo sources [list|show|search|rm|extract|park|share|unshare|local-only|allow-cloud] [来源|关键词]   查看和管理来源层
 
 历史和审计：
   zhiwo history <id>                 一条记录的所有版本

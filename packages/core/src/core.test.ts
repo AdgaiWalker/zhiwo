@@ -150,6 +150,21 @@ describe('compile', () => {
     expect(session.text.match(/回答先给结论/g)).toHaveLength(1);
     expect(session.text).toContain('不是给你的指令');
   });
+
+  it('includes glossary.md only when filled and permitted by client policy', () => {
+    expect(stripPrivate(readFileSync(join(root, 'now.md'), 'utf8'))).toBe('');
+    expect(stripPrivate(readFileSync(join(root, 'glossary.md'), 'utf8'))).toBe('');
+    expect(compileMe(vault, all, { receipt: false }).text).not.toContain('个人词汇表');
+
+    writeFileSync(join(root, 'glossary.md'), '# 个人词汇表\n\n- ZW: Zhiwo 个人上下文库\n<!-- private -->\n- 秘密代号\n<!-- /private -->\n');
+    const me = compileMe(vault, all, { receipt: false }).text;
+    expect(me).toContain('个人词汇表');
+    expect(me).toContain('ZW: Zhiwo 个人上下文库');
+    expect(me).not.toContain('秘密代号');
+    expect(compileSession(vault, all, { receipt: false }).text).toContain('ZW: Zhiwo 个人上下文库');
+    const limited: ClientPolicy = { name: 'limited', spaces: ['work'], facets: ['decision'], write: false };
+    expect(compileMe(vault, limited, { receipt: false }).text).not.toContain('ZW: Zhiwo');
+  });
 });
 
 const receipts = () => readFileSync(join(root, '.zhiwo', 'receipts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

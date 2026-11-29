@@ -23,6 +23,7 @@ const VERSION = (() => {
 
 export const SERVER_INSTRUCTIONS = `Zhiwo（知我）是用户的个人上下文库：用户是谁（语言风格、行为、知识、思维、偏好）、现在在做什么、各个项目的约定和决定。
 - 开始一段新对话、且还没看到 <zhiwo> 块时，先调用 get_me 和 get_context。
+- 当前任务明确后，需要补充上下文时可调用 get_context 并传入简短的 task；用 exclude_ids 跳过本对话已加载的记录。
 - 用户明确表达偏好、做出决定、或说「记住」时，调用 remember（basis=stated）；用户纠正你时用 basis=corrected。
 - 你从用户的做法里看到的（basis=observed）或你自己的归纳（basis=inferred）也可以记，但它们只是假设：在有第二个独立依据或用户确认之前不会被当真。再次看到同一件事时用 reinforce 给已有记录加依据，不要重复新建。
 - 一段对话里有不少值得记的内容时（或用户说「把这次聊的记一下」），把对话原文交给 extract_memories，由它拆成多条并和已有记录比对；零散的一两条用 remember。

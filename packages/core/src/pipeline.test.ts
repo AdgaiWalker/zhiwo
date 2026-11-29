@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, pendingCaptures, pipelineStatus, planBackfill, spaceForCwd, processSources, runBackfill, type ClientPolicy, type LlmCall, type Turn } from './index.js';
+import { OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, isLlmLocal, pendingCaptures, pipelineStatus, planBackfill, spaceForCwd, processSources, runBackfill, type ClientPolicy, type Embedder, type LlmCall, type Turn } from './index.js';
 import { servedFilter } from './compile.js';
 import { EXTRACT_VERSION, hasPendingWork } from './pipeline.js';
 
@@ -295,5 +295,61 @@ describe('backfill', () => {
     await processSources(vault, { llm: async () => ({ memories: [{ content: '默认用 pnpm', facet: 'preference', basis: 'stated', source_excerpt: '默认用 pnpm' }] }) });
     expect(hasPendingWork(vault)).toBe(false);
     expect(pipelineStatus(vault)).toMatchObject({ sources: 1, caughtUp: 1, pending: 0 });
+  });
+
+  it('F8: blocks localOnly sources from cloud LLM/embedder, allows local LLM with ownQuotesOnly', async () => {
+    const saved = { ...process.env };
+    try {
+      ingest('priv', [
+        t('user', '我平时下班后去游泳'),
+        t('assistant', '好的，收到'),
+        t('pasted', '他人原话：我周末喜欢加班写代码'),
+      ], { localOnly: true });
+
+      delete process.env.ZHIWO_LLM_BASE_URL;
+      process.env.ZHIWO_LLM_PROVIDER = 'openai';
+      process.env.ZHIWO_LLM_API_KEY = 'sk-cloud-test';
+      expect(isLlmLocal()).toBe(false);
+      expect(hasPendingWork(vault)).toBe(false);
+      expect(pipelineStatus(vault)).toMatchObject({ blockedLocalOnly: 1, pending: 0 });
+
+      let llmCalls = 0;
+      const blocked = await processSources(vault, {
+        llm: async () => { llmCalls += 1; return { memories: [] }; },
+      });
+      expect(blocked.skippedLocalOnly).toBe(1);
+      expect(llmCalls).toBe(0);
+
+      // Pointing to loopback allows local-only extraction while still skipping non-local embedders
+      // and dropping quotes copied from third-party / pasted text.
+      process.env.ZHIWO_LLM_BASE_URL = 'http://127.0.0.1:11434/v1';
+      expect(isLlmLocal()).toBe(true);
+      expect(hasPendingWork(vault)).toBe(true);
+
+      let cloudEmbedCalls = 0;
+      const cloudEmbedder: Embedder = {
+        id: 'cloud-embed',
+        local: false,
+        embed: async (texts) => { cloudEmbedCalls += 1; return texts.map(() => new Float32Array([1, 0])); },
+      };
+      const localLlm: LlmCall = async () => ({
+        memories: [
+          { content: '下班后习惯去游泳', facet: 'behavior', basis: 'stated', relation: 'new', source_excerpt: '我平时下班后去游泳' },
+          { content: '团队周末喜欢写代码', facet: 'fact', basis: 'observed', relation: 'new', source_excerpt: '他人原话：我周末喜欢加班写代码' },
+        ],
+      });
+      const r = await processSources(vault, { llm: localLlm, embedder: cloudEmbedder });
+      expect(r).toMatchObject({ windows: 1, created: 2, skippedLocalOnly: 0 });
+      expect(cloudEmbedCalls).toBe(0);
+
+      const items = vault.list({ statuses: ['active', 'hypothesis'], limit: 100 }).map((h) => h.item);
+      const own = items.find((i) => i.body.includes('游泳'))!;
+      const pasted = items.find((i) => i.body.includes('团队'))!;
+      expect(own.evidence[0]!.quote).toBe('我平时下班后去游泳');
+      expect(pasted.evidence[0]!.quote).toBeUndefined();
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
   });
 });

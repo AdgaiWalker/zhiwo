@@ -76,15 +76,34 @@ export interface CompleteOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** True when `url` points at loopback (`localhost`, `*.localhost`, `127.x.x.x`, `::1`). */
+export function isLocalEndpoint(url: string): boolean {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '[::1]'
+      || /^127\.\d+\.\d+\.\d+$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
 /** A local OpenAI-compatible server (Ollama etc.) needs no key. */
 function keyOptional(): boolean {
-  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(LLM_CONFIG.baseUrl);
+  return isLocalEndpoint(LLM_CONFIG.baseUrl);
 }
 
 export function isLlmConfigured(): boolean {
   const { provider } = LLM_CONFIG;
   if (!provider) return false;
   return !!LLM_CONFIG.apiKey(provider) || (provider === 'openai' && keyOptional());
+}
+
+/** True when the configured LLM talks only to a local endpoint on this machine. */
+export function isLlmLocal(): boolean {
+  return isLlmConfigured() && Boolean(LLM_CONFIG.baseUrl) && isLocalEndpoint(LLM_CONFIG.baseUrl);
 }
 
 /** The model answered, but not with usable output (cut off, or empty). */

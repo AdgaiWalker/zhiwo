@@ -119,8 +119,11 @@ export function createPlugin(deps: Deps) {
       const space = cwd ? spaceForCwd(cwd) : '';
       const slug = space.startsWith('projects/') ? space.slice('projects/'.length) : '';
       if (slug && c.excludeProjects.includes(slug)) return false;
-    } catch { /* default enabled */ }
-    return true;
+      return true;
+    } catch {
+      // Fail closed if an existing config.json is unreadable/corrupt so excluded projects are not captured.
+      return false;
+    }
   };
   const append = (sessionId: string, role: 'user' | 'assistant', text: string, at: number, cwd?: string) => {
     // A plugin must never break the harness: any failure here is swallowed.

@@ -110,7 +110,7 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 
 ## 3. 存储布局
 
-这是目标布局。目前已有的是 `me.md`、`now.md`、`spaces/`（含 `guide.md`）、`sources/` 和 `.zhiwo/`；`self/`、`skills/`、`pages/`、`journal/`、`glossary.md` 还没有，「待确认」目前是 `zhiwo inbox` 命令而不是目录。来源层的实际格式见 [reference.md](reference.md)。
+这是目标布局。`me.md`、`now.md`、`glossary.md`、`spaces/`（含 `guide.md`）、`sources/`、`skills/`、`entities/`、`pages/` 和 `.zhiwo/` 均已实现；`self/` 与 `journal/` 的分类目前按维度/层存放在 `spaces/` 里，「待确认」目前是 `zhiwo inbox` 命令。来源层和记录文件的实际格式见 [reference.md](reference.md)。
 
 ```
 ~/zhiwo/
@@ -182,6 +182,12 @@ content_hash: sha256:…
 
 时间查询：`recall(as_of=日期)` 按有效期回放「那时候的你」；`timeline(实体或主题)` 列出立场和事实的演变。
 
+### 5.1 L5 上下文包的编译
+
+场合包是从索引编译的临时投影。编译器先确定客户端、场合和当前项目，从 personal / work 和当前项目构建稳定、进行中及最近变化候选；用户配置的置顶直接按 ID 查找。静态排序使用已有可信度（含独立证据和衰减）、场合匹配及更新时间。候选范围分别取个人和工作空间最近 800 条、当前项目最近 400 条，明确置顶和任务检索可找回更早的记录。
+
+任务查询复用全文和可选的向量融合，命中记录与场合包合在一次交付中。各栏交错竞争剩余预算，任务和进行中栏有较多名额。交付出口做最终过滤、同空间同维度的规范化正文去重和预算检查，回执仅包含实际输出的版本。用于注入的包在请求时构建，不持久化独立的包文件，避免缓存旧权限或旧记录。具体启动和按需调用方式见 [reference.md](reference.md#l5-上下文包和工作集)。
+
 ## 6. 从旧项目继承的教训
 
 | 教训（来自旧项目自己的审计） | Zhiwo 的做法 |
@@ -205,7 +211,7 @@ content_hash: sha256:…
 | --- | --- | --- | --- |
 | `services/querySanitizer.ts` | 108 | `recall` 入口：把混进系统提示的查询削回真正的问题 | 已搬，已接入 `recall` |
 | `services/contradictionGuards.ts` | 134 | 流水线③的确定性闸门（纠正标记、数字不一致、中文判定） | 已搬，已接入写入 |
-| `services/servingService.ts` | 526 | 出口的预算分配：原子整条 / 长文取窗口 / 按分数分配预算 | 已搬，已接入出口 |
+| `services/servingService.ts` | 526 | 原计划长原文窗口交付；Zhiwo 另有 `lookup_source`，此模块未启用已移除 | 已移除 |
 | `services/skillMdService.ts` | 302 | SKILL.md 解析和序列化 + 注入模式扫描 | 已搬，等技能库接入 |
 | `services/repoKey.ts` | 202 | 仓库身份归一化，替换 M1 里简陋的 `slugFromRemote`（支持内部 git 域名别名） | 已搬，已接入项目识别 |
 | `services/llmClient.ts` | 143 | 单次 JSON 调用的 LLM 客户端；加 Anthropic 和 Ollama | 已重写（无 SDK），已接入抽取和导入 |
@@ -219,10 +225,10 @@ content_hash: sha256:…
 | `services/extractionService.ts` | `buildExtractionPrompt`（带随机 nonce 的数据围栏、绝对日期、编号的已有记忆、`new/updates/extends`）、候选规范化、四道证据闸；在提示词里增加 `basis` 和 `applies_to` | 已移植为 `extract.ts` |
 | `services/captureService.ts` | Claude Code JSONL 解析、按语义窗口切会话、`(会话, 分片)` 槽位幂等 | 未做 |
 | `services/importService.ts` | ChatGPT / Claude 原生记忆的解析，含无 LLM 的规则兜底 | 已移植进 `extract.ts` |
-| `services/consolidationService.ts` | 按实体归纳 + 证据链接 → Zhiwo 的 L3 特征归纳 | 未做 |
-| `services/entityMentionService.ts` | 实体索引和一跳扩展 → `recall` 的实体通道 | 未做 |
-| `services/profileService.ts` | 静态块 / 动态块的划分 → 上下文包 | 未做 |
-| `services/workingSetService.ts` | `stable / currentWork / recentChanges / omitted / completeness` → `now` 工作集 | 未做 |
+| `services/consolidationService.ts` | 跨对话与按实体归纳 + 证据链接 → Zhiwo 的 L3 特征归纳 | 已实现（`internalize.ts`） |
+| `services/entityMentionService.ts` | 实体索引和一跳扩展 → `recall` 的实体通道 | 已实现（`entities.ts`） |
+| `services/profileService.ts` | 静态块 / 动态块的划分 → 上下文包 | 已实现（`context-pack.ts`） |
+| `services/workingSetService.ts` | `stable / currentWork / recentChanges` → `now` 工作集与置顶 | 已实现（`context-pack.ts`、`now.md`、`zhiwo pin`） |
 | `services/memoryCheckupService.ts`、`memoryHealthService.ts` | 建议类型：重复、过期、冲突、证据缺口、来源已提炼 → `inbox/` | 未做 |
 | `services/recallService.ts`、`retrievalTraceService.ts` | 回执和检索决策记录的字段设计 | 回执已有简化版 |
 | `services/mcpTools.ts` | 工具描述的措辞（已针对模型调优）、`get_source_window`、`recall_as_of`、`explain_memory_usage` | 部分 |

@@ -31,7 +31,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
 | 4 加工 | `extract` `pipeline` `time` `skills` | 抽取、流水线、回看、技能库 |
-| 5 用例 | `recall` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 一件完整的事；CLI 和 server 主要调用这一层 |
+| 5 用例 | `recall` `context-pack` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 一件完整的事；CLI 和 server 主要调用这一层 |
 
 `lib/` 是从前身项目移植来的模块，保持行为和测试不变，在调用处适配。
 
@@ -40,6 +40,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | 规则 | 唯一实现 | 调用方 |
 | --- | --- | --- |
 | 「Zhiwo 知道 X 的什么」：清洗查询 → 关键词 + 向量 → 实体别名 → `deliver()` | `recall()`（`core/recall.ts`） | CLI `recall`、MCP `recall`、只读 `search` |
+| 会话上下文选传统编译还是 L5 上下文包 | `compileSessionOrPack()`（`core/context-pack.ts`） | CLI `context`、CLI `hook session-start` |
 | 没指定空间时写到哪 | `defaultSpaceFor()`（`project.ts`） | CLI `remember`、MCP `remember` |
 | 只知道 slug 的项目 | `projectFromSlug()`（`project.ts`） | MCP `get_context`、HTTP `/v1/context` |
 | 「那时候」的日期含义（只有日期 = 当天结束） | `parseAsOf()`（`time.ts`） | CLI、MCP |
@@ -66,7 +67,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 
 | 位置 | 是什么 | 归属模块 | 能否重建 |
 | --- | --- | --- | --- |
-| `me.md` `now.md` | 用户自己写的 | 用户；程序只读 | — |
+| `me.md` `now.md` `glossary.md` | 用户自己写的 | 用户；程序只读 | — |
 | `spaces/**.md` | 记录 | `vault` | 事实来源 |
 | `sources/**` | 对话原文（已脱敏） | `sources` | 事实来源 |
 | `skills/` `entities/` | 技能、实体 | `skills` `entities` | 事实来源 |

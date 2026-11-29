@@ -1,9 +1,9 @@
 /// <reference types="vitest" />
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, acceptVoiceSamples, analyzeVoice, compileMe, writeVoiceCard, type Turn } from './index.js';
+import { Vault, acceptVoiceSamples, analyzeVoice, compileMe, compileWriteLikeMe, writeVoiceCard, type Turn } from './index.js';
 
 let root: string;
 let vault: Vault;
@@ -85,5 +85,27 @@ describe('voice card', () => {
     }, [{ role: 'user', text: '不应该被混进用户原话的机器人消息喵喵喵' }]);
     expect(analyzeVoice(vault).text).not.toContain('喵喵喵');
     expect(analyzeVoice(vault, { clients: ['untrusted-bot'] }).messages).toBe(1);
+  });
+
+  it('compiles write_like_me with voice card, accepted samples, glossary and receipt, respecting read policy', () => {
+    const c = analyzeVoice(vault);
+    const card = writeVoiceCard(vault, c);
+    const sample = acceptVoiceSamples(vault, [c.samples[0]!])[0]!;
+    vault.remember({ body: '先给结论', facet: 'preference', space: 'personal', source: 'user', appliesTo: ['writing/twitter'] });
+    vault.remember({ body: '代码注释用英文', facet: 'voice', space: 'personal', source: 'user', appliesTo: ['coding'] });
+    writeFileSync(join(root, 'glossary.md'), '# 个人词汇表\n\n- 极简流：不啰嗦、不套模板的写法\n');
+
+    const prompt = compileWriteLikeMe(vault, all, { context: 'writing/twitter', topic: '发布新版本', receipt: true });
+    expect(prompt.ids).toContain(card.id);
+    expect(prompt.ids).toContain(sample.id);
+    expect(prompt.text).toContain('语言风格与表达偏好');
+    expect(prompt.text).toContain('原句样本');
+    expect(prompt.text).toContain('极简流');
+    expect(prompt.text).toContain('发布新版本');
+    expect(prompt.text).not.toContain('代码注释用英文');
+
+    const blocked = compileWriteLikeMe(vault, { name: 'no-read', spaces: ['*'], facets: ['*'], write: false, can: { read: false, propose: false, write: false, delete: false } }, { receipt: false });
+    expect(blocked.ids).toEqual([]);
+    expect(blocked.text).not.toContain('极简流');
   });
 });

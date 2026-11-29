@@ -8,8 +8,8 @@ import { touchLock, withFileLock } from './lock.js';
 import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
-  captureConfigOf, configPath, initConfig, policyFor, readConfig, setCaptureIn, setTrustIn, updateConfig,
-  type CaptureConfig, type VaultConfig,
+  captureConfigOf, configPath, initConfig, policyFor, readConfig, removePinIn, setCaptureIn, setContextPacksEnabledIn,
+  setPinIn, setTrustIn, updateConfig, type CaptureConfig, type VaultConfig,
 } from './config.js';
 import { atomicWrite } from './fsutil.js';
 import { scanMemoryText } from './guard.js';
@@ -17,7 +17,7 @@ import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, PROMOTE_AT_EVIDENCE, traitEstablished } from './lifecycle.js';
 import { parseItem, serializeItem } from './markdown.js';
-import { ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
+import { GLOSSARY_TEMPLATE, ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
   isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
   type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Stability,
@@ -136,8 +136,8 @@ const GITIGNORE_LINES = [
   '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/',
 ];
 
-/** Ceiling on what me.md / now.md contribute to a session. */
-export const DOC_MAX_CHARS = { me: 6000, now: 3000 } as const;
+/** Ceiling on what me.md / now.md / glossary.md contribute to a session. */
+export const DOC_MAX_CHARS = { me: 6000, now: 3000, glossary: 3000 } as const;
 
 /** Keep API keys and derived caches out of a vault that is under git. */
 function protectSecrets(root: string): void {
@@ -236,6 +236,7 @@ export class Vault {
     }
     put('me.md', ME_TEMPLATE);
     put('now.md', NOW_TEMPLATE);
+    put('glossary.md', GLOSSARY_TEMPLATE);
     put('README.md', VAULT_README);
     put('.gitignore', `${GITIGNORE_LINES.join('\n')}\n`);
     const config = initConfig(root);
@@ -353,8 +354,33 @@ export class Vault {
     this.activity({ action: 'trust', detail: `${client} → ${trust}` });
   }
 
-  /** me.md / now.md with comments and private blocks removed. */
-  readDoc(name: 'me' | 'now'): string {
+  /** Pin a record into a context scope (`*` or a valid context path, max 5 per scope). */
+  pin(id: string, scope = '*'): string[] {
+    if (!this.get(id)) throw new Error(`没有找到记录 ${id}`);
+    if (scope !== '*' && !isValidContext(scope)) throw new Error(`invalid context scope: ${scope}`);
+    let next: string[] = [];
+    this.locked(() => updateConfig(this.root, (raw) => { next = setPinIn(raw, id, scope); }));
+    this.activity({ action: 'pin', ids: [id], detail: scope });
+    return next;
+  }
+
+  /** Unpin a record from a context scope (or all scopes when `scope` is omitted). */
+  unpin(id: string, scope?: string): boolean {
+    if (scope !== undefined && scope !== '*' && !isValidContext(scope)) throw new Error(`invalid context scope: ${scope}`);
+    let removed = false;
+    this.locked(() => updateConfig(this.root, (raw) => { removed = removePinIn(raw, id, scope); }));
+    if (removed) this.activity({ action: 'unpin', ids: [id], detail: scope ?? 'all' });
+    return removed;
+  }
+
+  /** Enable or disable L5 context packs by default for session-start and `zhiwo context`. */
+  setContextPacks(enabled: boolean): void {
+    this.locked(() => updateConfig(this.root, (raw) => setContextPacksEnabledIn(raw, enabled)));
+    this.activity({ action: 'context-packs', detail: enabled ? '开' : '关' });
+  }
+
+  /** me.md / now.md / glossary.md with comments and private blocks removed. */
+  readDoc(name: 'me' | 'now' | 'glossary'): string {
     let text: string;
     try {
       text = stripPrivate(readFileSync(join(this.root, `${name}.md`), 'utf8'));

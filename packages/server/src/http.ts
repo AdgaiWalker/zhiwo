@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
+import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, slugify, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, type TokenInfo } from './auth.js';
 import { HttpError, cleanUrl, corsHeaders, json, readBody, requestPath } from './httpUtil.js';
 import { cleanConversationId } from './conversation.js';
@@ -153,11 +153,10 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       turns.push({ role, text, ...(at ? { at } : {}) });
     }
     if (!turns.length) throw new HttpError(400, 'invalid_request', 'no user or assistant messages with text');
-    // Normalised the way it always was ("My Project" → my-project); refused only if nothing valid is left.
-    const slug = typeof b.project === 'string' ? b.project.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '') : '';
+    const slug = typeof b.project === 'string' ? slugify(b.project) : '';
     if (typeof b.project === 'string' && b.project.trim() && !slug) throw new HttpError(400, 'invalid_request', 'project must contain letters or digits');
     const space = slug ? `projects/${slug}` : 'personal';
-    if (!isValidSpace(space)) throw new HttpError(400, 'invalid_request', 'project must be a slug: lowercase letters, digits, . _ - (not starting with . or -)');
+    if (!isValidSpace(space)) throw new HttpError(400, 'invalid_request', 'project must be a slug: lowercase letters, digits, . _ - (not starting with ., _ or -)');
     const vault = Vault.open(opts.root);
     try {
       vault.via = 'api';

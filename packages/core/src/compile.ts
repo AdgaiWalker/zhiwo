@@ -108,16 +108,24 @@ function resolve(opts: CompileOptions): { project: ProjectInfo | null; context: 
   return { project, context: opts.context ?? (project ? 'coding' : undefined), now: opts.now ?? new Date() };
 }
 
-/** Who the user is: me.md + the self model by facet (personal + work spaces). */
+export function readGlossary(vault: Vault, policy: ClientPolicy): string {
+  if (policy.can?.read === false) return '';
+  if (!policyCovers(policy, 'personal', 'preference') && !policyCovers(policy, 'personal', 'knowledge')) return '';
+  const g = vault.readDoc('glossary').trim();
+  return g ? `### 个人词汇表\n${g}` : '';
+}
+
+/** Who the user is: me.md (+ glossary.md) + the self model by facet (personal + work spaces). */
 export function compileMe(vault: Vault, policy: ClientPolicy, opts: CompileOptions = {}): Compiled {
   const { context, now } = resolve(opts);
   const me = policyCovers(policy, 'personal', 'preference') ? vault.readDoc('me') : '';
+  const glossary = readGlossary(vault, policy);
   const sections = selfSections(vault, policy, now);
   const d = deliver(vault, policy, sections.flatMap((s) => s.hits), {
     tool: opts.tool ?? 'get_me', context, now, receipt: opts.receipt,
-    budgetTokens: Math.max(500, (opts.budgetTokens ?? 3000) - estimateTokens(me)),
+    budgetTokens: Math.max(500, (opts.budgetTokens ?? 3000) - estimateTokens(me) - estimateTokens(glossary)),
   });
-  return { text: join([me, renderSections(sections, d, now)]), ids: d.items.map((i) => i.id), dropped: d.dropped };
+  return { text: join([me, glossary, renderSections(sections, d, now)]), ids: d.items.map((i) => i.id), dropped: d.dropped };
 }
 
 /** What is going on now: now.md + the current project's space + recent changes. */
@@ -149,15 +157,16 @@ export function compileContext(
 export function compileSession(vault: Vault, policy: ClientPolicy, opts: CompileOptions = {}): Compiled {
   const { project, context, now } = resolve(opts);
   const me = policyCovers(policy, 'personal', 'preference') ? vault.readDoc('me') : '';
+  const glossary = readGlossary(vault, policy);
   const nowDoc = policyCovers(policy, 'personal', 'note') ? vault.readDoc('now') : '';
   const self = selfSections(vault, policy, now);
   const rest = nowSections(vault, policy, project, now, new Set(self.flatMap((s) => s.hits.map((h) => h.item.id))));
   // Priority under budget: the current project first, then who the user is, then recent changes.
   const d = deliver(vault, policy, [...rest.project, ...self, ...rest.recent].flatMap((s) => s.hits), {
     tool: opts.tool ?? 'session-start', query: project?.space, context, now, receipt: opts.receipt,
-    budgetTokens: Math.max(800, (opts.budgetTokens ?? 4000) - estimateTokens(me) - estimateTokens(nowDoc)),
+    budgetTokens: Math.max(800, (opts.budgetTokens ?? 4000) - estimateTokens(me) - estimateTokens(glossary) - estimateTokens(nowDoc)),
   });
-  const selfText = join([me, renderSections(self, d, now)]);
+  const selfText = join([me, glossary, renderSections(self, d, now)]);
   const projectBody = renderSections(rest.project, d, now);
   const nowText = join([
     nowDoc,

@@ -105,6 +105,7 @@ export function checkHealth(vault: Vault, opts: { now?: Date } = {}): HealthRepo
   if (st.failed) findings.push({ severity: 'error', area: 'pipeline', message: `${st.failed} 份来源抽取反复失败`, hint: 'zhiwo process --retry（原因见 zhiwo log）' });
   if (st.outdated) findings.push({ severity: 'info', area: 'pipeline', message: `${st.outdated} 份来源是用旧版提示词抽取的`, hint: 'zhiwo process --rerun' });
   if (st.pending && !isLlmConfigured()) findings.push({ severity: 'warn', area: 'pipeline', message: `${st.pending} 个窗口等着抽取，但没有配置 LLM`, hint: 'zhiwo status' });
+  if (st.blockedLocalOnly) findings.push({ severity: 'info', area: 'pipeline', message: `${st.blockedLocalOnly} 份来源标为「仅本地模型处理」，当前未配置本地 LLM，已跳过云端抽取`, hint: '配置本地 ZHIWO_LLM_BASE_URL，或 zhiwo sources allow-cloud <来源>' });
   const failed = failedCaptures(vault.root).length;
   if (failed) findings.push({ severity: 'error', area: 'capture', message: `${failed} 个会话采集请求反复失败`, hint: '见 .zhiwo/queue/failed/ 和 zhiwo log' });
   const queued = pendingCaptures(vault.root);
@@ -129,8 +130,11 @@ export function checkHealth(vault: Vault, opts: { now?: Date } = {}): HealthRepo
   // ---------------------------------------------------------------- config
   const cfgPath = configPath(vault.root);
   if (existsSync(cfgPath)) {
-    try { JSON.parse(readFileSync(cfgPath, 'utf8')); } catch {
-      findings.push({ severity: 'error', area: 'config', message: '.zhiwo/config.json 不是有效的 JSON：现在用的是默认设置（客户端权限、采集开关都失效了）', hint: '手动修好这个文件' });
+    try {
+      const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('expected JSON object');
+    } catch {
+      findings.push({ severity: 'error', area: 'config', message: '.zhiwo/config.json 不是有效的 JSON：为保护客户端权限与采集排除规则，读写配置的操作已停用', hint: '手动修好这个文件' });
     }
   }
 

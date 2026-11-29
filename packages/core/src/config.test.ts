@@ -35,13 +35,21 @@ describe('config.ts', () => {
     expect(readConfig(root).clients.grok).toEqual({ trust: 'trusted' });
   });
 
-  it('an unreadable config reads as the defaults; capture defaults to on', () => {
+  it('fails closed when config.json is invalid JSON or not an object; missing file returns independent default copies', () => {
+    // Missing config returns fresh defaults each call.
+    readConfig('/nonexistent-vault-for-defaults').clients.leak = { trust: 'trusted' };
+    expect(readConfig('/nonexistent-vault-for-defaults')).toEqual(DEFAULT_CONFIG);
+
     writeFileSync(configPath(root), '{ not json');
-    expect(readConfig(root)).toEqual(DEFAULT_CONFIG);
-    // Each caller gets its own copy: changing one must not change what the next reader sees.
-    readConfig(root).clients.leak = { trust: 'trusted' };
-    expect(readConfig(root).clients).toEqual({});
-    expect(captureConfigOf(readConfig(root))).toEqual({ enabled: true, excludeProjects: [] });
+    expect(() => readConfig(root)).toThrow(/config\.json/);
+    const vault = Vault.open(root);
+    try {
+      expect(() => vault.policy('chatgpt')).toThrow(/config\.json/);
+      expect(() => vault.setTrust('chatgpt', 'trusted')).toThrow(/config\.json/);
+    } finally { vault.close(); }
+
+    writeFileSync(configPath(root), '[]');
+    expect(() => readConfig(root)).toThrow(/expected a JSON object/);
   });
 
   it('a valid config without `clients` does not hand out the shared default either', () => {

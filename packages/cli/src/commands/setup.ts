@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { BUILTIN_TRUSTED, LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, isLlmLocal, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
 import { TARGETS, connect, installedTargets, type Target } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
@@ -98,11 +98,11 @@ function statusCmd({ home }: Ctx): void {
   console.log(`配置文件  ${statePath(home, '.env')}（不进 git；环境变量优先）`);
   const src = vault.sources.size();
   const st = pipelineStatus(vault);
-  console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.pending} 个窗口，只存不抽取 ${st.parked} 份${st.failed ? `，失败 ${st.failed} 份` : ''}`);
+  console.log(`来源层    ${src.count} 份会话（${(src.bytes / 1e6).toFixed(1)} MB）；待抽取 ${st.pending} 个窗口，只存不抽取 ${st.parked} 份${st.blockedLocalOnly ? `，仅本地等待 ${st.blockedLocalOnly} 份` : ''}${st.failed ? `，失败 ${st.failed} 份` : ''}`);
   captureCommand(vault, [], {}, (l = '') => console.log(l.startsWith('  ') ? `  ${l.trim()}` : `采集      ${l.replace(/^会话采集：/, '')}`));
   console.log('');
   const provider = LLM_CONFIG.provider;
-  console.log(`LLM（抽取、导入、归纳）  ${isLlmConfigured() ? `已配置：${provider}${LLM_CONFIG.model ? ` / ${LLM_CONFIG.model}` : '（默认模型）'}${LLM_CONFIG.baseUrl ? ` @ ${LLM_CONFIG.baseUrl}` : ''}` : '未配置'}`);
+  console.log(`LLM（抽取、导入、归纳）  ${isLlmConfigured() ? `已配置（${isLlmLocal() ? '本地' : '云端'}）：${provider}${LLM_CONFIG.model ? ` / ${LLM_CONFIG.model}` : '（默认模型）'}${LLM_CONFIG.baseUrl ? ` @ ${LLM_CONFIG.baseUrl}` : ''}` : '未配置'}`);
   if (!isLlmConfigured()) {
     console.log('  ZHIWO_LLM_PROVIDER=anthropic | openai | gemini     # openai 表示任何 OpenAI 兼容接口');
     console.log('  ZHIWO_LLM_API_KEY=…');

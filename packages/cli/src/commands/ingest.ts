@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Vault, isLlmConfigured, compileSession, pendingCaptures, hasPendingWork } from '@zhiwo/core';
+import { Vault, isLlmConfigured, compileSessionOrPack, pendingCaptures, hasPendingWork } from '@zhiwo/core';
 import { backfillCommand, captureCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
 import { fail, openVault, readStdin, selfLaunch, print, type Command, type Ctx } from '../command.js';
 
@@ -67,7 +67,7 @@ function hookCmd({ rest, home, client }: Ctx): void {
     const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
     const cwd = payload.cwd ?? payload.workspacePaths?.[0] ?? payload.workspace_roots?.[0] ?? process.cwd();
     const vault = openVault(home);
-    const s = compileSession(vault, vault.policy(client), { cwd });
+    const s = compileSessionOrPack(vault, vault.policy(client), { cwd, tool: 'session-start' });
     // Work left over from earlier sessions (pending captures or closed windows): give the worker a chance now.
     if (pendingCaptures(vault.root).length > 0 || (isLlmConfigured() && hasPendingWork(vault))) {
       spawnWorker(home, selfLaunch());

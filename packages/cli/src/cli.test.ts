@@ -190,6 +190,26 @@ describe('hook session-start', () => {
     });
     expect(out).toBe('');
   });
+
+  it('uses an enabled L5 pack and CLI pins for the preview and the hook', () => {
+    const saved = run(['remember', 'Synthetic launch preference', '--facet', 'preference']);
+    const id = /(\d{8}-[0-9a-f]{8})/.exec(saved)![1]!;
+    expect(run(['pin', id])).toContain('已置顶');
+    expect(run(['pin', 'on'])).toContain('默认使用 L5 上下文包');
+    try {
+      expect(run(['pin', 'list'])).toContain(id);
+      const preview = run(['context', '--client', 'cursor', '--budget', '250']);
+      expect(preview).toContain('### 置顶');
+      expect(preview).toContain(id);
+      const emitted = JSON.parse(run(['hook', 'session-start', '--client', 'cursor'], '{}'));
+      expect(emitted.additional_context).toContain(id);
+    } finally {
+      run(['pin', 'off']);
+      run(['pin', 'rm', id]);
+    }
+    writeFileSync(join(vault, 'glossary.md'), '# 个人词汇表\n\n- K8s：公司生产集群\n');
+    expect(run(['glossary'])).toContain('公司生产集群');
+  });
 });
 
 describe('mcp server over stdio', () => {
@@ -218,6 +238,24 @@ describe('mcp server over stdio', () => {
 
       const me = await client.callTool({ name: 'get_me', arguments: {} });
       expect(JSON.stringify(me.content)).toContain('语言风格');
+
+      const pack = await client.callTool({
+        name: 'get_context', arguments: { task: '短句', context: 'writing', budget_tokens: 600 },
+      });
+      expect(JSON.stringify(pack.content)).toContain('任务召回');
+      expect(JSON.stringify(pack.content)).toContain('反问');
+      const loaded = /\d{8}-[0-9a-f]{8}/.exec(JSON.stringify(pack.content))![0];
+      const more = await client.callTool({
+        name: 'get_context', arguments: { task: '短句', exclude_ids: [loaded] },
+      });
+      expect(JSON.stringify(more.content)).not.toContain(loaded);
+
+      const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
+      expect(prompts).toContain('write_like_me');
+      const stylePrompt = await client.getPrompt({ name: 'write_like_me', arguments: { context: 'writing/twitter', topic: '发条状态' } });
+      const promptText = JSON.stringify(stylePrompt.messages);
+      expect(promptText).toContain('写推特时喜欢用短句和反问');
+      expect(promptText).toContain('发条状态');
 
       // An observation is held as a hypothesis until reinforced from another conversation.
       const guess = await client.callTool({
@@ -601,5 +639,20 @@ describe('remote clients', () => {
       await new Promise((r) => child.once('exit', r));
     }
     expect(run(['sources', 'list'])).toContain('muse');
+  });
+
+  it('marks imported chats local-only and toggles per-source consent via CLI', () => {
+    const dir = join(tmp, 'priv-export');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'conversations.json'), JSON.stringify([
+      { uuid: 'lo-1', name: '私人对话', chat_messages: [{ sender: 'human', text: '这段不能发去云端模型' }] },
+    ]));
+    const imported = run(['import-chats', dir, '--local-only']);
+    expect(imported).toContain('仅本地模型处理');
+    expect(run(['sources', 'show', 'claude-ai:lo-1'])).toContain('仅本地模型');
+    expect(run(['sources', 'allow-cloud', 'claude-ai:lo-1'])).toContain('允许使用已配置的模型');
+    expect(run(['sources', 'show', 'claude-ai:lo-1'])).not.toContain('仅本地模型');
+    expect(run(['sources', 'local-only', '--client', 'claude-ai'])).toContain('标为仅本地模型处理');
+    expect(run(['sources', 'list'])).toContain('仅本地模型');
   });
 });
