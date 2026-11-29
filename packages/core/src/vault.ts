@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
-  appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { touchLock, withFileLock } from './lock.js';
-import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
+import { touchLock, withFileLock, yieldLock } from './lock.js';
+import { History, appendActivity, appendJsonlWithRotation, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
   captureConfigOf, configPath, initConfig, policyFor, readConfig, removePinIn, setCaptureIn, setContextPacksEnabledIn,
@@ -13,13 +13,13 @@ import {
 } from './config.js';
 import { atomicWrite } from './fsutil.js';
 import { scanMemoryText } from './guard.js';
-import { VaultIndex, type Hit, type SearchFilter } from './index-db.js';
+import { VaultIndex, spaceOfPath, type Hit, type SearchFilter } from './index-db.js';
 import { judgeAgainstNeighbour, type GuardVerdict } from './lib/contradictionGuards.js';
 import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, PROMOTE_AT_EVIDENCE, traitEstablished } from './lifecycle.js';
 import { parseItem, serializeItem } from './markdown.js';
 import { GLOSSARY_TEMPLATE, ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
-  isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
+  SERVABLE, isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
   type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Stability,
   type Visibility,
 } from './types.js';
@@ -133,6 +133,7 @@ export function stripPrivate(text: string): string {
 
 const GITIGNORE_LINES = [
   '.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/ops.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/*.lock',
+  '.zhiwo/*.jsonl.1', '.zhiwo/now.proposed.md', '.zhiwo/now.bak.md', '.zhiwo/sync.json',
   '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/',
 ];
 
@@ -271,6 +272,7 @@ export class Vault {
 
   private batchIds?: Set<string>;
   private batchWrites = 0;
+  private lastBatchYield = 0;
   /** Contradiction-guard hits not recorded as conflicts during the last batch (see conflictPlausible). */
   lastBatchSuppressed = 0;
 
@@ -286,12 +288,14 @@ export class Vault {
       this.index.sync();
       this.lastSync = Date.now();
       this.batchIds = new Set();
+      this.lastBatchYield = Date.now();
       this.lastBatchSuppressed = 0;
       this.index.begin();
       try {
         return fn();
       } finally {
         this.batchIds = undefined;
+        this.lastBatchYield = 0;
         // Commit even on failure: the files already written must stay indexed.
         this.index.commit();
       }
@@ -429,9 +433,19 @@ export class Vault {
     atomicWrite(path, serializeItem(item));
     const st = statSync(path);
     this.index.upsert(item, this.rel(path), st.mtimeMs, st.size);
-    // Inside a batch, commit in chunks so readers in other processes see progress and the lock stays live.
-    if (this.batchIds && ++this.batchWrites % 200 === 0) {
-      touchLock(writeLockPath(this.root));
+    this.afterBatchWrite();
+  }
+
+  private afterBatchWrite(): void {
+    if (!this.batchIds) return;
+    this.batchWrites += 1;
+    const dueYield = Date.now() - this.lastBatchYield >= 1000;
+    if (this.batchWrites % 200 !== 0 && !dueYield) return;
+    touchLock(writeLockPath(this.root));
+    if (dueYield) {
+      yieldLock(writeLockPath(this.root), () => this.index.commit(), () => { this.index.sync(); this.index.begin(); });
+      this.lastBatchYield = Date.now();
+    } else {
       this.index.commit();
       this.index.begin();
     }
@@ -440,6 +454,24 @@ export class Vault {
   get(id: string): { item: Item; path: string } | null {
     this.sync();
     return this.index.get(id);
+  }
+
+  /** Restore the title/body/metadata that held at `at`, keeping current privacy and lifecycle locks. */
+  snapshotAt(item: Item, at: Date): Item {
+    const rev = this.history.firstAfter(item.id, at.toISOString());
+    if (!rev) return item;
+    const space = spaceOfPath(rev.path) ?? item.space;
+    const parsed = parseItem(rev.text, space);
+    if (!parsed) return item;
+    return {
+      ...parsed,
+      space,
+      status: item.status,
+      validTo: item.validTo,
+      supersededBy: item.supersededBy,
+      heldFor: item.heldFor,
+      visibility: !SERVABLE.has(item.visibility) ? item.visibility : parsed.visibility,
+    };
   }
 
   private rememberUnlocked(input: RememberInput, now = new Date(), opts: { neighbours?: Hit[] } = {}): RememberResult {
@@ -817,6 +849,124 @@ export class Vault {
     return this.locked(() => this.supportUnlocked(id, evidence, now, opts));
   }
 
+  /** Merge duplicate `dropId` into `keepId`: combine evidence/tags/contexts and mark `dropId` superseded. */
+  mergeDuplicate(keepId: string, dropId: string, now = new Date()): Item {
+    if (keepId === dropId) throw new Error('cannot merge a record into itself');
+    return this.locked(() => {
+      const keep = this.mustGet(keepId);
+      const drop = this.mustGet(dropId);
+      if (!['active', 'hypothesis'].includes(keep.item.status)) throw new Error(`keep ${keepId} is ${keep.item.status}`);
+      if (!['active', 'hypothesis'].includes(drop.item.status)) throw new Error(`drop ${dropId} is ${drop.item.status}`);
+      const ts = now.toISOString();
+      const evSeen = new Set<string>();
+      const evidence: Evidence[] = [];
+      for (const e of [...keep.item.evidence, ...drop.item.evidence]) {
+        const key = `${e.ref}\n${e.quote ?? ''}`;
+        if (evSeen.has(key)) continue;
+        evSeen.add(key);
+        evidence.push(e);
+      }
+      const nextKeep: Item = {
+        ...keep.item,
+        evidence,
+        tags: [...new Set([...keep.item.tags, ...drop.item.tags])],
+        appliesTo: [...new Set([...keep.item.appliesTo, ...drop.item.appliesTo])],
+        conflicts: keep.item.conflicts.filter((c) => c !== dropId),
+        updated: ts,
+      };
+      const nextDrop: Item = {
+        ...drop.item,
+        status: 'superseded',
+        supersededBy: keepId,
+        validTo: drop.item.validTo ?? ts,
+        conflicts: drop.item.conflicts.filter((c) => c !== keepId),
+        updated: ts,
+      };
+      this.write(nextKeep, join(this.root, keep.path), 'compact-merge');
+      this.write(nextDrop, join(this.root, drop.path), 'compact-merge');
+      this.flagDependents(dropId, ts);
+      this.activity({ action: 'compact-merge', ids: [keepId, dropId], detail: `保留 ${keepId}` });
+      return nextKeep;
+    });
+  }
+
+  /** Resolve a live conflict pair either by superseding `otherId` or clearing conflict flags (`keep-both`). */
+  resolveConflictPair(keepId: string, otherId: string, mode: 'supersede' | 'keep-both', now = new Date()): void {
+    if (keepId === otherId) return;
+    this.locked(() => {
+      const keep = this.mustGet(keepId);
+      const other = this.mustGet(otherId);
+      const ts = now.toISOString();
+      if (mode === 'supersede') {
+        if (keep.item.heldFor || !['active', 'hypothesis'].includes(keep.item.status)) {
+          throw new Error(`${keepId} cannot supersede while ${keep.item.heldFor ?? keep.item.status}`);
+        }
+        const nextKeep: Item = {
+          ...keep.item,
+          supersedes: keep.item.supersedes ?? otherId,
+          conflicts: keep.item.conflicts.filter((c) => c !== otherId),
+          updated: ts,
+        };
+        const nextOther: Item = {
+          ...other.item,
+          status: 'superseded',
+          supersededBy: keepId,
+          validTo: other.item.validTo ?? ts,
+          conflicts: other.item.conflicts.filter((c) => c !== keepId),
+          updated: ts,
+        };
+        this.write(nextKeep, join(this.root, keep.path), 'conflict-resolve');
+        this.write(nextOther, join(this.root, other.path), 'conflict-resolve');
+        this.flagDependents(otherId, ts);
+      } else {
+        const nextKeep: Item = { ...keep.item, conflicts: keep.item.conflicts.filter((c) => c !== otherId), updated: ts };
+        const nextOther: Item = { ...other.item, conflicts: other.item.conflicts.filter((c) => c !== keepId), updated: ts };
+        if (nextKeep.conflicts.length !== keep.item.conflicts.length) {
+          this.write(nextKeep, join(this.root, keep.path), 'conflict-resolve');
+        }
+        if (nextOther.conflicts.length !== other.item.conflicts.length) {
+          this.write(nextOther, join(this.root, other.path), 'conflict-resolve');
+        }
+      }
+      this.activity({ action: 'conflict-resolve', ids: [keepId, otherId], detail: mode });
+    });
+  }
+
+  /**
+   * Apply a synced item verbatim under the write lock while preserving history before overwrite.
+   * Preserves `item.rev` / `updated` on equal-or-newer incoming payloads so two devices converge without ping-pong.
+   */
+  applySyncedItem(rawText: string, item: Item, relPath: string): 'created' | 'updated' | 'unchanged' | 'kept-local' {
+    return this.locked(() => {
+      const abs = join(this.root, relPath);
+      const cur = this.index.get(item.id);
+      let prevText: string | undefined;
+      let existingItem: Item | undefined;
+      if (cur) {
+        const curAbs = join(this.root, cur.path);
+        try { prevText = readFileSync(curAbs, 'utf8'); existingItem = cur.item; } catch { /* missing */ }
+      } else if (existsSync(abs)) {
+        try { prevText = readFileSync(abs, 'utf8'); existingItem = parseItem(prevText, item.space) ?? undefined; } catch { /* missing */ }
+      }
+      if (prevText !== undefined && contentHash(prevText) === contentHash(rawText)) return 'unchanged';
+      if (existingItem) {
+        const cmp = item.updated.localeCompare(existingItem.updated);
+        if (cmp < 0 || (cmp === 0 && (item.rev ?? 1) <= (existingItem.rev ?? 1))) return 'kept-local';
+        const curRel = cur?.path ?? relPath;
+        this.history.record({
+          id: existingItem.id, rev: existingItem.rev ?? 1, ts: new Date().toISOString(),
+          actor: this.actor, via: this.via, action: 'sync', text: prevText!, path: curRel,
+        });
+        if (cur && cur.path !== relPath) rmSync(join(this.root, cur.path), { force: true });
+      }
+      atomicWrite(abs, rawText);
+      const st = statSync(abs);
+      this.index.upsert(item, relPath, st.mtimeMs, st.size);
+      this.afterBatchWrite();
+      return existingItem ? 'updated' : 'created';
+    });
+  }
+
   /** What is waiting on the user: hypotheses, conflicts, and records whose evidence changed. */
   inbox(): { held: Item[]; hypotheses: Item[]; conflicts: Item[]; review: Item[] } {
     const live = this.list({ statuses: ['active', 'hypothesis'], limit: 5000 }).map((h) => h.item);
@@ -840,7 +990,7 @@ export class Vault {
 
   receipt(r: Omit<Receipt, 'ts'>): void {
     try {
-      appendFileSync(statePath(this.root, 'receipts.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...r })}\n`);
+      appendJsonlWithRotation(statePath(this.root, 'receipts.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), ...r })}\n`);
     } catch { /* receipts are best-effort */ }
   }
 }

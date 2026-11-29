@@ -41,7 +41,7 @@ const MAX_CONTENT_CHARS = 600;
 const TITLE_CHARS = 120;
 const CONTRADICTION_CANDIDATES = 10;
 /** How many existing records the model is shown in total. */
-const EXISTING_SHOWN = 24;
+const EXISTING_SHOWN = 30;
 
 export type LlmCall = (prompt: string, options?: CompleteOptions) => Promise<unknown>;
 
@@ -63,6 +63,27 @@ export interface Candidate {
 
 const FENCE_RE = /^\s*-{2,}\s*(BEGIN|END)\s+CONVERSATION.*$/gim;
 const stripFence = (text: string): string => String(text ?? '').replace(FENCE_RE, '[fence marker removed]');
+
+/** Sample up to 4 probes across a long transcript (plus user words) so mid/late topics find existing records. */
+function sampleExtractionProbes(text: string, ownWords?: string): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= 2500) return [clean];
+  const slice = (s: string, at: number) => s.slice(at, at + 1500).trim();
+  const probes = new Set<string>([slice(clean, 0)]);
+  if (clean.length > 4500) {
+    probes.add(slice(clean, Math.floor(clean.length / 3)));
+    probes.add(slice(clean, Math.floor((clean.length * 2) / 3)));
+    probes.add(clean.slice(-1500).trim());
+  } else {
+    probes.add(clean.slice(-1500).trim());
+  }
+  const own = ownWords?.trim() ?? '';
+  if (own.length >= 200 && probes.size < 4) {
+    probes.add(slice(own, Math.max(0, Math.floor((own.length - 1500) / 2))));
+  }
+  return [...probes].filter(Boolean).slice(0, 4);
+}
 
 export function buildExtractionPrompt(
   conversationText: string,
@@ -279,7 +300,29 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
     ? servedFilter(opts.policy, { spaces, statuses: ['active', 'hypothesis'] })
     : { spaces, statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE] };
   try {
-    existingHits = (await hybridRecall(vault, text.slice(0, 2000), { ...live, limit: CONTRADICTION_CANDIDATES }, embedder)).hits;
+    const probes = sampleExtractionProbes(text, opts.ownWords);
+    let probeVecs: Float32Array[] | undefined;
+    if (embedder && probes.length > 1) {
+      try { probeVecs = await embedder.embed(probes); } catch { /* keyword fallback */ }
+    }
+    if (probes.length === 1) {
+      existingHits = (await hybridRecall(vault, probes[0]!, { ...live, limit: CONTRADICTION_CANDIDATES }, embedder)).hits;
+    } else if (probes.length > 1) {
+      const fused = new Map<string, { hit: Hit; score: number }>();
+      for (let i = 0; i < probes.length; i += 1) {
+        const qv = probeVecs?.[i];
+        // eslint-disable-next-line no-await-in-loop
+        const r = await hybridRecall(
+          vault, probes[i]!, { ...live, limit: 8 }, qv ? embedder : embedder && !probeVecs ? embedder : null,
+          qv ? { queryVector: qv } : undefined,
+        );
+        r.hits.forEach((hit, rank) => {
+          const prev = fused.get(hit.item.id);
+          fused.set(hit.item.id, { hit: prev?.hit ?? hit, score: (prev?.score ?? 0) + 1 / (60 + rank + 1) });
+        });
+      }
+      existingHits = [...fused.values()].sort((a, b) => b.score - a.score).slice(0, 20).map((x) => x.hit);
+    }
   } catch { /* extraction still works without neighbours */ }
   // Search can miss a related record worded differently (always, without an
   // embedder). A relation the model cannot see is a duplicate or contradiction

@@ -1,9 +1,10 @@
+import { MAX_PINS_PER_SCOPE, type ContextPackConfig } from './config.js';
 import {
-  DATA_NOTICE, byConfidence, deliver, estimateTokens, policyCovers, renderItem, type Delivery,
+  DATA_NOTICE, byConfidence, deliver, estimateTokens, policyCovers, refusal, renderItem, type Delivery,
 } from './delivery.js';
 import type { Hit, SearchFilter } from './index-db.js';
 import { resolveProject, type ProjectInfo } from './project.js';
-import { SELF_FACETS, SERVABLE, WORK_KINDS, type ClientPolicy, type Item } from './types.js';
+import { isValidContext, SELF_FACETS, SERVABLE, WORK_KINDS, type ClientPolicy, type Item } from './types.js';
 import type { Vault } from './vault.js';
 
 /**
@@ -68,7 +69,7 @@ export interface CompileOptions {
   tool?: string;
 }
 
-function selfSections(vault: Vault, policy: ClientPolicy, now: Date, perFacet = 8): Section[] {
+function selfSections(vault: Vault, policy: ClientPolicy, now: Date, perFacet = 8, exclude: Set<string> = new Set()): Section[] {
   const entries = [
     ...SELF_FACETS.map((facet) => ({ facet, max: perFacet })),
     ...WORK_KINDS.map((facet) => ({ facet, max: facet === 'note' ? Math.min(perFacet, 5) : perFacet })),
@@ -76,8 +77,40 @@ function selfSections(vault: Vault, policy: ClientPolicy, now: Date, perFacet = 
   return entries.map(({ facet, max }) => ({
     title: FACET_LABEL[facet]!,
     hits: vault.list(servedFilter(policy, { spaces: ['personal', 'work'], facets: [facet], limit: 200 }))
+      .filter((h) => !exclude.has(h.item.id))
       .sort(byConfidence(now)).slice(0, max),
   }));
+}
+
+function pinIds(config: ContextPackConfig | undefined, context: string | undefined): string[] {
+  const parts = context && isValidContext(context) ? context.split('/') : [];
+  const scopes = parts.map((_, i) => parts.slice(0, i + 1).join('/')).reverse();
+  const ids = new Set<string>();
+  for (const scope of [...scopes, '*']) {
+    const pins = config?.pins && Object.hasOwn(config.pins, scope) ? config.pins[scope] : undefined;
+    if (!Array.isArray(pins)) continue;
+    for (const id of pins) {
+      if (typeof id === 'string' && id) ids.add(id);
+      if (ids.size === MAX_PINS_PER_SCOPE) return [...ids];
+    }
+  }
+  return [...ids];
+}
+
+/** Resolve active pinned items visible to `policy` in `context` and `spaces`. */
+export function pinnedHits(
+  vault: Vault,
+  policy: ClientPolicy,
+  opts: { context?: string; spaces?: string[]; now?: Date; exclude?: Set<string> } = {},
+): Hit[] {
+  if (policy.can?.read === false) return [];
+  const spaces = opts.spaces ?? ['personal', 'work'];
+  const now = opts.now ?? new Date();
+  return pinIds(vault.config().contextPacks, opts.context).flatMap((id) => {
+    const found = vault.get(id);
+    if (!found || opts.exclude?.has(found.item.id) || !spaces.includes(found.item.space)) return [];
+    return refusal(policy, found.item, { context: opts.context, now }) ? [] : [{ ...found, score: 0 }];
+  });
 }
 
 function nowSections(
@@ -159,17 +192,28 @@ export function compileSession(vault: Vault, policy: ClientPolicy, opts: Compile
   const me = policyCovers(policy, 'personal', 'preference') ? vault.readDoc('me') : '';
   const glossary = readGlossary(vault, policy);
   const nowDoc = policyCovers(policy, 'personal', 'note') ? vault.readDoc('now') : '';
-  const self = selfSections(vault, policy, now);
-  const rest = nowSections(vault, policy, project, now, new Set(self.flatMap((s) => s.hits.map((h) => h.item.id))));
-  // Priority under budget: the current project first, then who the user is, then recent changes.
-  const d = deliver(vault, policy, [...rest.project, ...self, ...rest.recent].flatMap((s) => s.hits), {
+  const spaces = ['personal', 'work', ...(project ? [project.space] : [])];
+  const pinned = pinnedHits(vault, policy, { context, spaces, now });
+  const pinSet = new Set(pinned.map((h) => h.item.id));
+  const self = selfSections(vault, policy, now, 8, pinSet);
+  const rest = nowSections(vault, policy, project, now, new Set([...pinSet, ...self.flatMap((s) => s.hits.map((h) => h.item.id))]));
+  // Priority under budget: pinned first, then current project, then who the user is, then recent changes.
+  const ordered = [
+    ...pinned,
+    ...rest.project.flatMap((s) => s.hits),
+    ...self.flatMap((s) => s.hits),
+    ...rest.recent.flatMap((s) => s.hits),
+  ];
+  const d = deliver(vault, policy, ordered, {
     tool: opts.tool ?? 'session-start', query: project?.space, context, now, receipt: opts.receipt,
     budgetTokens: Math.max(800, (opts.budgetTokens ?? 4000) - estimateTokens(me) - estimateTokens(glossary) - estimateTokens(nowDoc)),
   });
   const selfText = join([me, glossary, renderSections(self, d, now)]);
+  const pinBlock = pinned.length ? renderSections([{ title: '置顶', hits: pinned }], d, now) : '';
   const projectBody = renderSections(rest.project, d, now);
   const nowText = join([
     nowDoc,
+    pinBlock,
     project ? `## 当前项目：${project.slug}\n${projectBody || '（这个项目还没有记录。）'}` : '',
     renderSections(rest.recent, d, now),
   ]);

@@ -2,7 +2,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, slugify, type Embedder, type Turn } from '@zhiwo/core';
+import {
+  DATA_NOTICE, Vault, applySyncBundle, collectSyncBundle, isValidSpace, compileContext, compileMe,
+  permissionsOf, policyCoversSpace, projectFromSlug, slugify, type Embedder, type SyncBundle, type Turn,
+} from '@zhiwo/core';
 import { AuthStore, type TokenInfo } from './auth.js';
 import { HttpError, cleanUrl, corsHeaders, json, readBody, requestPath } from './httpUtil.js';
 import { cleanConversationId } from './conversation.js';
@@ -205,6 +208,42 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     } finally { vault.close(); }
   }
 
+  function requireSyncPolicy(vault: Vault, token: TokenInfo) {
+    const policy = vault.policy(token.label);
+    const can = permissionsOf(policy);
+    if (policy.trust !== 'trusted' || !can.read || !can.write || !policy.spaces.includes('*') || !policy.facets.includes('*')) {
+      vault.activity({ action: 'denied', detail: `sync：客户端 ${token.label} 需要 trusted 全库权限`, actor: `agent:${token.label}`, via: 'api' });
+      throw new HttpError(403, 'forbidden', 'sync requires a trusted full-access client token');
+    }
+  }
+
+  function handleSyncPull(url: URL, res: ServerResponse, token: TokenInfo) {
+    const vault = Vault.open(opts.root);
+    try {
+      vault.via = 'api';
+      vault.actor = `agent:${token.label}`;
+      requireSyncPolicy(vault, token);
+      const since = url.searchParams.get('since') ?? undefined;
+      const includeSources = url.searchParams.get('include_sources') === '1';
+      json(res, 200, collectSyncBundle(vault, { since, includeSources }));
+    } finally { vault.close(); }
+  }
+
+  async function handleSyncPush(req: IncomingMessage, res: ServerResponse, token: TokenInfo) {
+    const raw = await readBody(req);
+    let bundle: SyncBundle;
+    try { bundle = JSON.parse(raw) as SyncBundle; } catch { throw new HttpError(400, 'invalid_json', 'body must be JSON'); }
+    if (!bundle || !Array.isArray(bundle.records)) throw new HttpError(400, 'invalid_request', 'records array is required');
+    const vault = Vault.open(opts.root);
+    try {
+      vault.via = 'api';
+      vault.actor = `agent:${token.label}`;
+      requireSyncPolicy(vault, token);
+      const apply = applySyncBundle(vault, bundle);
+      json(res, 200, { ok: true, serverTime: new Date().toISOString(), apply });
+    } finally { vault.close(); }
+  }
+
   // ------------------------------------------------------------ router
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -237,6 +276,20 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       const token = bearer(req);
       if (!token) { unauthorized(res, '/mcp'); return; }
       handleContext(url, res, token);
+      return;
+    }
+    if (path === '/v1/sync/pull' && req.method === 'GET') {
+      const token = bearer(req);
+      if (!token) { unauthorized(res, '/mcp'); return; }
+      if (readonlyOnly(token)) { forbidden(res, 'this token was issued for /mcp/readonly'); return; }
+      handleSyncPull(url, res, token);
+      return;
+    }
+    if (path === '/v1/sync/push' && req.method === 'POST') {
+      const token = bearer(req);
+      if (!token) { unauthorized(res, '/mcp'); return; }
+      if (readonlyOnly(token)) { forbidden(res, 'this token was issued for /mcp/readonly'); return; }
+      await handleSyncPush(req, res, token);
       return;
     }
 

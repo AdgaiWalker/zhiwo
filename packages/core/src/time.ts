@@ -1,11 +1,12 @@
 import { readJsonlTail } from './history.js';
-import { deliver, policyCoversSpace, type Delivery } from './delivery.js';
+import { canServe, deliver, policyCoversSpace, refusal, type Delivery } from './delivery.js';
 import type { Embedder } from './lib/embedClient.js';
+import { wasValidAt } from './lifecycle.js';
 import { hybridRecall } from './semantic.js';
-import { SERVABLE, type ClientPolicy, type Item } from './types.js';
+import { type ClientPolicy, type Item } from './types.js';
 import type { Receipt, Vault } from './vault.js';
 import { servedFilter } from './compile.js';
-import type { Source, TurnRole } from './sources.js';
+import type { SourceTurnHit } from './index-db.js';
 import { statePath } from './layout.js';
 
 /**
@@ -94,14 +95,54 @@ export function parseAsOf(input: string): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
-/** Records about `query` that held at `asOf` — what the user thought then. */
+/** Query terms: words, and for longer Chinese runs their two-character pieces too. */
+function termsOf(query: string): { whole: string[]; pieces: string[] } {
+  const whole = query.toLowerCase().split(/[\s,，。.!！?？;；:：、"'“”‘’()（）]+/).filter((t) => t.length > 0);
+  const pieces: string[] = [];
+  for (const t of whole) {
+    if (CJK.test(t) && t.length > 2) for (let i = 0; i + 2 <= t.length; i += 1) pieces.push(t.slice(i, i + 2));
+  }
+  return { whole, pieces };
+}
+
+function itemMatchesSnapshotTerms(item: Item, query: string): boolean {
+  const { whole, pieces } = termsOf(query);
+  if (!whole.length) return true;
+  const hay = `${item.title}\n${item.body}\n${item.tags.join(' ')}`.toLowerCase();
+  const wholeHits = whole.filter((w) => hay.includes(w)).length;
+  const pieceHits = pieces.filter((p) => hay.includes(p)).length;
+  return wholeHits > 0 || (pieces.length > 0 && pieceHits / pieces.length >= 0.6);
+}
+
+/** Records about `query` that held at `asOf` — restoring the title/body text that was active then. */
 export async function recallAsOf(
   vault: Vault, policy: ClientPolicy, query: string, asOf: Date, opts: TimeOptions = {},
 ): Promise<Delivery & { degraded?: string }> {
   const r = await hybridRecall(vault, query, servedFilter(policy, {
     facets: opts.facets, spaces: opts.spaces, statuses: ['active', 'superseded'], limit: (opts.limit ?? 8) * 3,
   }), opts.embedder ?? null);
-  const d = deliver(vault, policy, r.hits, {
+  const byId = new Map<string, { item: Item; path: string; score: number }>();
+  for (const h of r.hits) {
+    const snap = vault.snapshotAt(h.item, asOf);
+    // If no semantic vector was available and today's matched term did not exist at `asOf`, skip false hits.
+    if (!r.lanes.vector && snap.rev !== h.item.rev && !itemMatchesSnapshotTerms(snap, query)) continue;
+    byId.set(h.item.id, { ...h, item: snap });
+  }
+  // Also rescue records whose older wording at `asOf` matched `query`, even if later edited to different words.
+  const { whole } = termsOf(query);
+  for (const id of vault.history.idsMatchingAfter(whole, asOf.toISOString(), (opts.limit ?? 8) * 6)) {
+    if (byId.has(id)) continue;
+    const found = vault.get(id);
+    if (!found) continue;
+    if (opts.facets?.length && !opts.facets.includes(found.item.facet)) continue;
+    if (opts.spaces?.length && !policyCoversSpace({ ...policy, spaces: opts.spaces }, found.item.space)) continue;
+    const snap = vault.snapshotAt(found.item, asOf);
+    if (!canServe(policy, snap) || !wasValidAt(snap, asOf)) continue;
+    if (!itemMatchesSnapshotTerms(snap, query)) continue;
+    if (refusal(policy, snap, { lifecycle: { asOf }, context: opts.context })) continue;
+    byId.set(id, { item: snap, path: found.path, score: 1 });
+  }
+  const d = deliver(vault, policy, [...byId.values()], {
     tool: opts.tool ?? 'recall', query: `${query} @ ${asOf.toISOString().slice(0, 10)}`, context: opts.context,
     budgetTokens: opts.budgetTokens ?? 3000, receipt: opts.receipt, lifecycle: { asOf },
   });
@@ -142,35 +183,13 @@ export async function timeline(
 
 // ---------------------------------------------------------------- original wording
 
-export interface SourceHit {
-  source: string;
-  client: string;
-  id: string;
-  title?: string;
-  space: string;
-  visibility: Source['visibility'];
-  turn: number;
-  role: TurnRole;
-  at?: string;
-  excerpt: string;
-  score: number;
-}
+export type SourceHit = SourceTurnHit;
 
 const CJK = /[㐀-鿿]/;
 
-/** Query terms: words, and for longer Chinese runs their two-character pieces too. */
-function termsOf(query: string): { whole: string[]; pieces: string[] } {
-  const whole = query.toLowerCase().split(/[\s,，。.!！?？;；:：、"'“”‘’()（）]+/).filter((t) => t.length > 0);
-  const pieces: string[] = [];
-  for (const t of whole) {
-    if (CJK.test(t) && t.length > 2) for (let i = 0; i + 2 <= t.length; i += 1) pieces.push(t.slice(i, i + 2));
-  }
-  return { whole, pieces };
-}
-
 /**
- * Find where something was said in the stored conversations. Returns a window
- * around each match, not whole conversations.
+ * Find where something was said in the stored conversations using the SQLite
+ * source FTS5 index (syncing changed files first).
  *
  * `servableOnly` (what an AI may get): only sources whose visibility is
  * `agents` or `public`. Sources are `derive` by default — their wording is
@@ -183,32 +202,13 @@ export function searchSources(
   query: string,
   opts: { servableOnly?: boolean; policy?: ClientPolicy; limit?: number; window?: number; client?: string } = {},
 ): SourceHit[] {
-  const { whole, pieces } = termsOf(query);
-  if (!whole.length) return [];
-  const half = Math.floor((opts.window ?? 400) / 2);
-  const hits: SourceHit[] = [];
-  for (const env of vault.sources.list({ client: opts.client })) {
-    if (opts.servableOnly && !SERVABLE.has(env.visibility)) continue;
-    if (opts.policy && !policyCoversSpace(opts.policy, env.space)) continue;
-    const s = vault.sources.get(env.client, env.id);
-    if (!s) continue;
-    s.turns.forEach((t, i) => {
-      const lower = t.text.toLowerCase();
-      const wholeHits = whole.filter((w) => lower.includes(w)).length;
-      const pieceHits = pieces.filter((p) => lower.includes(p)).length;
-      const score = wholeHits * 2 + (pieces.length ? pieceHits / pieces.length : 0);
-      if (wholeHits === 0 && (!pieces.length || pieceHits / pieces.length < 0.6)) return;
-      const firstTerm = [...whole, ...pieces].find((w) => lower.includes(w))!;
-      const at = lower.indexOf(firstTerm);
-      const start = Math.max(0, at - half);
-      const end = Math.min(t.text.length, at + firstTerm.length + half);
-      hits.push({
-        source: `${s.client}:${s.id}`, client: s.client, id: s.id, title: s.title, space: s.space, visibility: s.visibility,
-        turn: i, role: t.role, at: t.at,
-        excerpt: `${start > 0 ? '…' : ''}${t.text.slice(start, end)}${end < t.text.length ? '…' : ''}`,
-        score,
-      });
-    });
-  }
-  return hits.sort((a, b) => b.score - a.score || (b.at ?? '').localeCompare(a.at ?? '')).slice(0, opts.limit ?? 8);
+  if (opts.policy?.can?.read === false) return [];
+  vault.index.syncSources();
+  return vault.index.searchSourceTurns(query, {
+    servableOnly: opts.servableOnly,
+    spaces: opts.policy?.spaces,
+    client: opts.client,
+    limit: opts.limit,
+    window: opts.window,
+  });
 }

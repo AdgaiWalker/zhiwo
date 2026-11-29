@@ -1,9 +1,9 @@
-import { fileURLToPath } from 'node:url';
 import { BUILTIN_TRUSTED, LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, isLlmLocal, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
-import { TARGETS, connect, installedTargets, type Target } from '../connect.js';
+import { TARGETS, connect, installedTargets, resolveDshPluginPath, type Target } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
 import { fail, openVault, selfLaunch, type Command, type Ctx } from '../command.js';
+import { createStdIO, runOnboard } from '../interactive.js';
 
 function initCmd({ home }: Ctx): void {
   const { created } = Vault.init(home);
@@ -16,10 +16,7 @@ function connectCmd({ o, rest, home }: Ctx): void {
   if (o.remote) { console.log(remoteGuide((o.url ?? 'http://127.0.0.1:8787').replace(/\/+$/, ''))); return; }
   if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
   const wanted: string[] = rest.includes('all') ? installedTargets() : rest;
-  // The dsh plugin ships next to this CLI (workspace) or as an installed package.
-  const dshPluginPath = (() => {
-    try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }
-  })();
+  const dshPluginPath = resolveDshPluginPath();
   if (!wanted.length) fail(`指定要接入的工具：${TARGETS.join(' | ')} | all`);
   const { node, bin } = selfLaunch();
   const dryRun = Boolean(o['dry-run']);
@@ -148,14 +145,25 @@ async function embedCmd({ home }: Ctx): Promise<void> {
 
 function reindexCmd({ home }: Ctx): void {
   const vault = openVault(home);
-  vault.index.db.exec('DELETE FROM items; DELETE FROM items_fts; DELETE FROM evidence;');
+  vault.index.reset();
   const r = vault.index.sync();
-  console.log(`索引了 ${r.added} 条记录。`);
+  const sr = vault.index.syncSources();
+  console.log(`索引了 ${r.added} 条记录${sr.added ? `（另有来源 ${sr.added} 份）` : ''}。`);
   for (const s of r.skipped) console.log(`跳过：${s}`);
+}
+
+async function onboardCmd({ o, home }: Ctx): Promise<void> {
+  const stdio = createStdIO();
+  try {
+    await runOnboard(home, { nonInteractive: Boolean(o['non-interactive']) }, stdio.io);
+  } finally {
+    stdio.close();
+  }
 }
 
 export const commands: Record<string, Command> = {
   init: initCmd,
+  onboard: onboardCmd,
   connect: connectCmd,
   doctor: doctorCmd,
   trust: trustCmd,

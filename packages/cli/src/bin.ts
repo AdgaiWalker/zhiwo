@@ -20,10 +20,12 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 
 用法:
   zhiwo init                         创建资料库（默认 ~/zhiwo，可用 --home 或 ZHIWO_HOME 指定）
+  zhiwo onboard [--non-interactive]  交互式冷启动向导：填核心档案、检测模型、接入工具并回填预览
   zhiwo connect <tool...> [--dry-run]  接入 AI 工具：${TARGETS.join(' | ')} | all
   zhiwo context [--client c] [--cwd dir] [--context 场合] [--pack] [--task 文本] [--budget tokens]
                                      预览会话开始时 AI 会看到什么（或按 L5 上下文包预编译）
-  zhiwo me | now | glossary          分别预览「你是谁」「当下」「个人词汇表」
+  zhiwo me | now [--propose|--apply [--days 14]] | glossary
+                                     预览「你是谁」「当下」「个人词汇表」；now 支持从近期活跃记录生成和写入工作集草案
   zhiwo pin [<id>|rm <id>|on|off|list] [--context 场合]
                                      管理 L5 上下文包置顶（每个场合最多 5 条）及默认开关
   zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
@@ -31,8 +33,10 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）
   zhiwo reads [--client c] [--since 日期] [--id id]   AI 读了你的什么
   zhiwo show <id>                    查看一条记录的依据、可信度和状态
-  zhiwo inbox                        待你处理的：假设、冲突、依据变化
+  zhiwo inbox [-i|--interactive]     待你处理的：待放行、假设、冲突、待复核（-i 进入单键交互式审阅）
   zhiwo confirm <id>                 确认一条记录是对的（也用来放行被扣住的记录）
+  zhiwo compact [--space s] [--apply] [--resolve-conflicts]
+                                     聚合同义/重复记录与待裁决冲突对；--apply 合并去重
   zhiwo trust [<客户端> trusted|untrusted]   查看或设置客户端的信任等级
   zhiwo scan [--hold]                检查已生效的记录里有没有像指令的内容；--hold 把它们扣住
   zhiwo retract <id>                 这条记录是错的
@@ -51,7 +55,10 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo embed                        查看语义检索的配置，并为还没有向量的记录补建
   zhiwo mcp [--client c]             启动 MCP 服务（stdio），供 AI 工具调用
   zhiwo serve [--port 8787] [--host 127.0.0.1] [--public-url https://…]
-                                     启动 HTTP 服务（远程 MCP + OAuth + /v1/ingest），供网页端和个人 agent 接入
+                                     启动 HTTP 服务（远程 MCP + OAuth + /v1/ingest + /v1/sync），供网页端和个人 agent 接入
+  zhiwo sync [<地址>] [--token t] [--pull|--push] [--include-sources] [--dry-run]
+                                     多设备经 HTTP 增量同步非 vault 记录与非 local-only 来源
+  zhiwo ui [--port 8789] [--no-open] 启动仅限本机 127.0.0.1 访问的轻量管理页（收件箱、去重、检索、回执、当下草案）
   zhiwo proxy --upstream https://api.openai.com/v1 [--client 名字] [--port 8788] [--inject]
                                      日志代理：把客户端的接口地址改成它，转发的同时记下对话原文（OpenAI / Anthropic 兼容）
   zhiwo token [list|create <客户端名>|revoke <编号|客户端名>]   管理 HTTP 服务的访问 token

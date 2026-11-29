@@ -12,7 +12,7 @@ Zhiwo 的内核：Markdown 资料库、记忆分层模型、SQLite 全文与向�
 | 2 资料库 | `vault` `capture` | `Vault` 单一读写与锁定门面、修订与回执写入、`.env` 载入；会话采集入队与后台 worker |
 | 3 出口 | `delivery` `compile` `semantic` | 唯一对外出口 `deliver()`、`compileMe` / `compileContext` / `compileSession`、向量缓存（可选 `sqlite-vec`）与混合召回 |
 | 4 加工 | `extract` `pipeline` `time` `skills` | LLM 抽取与四道证据闸门、分窗断点续跑流水线、`timeline` / `recallAsOf` / `readReceipts` 回看、先审后用的 `SKILL.md` 技能库 |
-| 5 用例 | `recall` `context-pack` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 对外用例：`recall()`、L5 上下文包、实体页与建议、跨对话与按实体归纳、语言风格卡与 `write_like_me`、历史回填、ChatGPT/Claude/Gemini/Muse 导入、目录监听、健康检查 |
+| 5 用例 | `recall` `context-pack` `compact` `sync` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 对外用例：`recall()`、L5 上下文包与 `now.md` 草案、去重合并、跨设备同步、实体页与建议、归纳、风格卡与 `write_like_me`、历史回填与导入、健康检查 |
 
 对外接口显式列在 `src/index.ts`（禁止 `export *`）。
 

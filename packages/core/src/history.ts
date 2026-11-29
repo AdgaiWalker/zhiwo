@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { openDatabase, type DatabaseSync } from './sqlite.js';
 
@@ -65,9 +65,48 @@ export class History {
     return this.db.prepare('SELECT * FROM revisions WHERE id = ? ORDER BY seq').all(id) as unknown as Revision[];
   }
 
+  /** Earliest stored version replaced AFTER `afterIso` — the content that held at `afterIso`. */
+  firstAfter(id: string, afterIso: string): Revision | null {
+    const row = this.db.prepare('SELECT * FROM revisions WHERE id = ? AND ts > ? ORDER BY seq ASC LIMIT 1')
+      .get(id, afterIso) as Revision | undefined;
+    return row ?? null;
+  }
+
+  /** Record ids whose stored past snapshots replaced after `afterIso` mention any query term. */
+  idsMatchingAfter(terms: string[], afterIso: string, limit = 100): string[] {
+    const clean = [...new Set(terms.map((t) => t.trim().toLowerCase()).filter(Boolean))];
+    if (!clean.length) return [];
+    const conds = clean.map(() => "lower(text) LIKE ? ESCAPE '\\'").join(' OR ');
+    const params = clean.map((t) => `%${t.replace(/[%_\\]/g, (c) => `\\${c}`)}%`);
+    const rows = this.db.prepare(`SELECT DISTINCT id FROM revisions WHERE ts > ? AND (${conds}) LIMIT ?`)
+      .all(afterIso, ...params, limit) as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
   count(): number {
     return (this.db.prepare('SELECT count(*) AS n FROM revisions').get() as { n: number }).n;
   }
+}
+
+const DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024;
+
+function logMaxBytes(): number {
+  const raw = process.env.ZHIWO_LOG_MAX_BYTES?.trim();
+  if (!raw) return DEFAULT_LOG_MAX_BYTES;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 4096 ? n : DEFAULT_LOG_MAX_BYTES;
+}
+
+/** Append one JSONL line, rotating `<file>` → `<file>.1` when it exceeds `ZHIWO_LOG_MAX_BYTES`. */
+export function appendJsonlWithRotation(path: string, line: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  try {
+    const size = statSync(path).size;
+    if (size + Buffer.byteLength(line) > logMaxBytes()) {
+      renameSync(path, `${path}.1`);
+    }
+  } catch { /* file does not exist yet */ }
+  appendFileSync(path, line);
 }
 
 export interface Activity {
@@ -93,20 +132,15 @@ export function appendActivity(path: string, a: Omit<Activity, 'ts'> & { ts?: st
     ...(a.detail ? { detail: a.detail.slice(0, 500) } : {}),
     ...(a.security ?? SECURITY_ACTIONS.has(a.action) ? { security: true } : {}),
   };
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `${JSON.stringify(entry)}\n`);
+  appendJsonlWithRotation(path, `${JSON.stringify(entry)}\n`);
 }
 
-/**
- * Read a JSONL file newest-line-first in bounded chunks, stopping as soon as
- * `visit` returns `false`. Malformed lines are skipped.
- */
-export function readJsonlTail<T>(path: string, visit: (entry: T) => boolean): void {
+function readSingleJsonlTail<T>(path: string, visit: (entry: T) => boolean): boolean {
   let fd: number | undefined;
   try {
     fd = openSync(path, 'r');
     const size = fstatSync(fd).size;
-    if (size === 0) return;
+    if (size === 0) return true;
     const CHUNK = 65_536;
     let end = size;
     let carry: Buffer = Buffer.alloc(0);
@@ -142,15 +176,26 @@ export function readJsonlTail<T>(path: string, visit: (entry: T) => boolean): vo
         if (!line) continue;
         let parsed: T;
         try { parsed = JSON.parse(line) as T; } catch { continue; }
-        if (!visit(parsed)) return;
+        if (!visit(parsed)) return false;
       }
       end = start;
     }
+    return true;
   } catch {
     /* file absent or unreadable */
+    return true;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/**
+ * Read a JSONL file (and its `.1` rotated archive if needed) newest-line-first
+ * in bounded chunks, stopping as soon as `visit` returns `false`. Malformed lines are skipped.
+ */
+export function readJsonlTail<T>(path: string, visit: (entry: T) => boolean): void {
+  if (!readSingleJsonlTail(path, visit)) return;
+  readSingleJsonlTail(`${path}.1`, visit);
 }
 
 /** Newest first. */

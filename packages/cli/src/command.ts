@@ -64,6 +64,16 @@ export const FLAGS = {
   out: { type: 'string' },
   url: { type: 'string' },
   remote: { type: 'boolean' },
+  propose: { type: 'boolean' },
+  apply: { type: 'boolean' },
+  'resolve-conflicts': { type: 'boolean' },
+  interactive: { type: 'boolean', short: 'i' },
+  'non-interactive': { type: 'boolean' },
+  pull: { type: 'boolean' },
+  push: { type: 'boolean' },
+  'include-sources': { type: 'boolean' },
+  token: { type: 'string' },
+  'no-open': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 

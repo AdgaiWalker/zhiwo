@@ -4,11 +4,12 @@ Zhiwo 的服务端：把资料库通过 MCP（stdio / Streamable HTTP）、OAuth
 
 - `src/mcp.ts`：`createServer`（建服务器、计算会话上下文、追踪 MCP Roots 工作区并管理会话证据边界）、本地 stdio 的 `serveStdio`、`SERVER_INSTRUCTIONS`。
 - `src/tools/*.ts`：MCP 工具与提示词，按 `read`（含 Prompt `write_like_me`）/ `write` / `skills` / `readonly`（ChatGPT 深度研究专用 `search` / `fetch`）分组。
-- `src/http.ts`：`zhiwo serve` 提供的 Streamable HTTP `/mcp` 与 `/mcp/readonly`、接入 API（`POST /v1/ingest`、`GET /v1/context`）。
+- `src/http.ts`：`zhiwo serve` 提供的 Streamable HTTP `/mcp` 与 `/mcp/readonly`、接入与跨端同步 API（`POST /v1/ingest`、`GET /v1/context`、`GET /v1/sync/pull`、`POST /v1/sync/push`）。
 - `src/oauth.ts`：OAuth 2.1 授权端点（RFC 9728 / 8414 / 7591 / 7009、PKCE S256、refresh token 轮换与重放吊销、SSRF 校验、`web-*` 本地工具保留名防护）。
-- `src/auth.ts`：access / refresh token 与 OAuth 客户端凭据存储（`.zhiwo/auth.sqlite`，仅存哈希）。
+- `src/auth.ts`：access / refresh token 与 OAuth 客户端凭据存储（`.zhiwo/auth.sqlite`，只存哈希）。
 - `src/conversation.ts`：客户端传入 `conversation_id` 的唯一清洗函数 `cleanConversationId()`。
 - `src/proxy.ts`：`zhiwo proxy`，兼容 OpenAI `/chat/completions`、`/responses` 与 Anthropic `/messages` 的透明转发与脱敏采集代理。
+- `src/ui.ts`：`startUiServer`，供 `zhiwo ui` 启动仅限回环地址访问的本地控制台（收件箱裁决、去重合并、`now.md` 草案、检索与修订历史）。
 
 工具列表、参数、OAuth 与 HTTP 端点契约见 [docs/reference.md](../../docs/reference.md)，只在那里维护。
 

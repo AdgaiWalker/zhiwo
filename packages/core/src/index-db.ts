@@ -3,18 +3,20 @@ import { join, relative, sep } from 'node:path';
 import { openDatabase, type DatabaseSync } from './sqlite.js';
 import { LockBusyError } from './lock.js';
 import { parseItem } from './markdown.js';
-import type { Item } from './types.js';
+import { parseSource, type Source, type TurnRole } from './sources.js';
+import { SERVABLE, type Item } from './types.js';
 
 /**
  * A derived, disposable SQLite index over the Markdown vault. The files are the
  * source of truth: deleting `.zhiwo/index.sqlite` loses nothing.
  */
 /**
+ * 5: index `sources/` turns in FTS5 (`source_files`, `source_turns`, `source_turns_fts`).
  * 4: store file byte size alongside mtime so same-millisecond updates never cache-hit.
  * 3: the full-text table is keyed by the items table's rowid. (2 deleted from it
  * by an unindexed `id` column: a full scan per write, 9 ms each at 10k records.)
  */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 interface Row {
   id: string; path: string; updated: string; data: string;
@@ -31,6 +33,20 @@ export interface SearchFilter {
 }
 
 export interface Hit { item: Item; path: string; score: number }
+
+export interface SourceTurnHit {
+  source: string;
+  client: string;
+  id: string;
+  title?: string;
+  space: string;
+  visibility: Source['visibility'];
+  turn: number;
+  role: TurnRole;
+  at?: string;
+  excerpt: string;
+  score: number;
+}
 
 const rowToItem = (r: Row): Item => JSON.parse(r.data) as Item;
 
@@ -92,6 +108,7 @@ export class VaultIndex {
         if (versionOf() === SCHEMA_VERSION) return;
         this.db.exec(`
           DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS items_fts; DROP TABLE IF EXISTS evidence;
+          DROP TABLE IF EXISTS source_files; DROP TABLE IF EXISTS source_turns; DROP TABLE IF EXISTS source_turns_fts;
           CREATE TABLE items (
             id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, kind TEXT NOT NULL,
             facet TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
@@ -103,6 +120,17 @@ export class VaultIndex {
           CREATE INDEX evidence_ref_idx ON evidence(ref);
           CREATE INDEX evidence_item_idx ON evidence(item_id);
           CREATE VIRTUAL TABLE items_fts USING fts5(title, body, tags, tokenize='trigram');
+          CREATE TABLE source_files (
+            path TEXT PRIMARY KEY, client TEXT NOT NULL, sid TEXT NOT NULL, title TEXT,
+            space TEXT NOT NULL, visibility TEXT NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE INDEX source_files_client_idx ON source_files(client, space);
+          CREATE TABLE source_turns (
+            id INTEGER PRIMARY KEY, path TEXT NOT NULL, turn_idx INTEGER NOT NULL,
+            role TEXT NOT NULL, at TEXT, text TEXT NOT NULL
+          );
+          CREATE INDEX source_turns_path_idx ON source_turns(path);
+          CREATE VIRTUAL TABLE source_turns_fts USING fts5(text, tokenize='trigram');
           PRAGMA user_version = ${SCHEMA_VERSION};
         `);
       });
@@ -279,6 +307,174 @@ export class VaultIndex {
     return rows.map((r) => ({ item: rowToItem(r), path: r.path }));
   }
 
+  /** Drop all derived index tables so sync / syncSources rebuild cleanly. */
+  reset(): void {
+    this.exclusive(() => {
+      this.db.exec(`
+        DELETE FROM items; DELETE FROM items_fts; DELETE FROM evidence;
+        DELETE FROM source_turns_fts; DELETE FROM source_turns; DELETE FROM source_files;
+      `);
+    });
+  }
+
+  private removeSourcePath(rel: string): void {
+    this.db.prepare('DELETE FROM source_turns_fts WHERE rowid IN (SELECT id FROM source_turns WHERE path = ?)').run(rel);
+    this.db.prepare('DELETE FROM source_turns WHERE path = ?').run(rel);
+    this.db.prepare('DELETE FROM source_files WHERE path = ?').run(rel);
+  }
+
+  private upsertSource(s: Source, rel: string, mtime: number, size: number): void {
+    this.removeSourcePath(rel);
+    this.db.prepare('INSERT INTO source_files (path, client, sid, title, space, visibility, mtime, size) VALUES (?,?,?,?,?,?,?,?)')
+      .run(rel, s.client, s.id, s.title ?? null, s.space, s.visibility, mtime, size);
+    const insTurn = this.db.prepare('INSERT INTO source_turns (path, turn_idx, role, at, text) VALUES (?,?,?,?,?)');
+    const insFts = this.db.prepare('INSERT INTO source_turns_fts (rowid, text) VALUES (?,?)');
+    for (let i = 0; i < s.turns.length; i += 1) {
+      const t = s.turns[i]!;
+      const { lastInsertRowid } = insTurn.run(rel, i, t.role, t.at ?? null, t.text);
+      insFts.run(lastInsertRowid, t.text);
+    }
+  }
+
+  private planSources(): {
+    upserts: { source: Source; rel: string; mtime: number; size: number; isNew: boolean }[];
+    removals: string[];
+  } {
+    const known = new Map<string, { mtime: number; size: number }>();
+    for (const r of this.db.prepare('SELECT path, mtime, size FROM source_files').all() as { path: string; mtime: number; size: number }[]) {
+      known.set(r.path, { mtime: r.mtime, size: r.size });
+    }
+    const seen = new Set<string>();
+    const upserts: { source: Source; rel: string; mtime: number; size: number; isNew: boolean }[] = [];
+    const removals: string[] = [];
+    for (const abs of this.walk(join(this.root, 'sources'))) {
+      const rel = relative(this.root, abs).split(sep).join('/');
+      let mtime: number;
+      let size: number;
+      try {
+        const st = statSync(abs);
+        mtime = st.mtimeMs;
+        size = st.size;
+      } catch { continue; }
+      seen.add(rel);
+      const k = known.get(rel);
+      if (k && k.mtime === mtime && k.size === size) continue;
+      let parsed: Source | null;
+      try { parsed = parseSource(readFileSync(abs, 'utf8'), rel); } catch { continue; }
+      if (!parsed) { if (known.has(rel)) removals.push(rel); continue; }
+      upserts.push({ source: parsed, rel, mtime, size, isNew: !k });
+    }
+    for (const path of known.keys()) if (!seen.has(path)) removals.push(path);
+    return { upserts, removals };
+  }
+
+  /** Lazily sync changed/removed `sources/**.md` files into SQLite FTS5. */
+  syncSources(): { added: number; updated: number; removed: number } {
+    const plan = this.planSources();
+    if (!plan.upserts.length && !plan.removals.length) return { added: 0, updated: 0, removed: 0 };
+    try {
+      return this.exclusive(() => {
+        const fresh = this.planSources();
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const path of fresh.removals) this.removeSourcePath(path);
+          for (const u of fresh.upserts) this.upsertSource(u.source, u.rel, u.mtime, u.size);
+          this.db.exec('COMMIT');
+        } catch (err) {
+          this.db.exec('ROLLBACK');
+          throw err;
+        }
+        return {
+          added: fresh.upserts.filter((u) => u.isNew).length,
+          updated: fresh.upserts.filter((u) => !u.isNew).length,
+          removed: fresh.removals.length,
+        };
+      }, { waitMs: 0 });
+    } catch (err) {
+      if (err instanceof LockBusyError) return { added: 0, updated: 0, removed: 0 };
+      throw err;
+    }
+  }
+
+  /** Search indexed source turns using FTS5 trigram + short-term fallback. */
+  searchSourceTurns(
+    query: string,
+    opts: { servableOnly?: boolean; spaces?: string[]; client?: string; limit?: number; window?: number } = {},
+  ): SourceTurnHit[] {
+    const whole = query.toLowerCase().split(/[\s,，。.!！?？;；:：、"'“”‘’()（）]+/).filter((t) => t.length > 0);
+    if (!whole.length) return [];
+    const pieces: string[] = [];
+    for (const t of whole) {
+      if (CJK.test(t) && t.length > 2) for (let i = 0; i + 2 <= t.length; i += 1) pieces.push(t.slice(i, i + 2));
+    }
+    const { fts, short } = buildQuery(query);
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (opts.servableOnly) {
+      const vis = [...SERVABLE];
+      clauses.push(`f.visibility IN (${vis.map(() => '?').join(',')})`);
+      params.push(...vis);
+    }
+    if (opts.client) { clauses.push('f.client = ?'); params.push(opts.client); }
+    this.pushSpaceClause(opts.spaces, 'f', clauses, params);
+    const whereSql = clauses.length ? clauses.join(' AND ') : '1';
+    const limit = opts.limit ?? 8;
+    const pool = Math.max(80, limit * 16);
+    interface TurnRow {
+      path: string; client: string; sid: string; title: string | null; space: string;
+      visibility: Source['visibility']; turn_idx: number; role: TurnRole; at: string | null; text: string;
+    }
+    const rows = new Map<string, TurnRow>();
+    if (fts) {
+      const hits = this.db.prepare(`
+        SELECT f.path, f.client, f.sid, f.title, f.space, f.visibility, t.turn_idx, t.role, t.at, t.text
+        FROM source_turns_fts
+        JOIN source_turns t ON t.id = source_turns_fts.rowid
+        JOIN source_files f ON f.path = t.path
+        WHERE source_turns_fts MATCH ? AND ${whereSql}
+        LIMIT ?`).all(fts, ...params, pool) as unknown as TurnRow[];
+      for (const r of hits) rows.set(`${r.path}#${r.turn_idx}`, r);
+    }
+    for (const term of [...new Set(short)]) {
+      const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+      const hits = this.db.prepare(`
+        SELECT f.path, f.client, f.sid, f.title, f.space, f.visibility, t.turn_idx, t.role, t.at, t.text
+        FROM source_turns t
+        JOIN source_files f ON f.path = t.path
+        WHERE lower(t.text) LIKE ? ESCAPE '\\' AND ${whereSql}
+        LIMIT ?`).all(like, ...params, pool) as unknown as TurnRow[];
+      for (const r of hits) rows.set(`${r.path}#${r.turn_idx}`, r);
+    }
+    const half = Math.floor((opts.window ?? 400) / 2);
+    const out: SourceTurnHit[] = [];
+    for (const r of rows.values()) {
+      const lower = r.text.toLowerCase();
+      const wholeHits = whole.filter((w) => lower.includes(w)).length;
+      const pieceHits = pieces.filter((p) => lower.includes(p)).length;
+      const score = wholeHits * 2 + (pieces.length ? pieceHits / pieces.length : 0);
+      if (wholeHits === 0 && (!pieces.length || pieceHits / pieces.length < 0.6)) continue;
+      const firstTerm = [...whole, ...pieces].find((w) => lower.includes(w))!;
+      const at = lower.indexOf(firstTerm);
+      const start = Math.max(0, at - half);
+      const end = Math.min(r.text.length, at + firstTerm.length + half);
+      out.push({
+        source: `${r.client}:${r.sid}`, client: r.client, id: r.sid,
+        title: r.title ?? undefined, space: r.space, visibility: r.visibility,
+        turn: r.turn_idx, role: r.role, at: r.at ?? undefined,
+        excerpt: `${start > 0 ? '…' : ''}${r.text.slice(start, end)}${end < r.text.length ? '…' : ''}`,
+        score,
+      });
+    }
+    return out.sort((a, b) => b.score - a.score || (b.at ?? '').localeCompare(a.at ?? '')).slice(0, limit);
+  }
+
+  private pushSpaceClause(spaces: string[] | undefined, alias: string, clauses: string[], params: string[]): void {
+    if (!spaces || spaces.includes('*')) return;
+    if (!spaces.length) { clauses.push('0'); return; }
+    clauses.push(`(${spaces.map((s) => (s.endsWith('/*') ? `${alias}.space LIKE ?` : `${alias}.space = ?`)).join(' OR ')})`);
+    params.push(...spaces.map((s) => (s.endsWith('/*') ? `${s.slice(0, -1)}%` : s)));
+  }
+
   private where(f: SearchFilter, alias = 'i'): { sql: string; params: string[] } {
     const clauses: string[] = [];
     const params: string[] = [];
@@ -288,13 +484,7 @@ export class VaultIndex {
       clauses.push(`${alias}.${col} IN (${values.map(() => '?').join(',')})`);
       params.push(...values);
     };
-    if (f.spaces && !f.spaces.includes('*')) {
-      if (!f.spaces.length) clauses.push('0');
-      else {
-        clauses.push(`(${f.spaces.map((s) => (s.endsWith('/*') ? `${alias}.space LIKE ?` : `${alias}.space = ?`)).join(' OR ')})`);
-        params.push(...f.spaces.map((s) => (s.endsWith('/*') ? `${s.slice(0, -1)}%` : s)));
-      }
-    }
+    this.pushSpaceClause(f.spaces, alias, clauses, params);
     inList('facet', f.facets);
     inList('kind', f.kinds);
     inList('status', f.statuses ?? ['active']);

@@ -1,6 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { failedCaptures, pendingCaptures } from './capture.js';
 import { configPath } from './config.js';
+import { statePath } from './layout.js';
 import { embedConfigFromEnv } from './lib/embedClient.js';
 import { isLlmConfigured } from './lib/llmClient.js';
 import { isGuessedTrait, standing, traitEstablished } from './lifecycle.js';
@@ -79,7 +81,25 @@ export function checkHealth(vault: Vault, opts: { now?: Date } = {}): HealthRepo
     const key = `${i.space}|${fingerprint(i.body)}`;
     if (seen.has(key)) dupes.push(i.id); else seen.set(key, i);
   }
-  if (dupes.length) findings.push({ severity: 'info', area: 'records', message: `${dupes.length} 条记录和同一空间里的另一条文字完全相同`, hint: '保留一条，其余 zhiwo forget', ids: dupes });
+  if (dupes.length) findings.push({ severity: 'info', area: 'records', message: `${dupes.length} 条记录和同一空间里的另一条文字完全相同`, hint: '运行 zhiwo compact --apply 去重，或保留一条后 zhiwo forget', ids: dupes });
+
+  // Stale or pending `now.md` working set.
+  const proposedNow = statePath(vault.root, 'now.proposed.md');
+  if (existsSync(proposedNow)) {
+    findings.push({ severity: 'info', area: 'records', message: '有一份待应用的 now.md 工作集草案', hint: 'zhiwo now 查看原文件，zhiwo now --apply 应用草案' });
+  } else {
+    const recentSince = new Date(now.getTime() - 14 * DAY).toISOString();
+    const hasRecentActive = live.some((i) => i.status === 'active' && !i.heldFor && i.updated >= recentSince);
+    if (hasRecentActive) {
+      const nowPath = join(vault.root, 'now.md');
+      const nowBody = vault.readDoc('now').replace(/^#.*$/gm, '').trim();
+      let nowAgeOk = true;
+      try { nowAgeOk = statSync(nowPath).mtimeMs >= now.getTime() - 14 * DAY; } catch { nowAgeOk = false; }
+      if (!nowBody || !nowAgeOk) {
+        findings.push({ severity: 'info', area: 'records', message: 'now.md 已超过 14 天未更新或还是空的，但近期有新的活跃记录', hint: 'zhiwo now --propose 生成工作集更新草案' });
+      }
+    }
+  }
 
   // ---------------------------------------------------------------- links
   const broken: string[] = [];

@@ -67,6 +67,13 @@ export function resolvePermissions(name: string, cfg: ClientConfig): { trust: Tr
   return { trust, can };
 }
 
+/** Whether `client` was explicitly granted immediate `delete` permission (CLI or explicit `permissions: ['delete']`). */
+export function hasExplicitDelete(name: string, cfg: ClientConfig): boolean {
+  const { trust, can } = resolvePermissions(name, cfg);
+  if (trust !== 'trusted' || !can.delete) return false;
+  return name === 'cli' || (Array.isArray(cfg.permissions) && cfg.permissions.includes('delete'));
+}
+
 /** Permissions of a policy. Policies built by hand (tests, embedders) without `can` follow `write`. */
 export function permissionsOf(policy: ClientPolicy): Permissions {
   if (policy.can) return policy.can;

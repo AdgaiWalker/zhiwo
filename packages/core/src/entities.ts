@@ -103,13 +103,20 @@ export class EntityStore {
   }
 }
 
-/** Does `text` mention one of these names? Latin names match as whole words. */
+const CJK_CHAR = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+const NON_CJK = String.raw`[^\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]`;
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Does `text` mention one of these names? Latin names match as whole words; 1-char CJK requires boundary or honorific. */
 export function mentions(text: string, names: string[]): boolean {
   const lower = text.toLowerCase();
   return names.some((n) => {
-    const x = n.toLowerCase();
+    const x = n.trim().toLowerCase();
     if (!x) return false;
-    if (/^[a-z0-9 ._-]+$/.test(x)) return new RegExp(`(^|[^a-z0-9])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`).test(lower);
+    if (/^[a-z0-9 ._-]+$/.test(x)) return new RegExp(`(^|[^a-z0-9_])${escRe(x)}($|[^a-z0-9_])`).test(lower);
+    if ([...x].length === 1 && CJK_CHAR.test(x)) {
+      return new RegExp(`(?:[小老阿]${escRe(x)}|(?:^|${NON_CJK})${escRe(x)}(?:$|${NON_CJK}))`).test(lower);
+    }
     return lower.includes(x);
   });
 }
@@ -118,8 +125,15 @@ export function mentions(text: string, names: string[]): boolean {
 export function entityPage(
   vault: Vault, policy: ClientPolicy, entity: Entity, opts: { receipt?: boolean; budgetTokens?: number; tool?: string } = {},
 ): Delivery & { text: string } {
-  const names = [entity.name, ...entity.aliases];
-  const hits: Hit[] = vault.list(servedFilter(policy, { limit: 100_000 }))
+  const names = [entity.name, ...entity.aliases].map((n) => n.trim()).filter(Boolean);
+  const filter = servedFilter(policy, { limit: 500 });
+  const byId = new Map<string, Hit>();
+  for (const name of names) {
+    for (const h of vault.search(name, filter)) {
+      if (!byId.has(h.item.id)) byId.set(h.item.id, h);
+    }
+  }
+  const hits: Hit[] = [...byId.values()]
     .filter((h) => mentions(`${h.item.title}\n${h.item.body}`, names))
     .sort((a, b) => whenOf(a.item).localeCompare(whenOf(b.item)));
   const d = deliver(vault, policy, hits, {

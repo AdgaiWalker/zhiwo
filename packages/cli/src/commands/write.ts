@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BASES, FACETS, extract, importDrafts, isLlmConfigured, parseImport, defaultSpaceFor, embedderFromEnv, isBasis, isFacet, isKind, rememberSemantic, renderItem, resolveProject } from '@zhiwo/core';
+import {
+  BASES, FACETS, applyCompact, defaultSpaceFor, embedderFromEnv, extract, importDrafts,
+  isBasis, isFacet, isKind, isLlmConfigured, parseImport, planCompact, rememberSemantic,
+  renderItem, resolveProject,
+} from '@zhiwo/core';
 import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
 
 async function rememberCmd({ o, rest, home }: Ctx): Promise<void> {
@@ -140,6 +144,37 @@ function pinCmd({ o, rest, home }: Ctx): void {
   console.log(`已置顶 ${id} 到场合 ${scope}（共 ${next.length}/5 条）。`);
 }
 
+async function compactCmd({ o, home }: Ctx): Promise<void> {
+  const vault = openVault(home);
+  const plan = await planCompact(vault, { space: o.space, embedder: embedderFromEnv() });
+  if (!plan.duplicates.length && !plan.conflicts.length) {
+    console.log('资料库很整洁，没有发现可归并的重复记录或未解决的冲突。');
+    return;
+  }
+  const now = new Date();
+  if (plan.duplicates.length) {
+    console.log(`发现 ${plan.duplicates.length} 组重复记录：`);
+    for (const g of plan.duplicates) {
+      console.log(`  [${g.space} · ${g.facet} · ${g.reason} (${g.score})]`);
+      console.log(`    保留  ${renderItem(g.keep, { max: 120, now })}`);
+      for (const d of g.drop) console.log(`    归并  ${renderItem(d, { max: 120, now })}`);
+    }
+  }
+  if (plan.conflicts.length) {
+    console.log(`\n发现 ${plan.conflicts.length} 对待裁决冲突：`);
+    for (const p of plan.conflicts) {
+      console.log(`  较新  ${renderItem(p.newer, { max: 100, now })}`);
+      console.log(`  较旧  ${renderItem(p.older, { max: 100, now })}`);
+    }
+  }
+  if (!o.apply) {
+    console.log('\n预览，未写入。加 --apply 合并重复；加 --apply --resolve-conflicts 自动保留较新记录替代冲突旧记录（或运行 zhiwo inbox -i 逐条裁决）。');
+    return;
+  }
+  const res = applyCompact(vault, plan, { resolveConflicts: o['resolve-conflicts'] ? 'keep-newer' : 'none' });
+  console.log(`\n已合并 ${res.merged} 条重复记录，解决冲突 ${res.conflictsResolved} 对（旧记录标为 superseded，保留历史可 undo）。`);
+}
+
 export const commands: Record<string, Command> = {
   remember: rememberCmd,
   confirm: confirmCmd,
@@ -149,4 +184,5 @@ export const commands: Record<string, Command> = {
   import: importCmd,
   undo: undoCmd,
   pin: pinCmd,
+  compact: compactCmd,
 };

@@ -14,7 +14,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | 包 | 职责 | 公开接口 |
 | --- | --- | --- |
 | `@zhiwo/core` | 记录模型、资料库、检索、交付、抽取、导入、来源层 | `src/index.ts` 按名字列出的函数、常量、类，加上全部类型 |
-| `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth、接入 API、记录代理 | `createServer`、`serveStdio`、`startHttpServer`、`startProxy`、`AuthStore` |
+| `@zhiwo/server` | 把 core 暴露给 AI：MCP（stdio 和 HTTP）、OAuth、接入与同步 API、记录代理、本地管理控制台 | `createServer`、`serveStdio`、`startHttpServer`、`startUiServer`、`startProxy`、`AuthStore` |
 | `zhiwo`（cli） | 命令行；`connect` 改写各工具的配置 | 二进制 `zhiwo` |
 | `@zhiwo/dsh-plugin` | DeepSeek Harness 的原生插件；用 core 做脱敏和读采集设置，通过子进程调用 `zhiwo` | Cordis 插件入口 |
 
@@ -31,7 +31,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
 | 4 加工 | `extract` `pipeline` `time` `skills` | 抽取、流水线、回看、技能库 |
-| 5 用例 | `recall` `context-pack` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 一件完整的事；CLI 和 server 主要调用这一层 |
+| 5 用例 | `recall` `context-pack` `compact` `sync` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` | 一件完整的事；CLI 和 server 主要调用这一层 |
 
 `lib/` 是从前身项目移植来的模块，保持行为和测试不变，在调用处适配。
 
@@ -72,15 +72,17 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `sources/**` | 对话原文（已脱敏） | `sources` | 事实来源 |
 | `skills/` `entities/` | 技能、实体 | `skills` `entities` | 事实来源 |
 | `pages/` 和同步的导出文件 | 编译产物 | `entities`、`cli/remote` | 能 |
-| `.zhiwo/index.sqlite` | 全文索引 | `index-db`（经 `vault`） | 能 |
+| `.zhiwo/index.sqlite` | 记录与来源层全文索引（`items_fts` + `source_turns_fts`） | `index-db`（经 `vault` / `searchSources`） | 能 |
 | `.zhiwo/vectors.sqlite` | 向量缓存 | `semantic` | 能 |
-| `.zhiwo/history.sqlite` `activity.jsonl` | 修订历史、活动日志 | `history`（经 `vault`） | 不能（例外） |
-| `.zhiwo/receipts.jsonl` | 回执 | 写：`vault.receipt`；读：`time` | 不能（例外） |
+| `.zhiwo/history.sqlite` `activity.jsonl`（含 `.1` 归档） | 修订历史、滚动活动日志 | `history`（经 `vault`） | 不能（例外） |
+| `.zhiwo/receipts.jsonl`（含 `.1` 归档） | 滚动读取回执 | 写：`vault.receipt`；读：`time` | 不能（例外） |
 | `.zhiwo/auth.sqlite` | token、OAuth 客户端 | `server/auth` | 不能（例外） |
 | `.zhiwo/ops.sqlite` | 流水线进度 | `pipeline` | 能（重跑） |
 | `.zhiwo/queue/` `process.lock` | 采集队列、后台进程锁 | `capture`、`cli/ops` | 临时 |
-| `.zhiwo/config.json` | 客户端策略、信任、采集开关 | `config`（经 `vault` 加锁和记日志） | 用户配置 |
+| `.zhiwo/config.json` | 客户端策略、信任、采集开关、置顶与上下文包 | `config`（经 `vault` 加锁和记日志） | 用户配置 |
 | `.zhiwo/.env` | 模型配置 | `vault`（启动时载入环境） | 用户配置 |
+| `.zhiwo/now.proposed.md` `now.bak.md` | 工作集生成草案与覆盖前备份 | `context-pack` | 能 / 临时 |
+| `.zhiwo/sync.json` | 跨设备同步游标（按远端 URL） | `sync` | 进度（可删全量同步） |
 | `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
 | `.zhiwo/transcripts/dsh/` | dsh 插件暂存的对话，采集后删除 | 写：`dsh-plugin`；读和删：`capture`、`sources`（路径在 `layout.dshTranscriptsPath`） | 临时 |
 | `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
@@ -106,6 +108,8 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | 一种读取方式 | 在 core 第 5 层写一个用例函数，内部调用 `deliver()`；CLI 和 server 只调用它 |
 | 一条写入路径 | 走 `Vault.remember` / `extract`，不可信的调用方必须传 `heldFor` |
 | 一种对话导出格式 | `core/exports.ts` 里加解析函数 |
+| 交互向导与单键审阅 | `cli/interactive.ts`（`runOnboard` / `runInteractiveInbox`） |
+| 本地控制台接口 | `server/ui.ts`（仅回环 `127.0.0.1`，要求启动 token 与 CSRF 校验） |
 | 一个要接入的工具 | 先把名字加进 `core/tools.ts` 的 `LOCAL_TOOLS`，然后按编译器指出的三处补：`core/transcripts.ts` 的解析器和会话查找、`cli/connect.ts` 的配置写入。目录写进 `toolHome` |
 | `.zhiwo/` 下的一个新文件 | 先在上面的表里写清归属和能否重建，再写代码；路径用 `statePath(root, '文件名')` |
 

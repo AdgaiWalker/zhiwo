@@ -155,6 +155,29 @@ export class VectorCache {
     return new Float32Array(new Uint8Array(row.vec).buffer);
   }
 
+  /** Fetch cached vectors for many texts in bounded IN chunks, eliminating N+1 queries. */
+  getMany(embedderId: string, texts: string[]): Map<string, Float32Array> {
+    const out = new Map<string, Float32Array>();
+    const byKey = new Map<string, string[]>();
+    for (const t of texts) {
+      const key = hashOf(embedderId, t);
+      const list = byKey.get(key) ?? [];
+      if (!list.includes(t)) list.push(t);
+      byKey.set(key, list);
+    }
+    const keys = [...byKey.keys()];
+    for (let i = 0; i < keys.length; i += 400) {
+      const chunk = keys.slice(i, i + 400);
+      const rows = this.db.prepare(`SELECT key, vec FROM vectors WHERE key IN (${chunk.map(() => '?').join(',')})`)
+        .all(...chunk) as { key: string; vec: Uint8Array }[];
+      for (const r of rows) {
+        const vec = new Float32Array(new Uint8Array(r.vec).buffer);
+        for (const t of byKey.get(r.key) ?? []) out.set(t, vec);
+      }
+    }
+    return out;
+  }
+
   put(embedderId: string, text: string, vec: Float32Array): void {
     this.db.prepare('INSERT OR REPLACE INTO vectors (key, dim, vec) VALUES (?,?,?)')
       .run(hashOf(embedderId, text), vec.length, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength));
@@ -288,14 +311,20 @@ export async function hybridRecall(
   const cache = VectorCache.for(vault);
   try {
     const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => accepts(h) && embeddable(h.item));
-    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), 20)).pending;
+    const rawOnRead = process.env.ZHIWO_EMBED_ON_READ?.trim();
+    const parsedOnRead = rawOnRead ? Number.parseInt(rawOnRead, 10) : 10;
+    const maxOnRead = Number.isFinite(parsedOnRead) && parsedOnRead >= 0 ? parsedOnRead : 10;
+    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), maxOnRead)).pending;
     const [q] = memo?.queryVector ? [memo.queryVector] : await embedder.embed([query]);
     if (memo && q) memo.queryVector = q;
-    const scoreCandidates = (vec: Float32Array) => candidates
-      .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
-      .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
-      .map(({ h, v }) => ({ ...h, score: dot(vec, v) }))
-      .sort((a, b) => b.score - a.score);
+    const scoreCandidates = (vec: Float32Array) => {
+      const vecs = cache.getMany(embedder.id, candidates.map((h) => embedText(h.item)));
+      return candidates
+        .map((h) => ({ h, v: vecs.get(embedText(h.item)) }))
+        .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
+        .map(({ h, v }) => ({ ...h, score: dot(vec, v) }))
+        .sort((a, b) => b.score - a.score);
+    };
     let scored: Hit[];
     if (cache.indexed) {
       // Nearest neighbours inside SQLite, then only those this filter allows.

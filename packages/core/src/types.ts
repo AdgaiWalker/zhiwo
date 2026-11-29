@@ -118,6 +118,8 @@ export interface ClientPolicy {
   trust?: 'trusted' | 'untrusted';
   /** Resolved permissions; see guard.ts. Absent on hand-built policies, which follow `write`. */
   can?: { read: boolean; propose: boolean; write: boolean; delete: boolean };
+  /** True only when immediate delete was explicitly granted (CLI or explicit `permissions: ['delete']`). */
+  explicitDelete?: boolean;
 }
 
 const oneOf = <T extends string>(list: readonly T[]) => (v: unknown): v is T => (

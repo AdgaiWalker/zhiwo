@@ -1,7 +1,12 @@
 import { resolve } from 'node:path';
-import { compileContext, compileMe, compileSessionOrPack, confidence, parseAsOf, policyCovers, recall, embedderFromEnv, recallAsOf, timeline, whenOf, renderItem, resolveProject, sanitizeQuery, standing, type Item } from '@zhiwo/core';
+import {
+  applyProposedNow, compileContext, compileMe, compileSessionOrPack, confidence,
+  embedderFromEnv, parseAsOf, policyCovers, proposeNow, recall, recallAsOf,
+  renderItem, resolveProject, sanitizeQuery, standing, timeline, whenOf, type Item,
+} from '@zhiwo/core';
 import { historyCommand, logCommand, readsCommand } from '../ops.js';
 import { fail, openVault, print, type Command, type Ctx } from '../command.js';
+import { createStdIO, runInteractiveInbox } from '../interactive.js';
 
 function contextCmd({ o, home, client }: Ctx): void {
   const vault = openVault(home);
@@ -21,8 +26,21 @@ function meCmd({ o, home, client }: Ctx): void {
   process.stdout.write(`${compileMe(vault, vault.policy(client), { context: o.context, receipt: false }).text}\n`);
 }
 
-function nowCmd({ o, home, client }: Ctx): void {
+async function nowCmd({ o, home, client }: Ctx): Promise<void> {
   const vault = openVault(home);
+  if (o.propose) {
+    const days = o.days ? Number(o.days) : undefined;
+    if (o.days !== undefined && (!Number.isInteger(days) || days! <= 0)) fail('--days 需要正整数');
+    const p = await proposeNow(vault, { days });
+    console.log(p.text);
+    console.error(`\n已生成草案 ${p.file}（基于 ${p.basedOn} 条记录${p.usedLlm ? '，经 LLM 归纳' : ''}）。确认后运行 zhiwo now --apply。`);
+    return;
+  }
+  if (o.apply) {
+    const applied = applyProposedNow(vault);
+    console.log(`已应用草案到 ${applied.path}${applied.backup ? `（原文件已备份至 ${applied.backup}）` : ''}。`);
+    return;
+  }
   process.stdout.write(`${compileContext(vault, vault.policy(client), { cwd: resolve(o.cwd ?? process.cwd()), context: o.context, receipt: false }).text}\n`);
 }
 
@@ -99,18 +117,24 @@ function showCmd({ rest, home }: Ctx): void {
   }
 }
 
-function inboxCmd({ home }: Ctx): void {
-  const box = openVault(home).inbox();
+async function inboxCmd({ o, home }: Ctx): Promise<void> {
+  const vault = openVault(home);
+  if (o.interactive) {
+    const stdio = createStdIO();
+    try { await runInteractiveInbox(vault, stdio.io); } finally { stdio.close(); }
+    return;
+  }
+  const box = vault.inbox();
   const now = new Date();
-  const print = (title: string, items: Item[], hint: string) => {
+  const printList = (title: string, items: Item[], hint: string) => {
     if (!items.length) return;
     console.log(`\n${title}（${items.length}）  ${hint}`);
     for (const i of items) console.log(`  ${renderItem(i, { max: 120, now })}  [${i.space} · ${i.facet}]`);
   };
-  print('待放行', box.held, '由不受信任的客户端写入，或内容像指令。确认无误：zhiwo confirm <id>；否则：zhiwo forget <id>');
-  print('假设', box.hypotheses, '对的话：zhiwo confirm <id>；不对：zhiwo retract <id>');
-  print('冲突', box.conflicts, '用 zhiwo show <id> 看冲突对象，确认对的那条，撤回错的那条');
-  print('待复核', box.review, '它依据的记录被替代或撤回了');
+  printList('待放行', box.held, '由不受信任的客户端写入，或内容像指令。确认无误：zhiwo confirm <id>；否则：zhiwo forget <id>');
+  printList('假设', box.hypotheses, '对的话：zhiwo confirm <id>；不对：zhiwo retract <id>');
+  printList('冲突', box.conflicts, '用 zhiwo show <id> 看冲突对象，确认对的那条，撤回错的那条');
+  printList('待复核', box.review, '它依据的记录被替代或撤回了');
   if (!box.held.length && !box.hypotheses.length && !box.conflicts.length && !box.review.length) console.log('没有待处理的内容。');
 }
 

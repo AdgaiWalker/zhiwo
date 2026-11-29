@@ -162,16 +162,28 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
 
   server.registerTool('forget', {
     title: 'Forget or retract a record',
-    description: '让一条记录不再被使用（文件保留，可恢复）。用户要求忘掉时用默认方式；用户说这条是错的，设 wrong=true（标记为已撤回，并把依赖它的记录标为待复核）。',
+    description: '让一条记录不再被使用（文件保留，可恢复）。用户要求忘掉时用默认方式；用户说这条是错的，设 wrong=true。对用户手写、已确认或过往会话留下的记录，通过标为待复核交由用户在收件箱确认删除。',
     inputSchema: { id: z.string().min(1), wrong: z.boolean().optional().describe('这条记录是错的') },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ id, wrong }) => {
     if (!can.delete) return deny('forget', `客户端 ${client} 不能删除或撤回记录。请让用户运行 zhiwo ${wrong ? 'retract' : 'forget'} ${id}。`);
     const found = vault.get(id);
     if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
-    if (wrong) vault.retract(id); else vault.forget(id);
+    const cwdNow = await resolveActiveCwd();
+    const sessionRef = currentSessionRef(cwdNow);
+    const sameSessionUnconfirmed = found.item.source === `agent:${client}`
+      && !found.item.confirmedAt
+      && found.item.evidence.length > 0
+      && found.item.evidence.every((e) => e.ref === sessionRef);
+    if (policy.explicitDelete || sameSessionUnconfirmed) {
+      if (wrong) vault.retract(id); else vault.forget(id);
+      vault.receipt({ client, tool: 'forget', ids: [id] });
+      return text(`${wrong ? '已撤回' : '已忘记'} ${id}：${found.item.title}`);
+    }
+    const reason = `agent:${client} 提议${wrong ? '撤回' : '忘记'}`;
+    vault.flag(id, reason);
     vault.receipt({ client, tool: 'forget', ids: [id] });
-    return text(`${wrong ? '已撤回' : '已忘记'} ${id}：${found.item.title}`);
+    return text(`已把 ${id}（${found.item.title}）标为待复核，需要用户本人用 zhiwo ${wrong ? 'retract' : 'forget'} ${id} 或在 zhiwo inbox 里确认后才会移除。`);
   });
 
   server.registerTool('checkpoint', {

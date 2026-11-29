@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { atomicWrite } from './fsutil.js';
-import { resolvePermissions, type ClientConfig } from './guard.js';
+import { hasExplicitDelete, resolvePermissions, type ClientConfig } from './guard.js';
 import type { ClientPolicy } from './types.js';
 import { STATE_DIR, statePath } from './layout.js';
 
@@ -95,6 +95,7 @@ export function policyFor(cfg: VaultConfig, client: string): ClientPolicy {
     write: can.propose || can.write,
     trust,
     can,
+    ...(hasExplicitDelete(client, merged) ? { explicitDelete: true } : {}),
   };
 }
 

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from '@zhiwo/core';
 
 /**
@@ -12,6 +13,10 @@ import { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from '@zhiwo/core';
 /** What `zhiwo connect` can set up: every local tool (the list lives in core). */
 export const TARGETS = LOCAL_TOOLS;
 export type Target = (typeof TARGETS)[number];
+
+export function resolveDshPluginPath(): string {
+  try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }
+}
 
 export interface Launch {
   /** Absolute node binary. */

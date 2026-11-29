@@ -89,6 +89,20 @@ export class LockBusyError extends Error {
 
 const held = new Map<string, number>();
 
+function acquireLock(path: string, waitMs?: number): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const deadline = Date.now() + (waitMs ?? WAIT_MS);
+  let wait = 2;
+  for (;;) {
+    if (tryCreate(path)) return;
+    if (stale(path, MAX_LIVE_MS)) { rmSync(path, { force: true }); continue; }
+    if (waitMs === 0) throw new LockBusyError(path);
+    if (Date.now() > deadline) throw new Error(`Zhiwo vault is locked by another process (${path}). If nothing is running, delete that file.`);
+    sleep(wait);
+    wait = Math.min(wait * 2, 50);
+  }
+}
+
 /**
  * Run `fn` holding the lock at `path`. Re-entrant within a process.
  * `waitMs: 0` fails fast with LockBusyError instead of waiting.
@@ -99,22 +113,25 @@ export function withFileLock<T>(path: string, fn: () => T, opts: { waitMs?: numb
     held.set(path, depth + 1);
     try { return fn(); } finally { held.set(path, depth); }
   }
-  mkdirSync(dirname(path), { recursive: true });
-  const deadline = Date.now() + (opts.waitMs ?? WAIT_MS);
-  let wait = 2;
-  for (;;) {
-    if (tryCreate(path)) break;
-    if (stale(path, MAX_LIVE_MS)) { rmSync(path, { force: true }); continue; }
-    if (opts.waitMs === 0) throw new LockBusyError(path);
-    if (Date.now() > deadline) throw new Error(`Zhiwo vault is locked by another process (${path}). If nothing is running, delete that file.`);
-    sleep(wait);
-    wait = Math.min(wait * 2, 50);
-  }
+  acquireLock(path, opts.waitMs);
   held.set(path, 1);
   try {
     return fn();
   } finally {
-    held.delete(path);
-    rmSync(path, { force: true });
+    if (held.delete(path)) rmSync(path, { force: true });
   }
+}
+
+/**
+ * Briefly release the outermost held lock during long batches so queued foreground
+ * writers can step in, then re-acquire it and refresh in-flight state.
+ */
+export function yieldLock(path: string, beforeRelease: () => void, afterAcquire: () => void): void {
+  if (held.get(path) !== 1) return;
+  beforeRelease();
+  if (held.delete(path)) rmSync(path, { force: true });
+  sleep(2);
+  acquireLock(path);
+  held.set(path, 1);
+  afterAcquire();
 }

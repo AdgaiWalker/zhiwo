@@ -40,7 +40,10 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
 - **Writes are held, not trusted.** An active record is injected into every later session, so the write path
   is the injection boundary. Untrusted clients (the default for everything but the built-in local tools:
   `cli`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `antigravity`, `dsh` — `LOCAL_TOOLS` in `core/tools.ts` plus the CLI) only
-  ever produce held hypotheses, cannot supersede, confirm or delete, and their evidence cannot promote. Text
+  ever produce held hypotheses, cannot supersede, confirm or delete, and their evidence cannot promote.
+  Even trusted MCP clients without explicit `permissions: ['delete']` can only remove their own unconfirmed
+  same-session records directly via `forget`; existing, user-owned, or cross-session records are flagged as
+  `needsReview` into `zhiwo inbox` for human confirmation. Text
   not typed by the user is scanned (`guard.ts`) and held on a hit whichever client wrote it. Only
   `vault.confirm` — reachable from the CLI, never from an untrusted MCP client — releases a held record. Any
   new write path must pass `heldFor` for untrusted callers and must not set `scan: false`.
@@ -84,11 +87,11 @@ adding a file. In short:
 - `packages/core/src/lib` — modules ported from Rememly with their tests. Keep their behaviour and tests
   intact; adapt at the call site.
 - `packages/server` — `mcp.ts` (builds the server and the per-session context), `tools/*.ts` (the MCP tools, by
-  group), `http.ts` (Streamable HTTP, ingest/context API), `oauth.ts` (the OAuth 2.1 endpoints), `auth.ts`
-  (tokens), `proxy.ts` (logging proxy). `index.ts` only re-exports.
+  group), `http.ts` (Streamable HTTP, ingest/context/sync API), `oauth.ts` (the OAuth 2.1 endpoints), `auth.ts`
+  (tokens), `proxy.ts` (logging proxy), `ui.ts` (loopback-only local management dashboard). `index.ts` only re-exports.
 - `packages/cli` — `bin.ts` parses flags and dispatches; commands live in `src/commands/*.ts` and register
   themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
-  command bodies; `connect.ts` rewrites other tools' configs.
+  command bodies; `interactive.ts` holds `runOnboard` and `runInteractiveInbox`; `connect.ts` rewrites other tools' configs.
 - `packages/dsh-plugin` — DeepSeek Harness (`dsh`) Cordis plugin for turn-1/async context injection and
   per-turn capture. From `@zhiwo/core` it takes redaction, the capture switches (it reads `config.json` through
   `captureConfigAt` on every turn) and the paths of its files; it talks to `zhiwo` as a subprocess.

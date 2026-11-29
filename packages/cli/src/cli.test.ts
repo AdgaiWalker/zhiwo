@@ -656,3 +656,75 @@ describe('remote clients', () => {
     expect(run(['sources', 'list'])).toContain('仅本地模型');
   });
 });
+
+describe('governance, onboarding, compact & sync', () => {
+  it('proposes/applies now.md, compacts duplicates, triages inbox -i, onboards, and syncs via CLI', async () => {
+    const govVault = join(tmp, 'gov-vault');
+    const syncVault = join(tmp, 'sync-remote');
+    const runGov = (args: string[], input?: string) => execFileSync(process.execPath, [BIN, ...args, '--home', govVault], {
+      encoding: 'utf8', input, env: { ...process.env, HOME: home }, cwd: tmp,
+    });
+    runGov(['init']);
+    execFileSync(process.execPath, [BIN, 'init', '--home', syncVault], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+
+    // 1. now --propose & --apply (preserve <!-- private --> in now.md)
+    writeFileSync(join(govVault, 'now.md'), '# 当下\n\n<!-- private -->\n个人隐私工作备忘\n<!-- /private -->\n');
+    runGov(['remember', '本月重心是优化 Zhiwo 检索', '--facet', 'decision', '--space', 'work']);
+    expect(runGov(['now', '--propose'])).toContain('优化 Zhiwo 检索');
+    expect(runGov(['now', '--apply'])).toContain('已应用草案');
+    expect(readFileSync(join(govVault, 'now.md'), 'utf8')).toContain('个人隐私工作备忘');
+    expect(readFileSync(join(govVault, 'now.md'), 'utf8')).toContain('优化 Zhiwo 检索');
+
+    // 2. compact --apply
+    runGov(['remember', '统一使用 pnpm Workspace', '--facet', 'convention', '--space', 'work']);
+    runGov(['remember', '统一使用 pnpm workspace!', '--facet', 'convention', '--space', 'work']);
+    expect(runGov(['compact'])).toContain('发现 1 组重复记录');
+    expect(runGov(['compact', '--apply'])).toContain('已合并 1 条重复记录');
+
+    // 3. inbox -i with piped decision ('c' confirms hypothesis)
+    const hyp = runGov(['remember', '喜欢周五做代码清理', '--facet', 'behavior', '--basis', 'observed']);
+    const hypId = /(\d{8}-[0-9a-f]{8})/.exec(hyp)![1]!;
+    expect(runGov(['inbox', '-i'], 'c\nq\n')).toContain('已确认');
+    expect(runGov(['show', hypId])).toContain('active');
+    expect(runGov(['recall', '代码清理'])).toContain('周五做代码清理');
+
+    // 4. onboard interactive & non-interactive on fresh home
+    const obVault = join(tmp, 'onboard-vault');
+    const obOut = execFileSync(process.execPath, [BIN, 'onboard', '--home', obVault], {
+      encoding: 'utf8', input: '阿青\nTypeScript 基础设施\n先给结论\n\n\n', env: { ...process.env, HOME: home }, cwd: tmp,
+    });
+    expect(obOut).toContain('已写入 me.md');
+    expect(readFileSync(join(obVault, 'me.md'), 'utf8')).toContain('阿青');
+    expect(execFileSync(process.execPath, [BIN, 'onboard', '--non-interactive', '--home', obVault], {
+      encoding: 'utf8', env: { ...process.env, HOME: home }, cwd: tmp,
+    })).toContain('预览准备就绪');
+
+    // 5. zhiwo sync against live zhiwo serve
+    execFileSync(process.execPath, [BIN, 'trust', 'sync-cli', 'trusted', '--home', syncVault], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const tokOut = execFileSync(process.execPath, [BIN, 'token', 'create', 'sync-cli', '--home', syncVault], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const token = /zwp_[A-Za-z0-9_-]+/.exec(tokOut)![0]!;
+    const { spawn } = await import('node:child_process');
+    const srv = spawn(process.execPath, [BIN, 'serve', '--port', '0', '--home', syncVault], {
+      env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        srv.stdout!.on('data', (d: Buffer) => {
+          buf += d.toString();
+          const m = /HTTP 服务：(http:\/\/\S+)/.exec(buf);
+          if (m) resolve(m[1]!);
+        });
+        srv.once('exit', (c) => reject(new Error(`serve exited ${c}: ${buf}`)));
+      });
+      const synced = runGov(['sync', url, '--token', token]);
+      expect(synced).toContain('同步完成');
+      expect(execFileSync(process.execPath, [BIN, 'recall', '代码清理', '--home', syncVault], {
+        encoding: 'utf8', env: { ...process.env, HOME: home },
+      })).toContain('周五做代码清理');
+    } finally {
+      srv.kill('SIGINT');
+      await new Promise((r) => srv.once('exit', r));
+    }
+  }, 30_000);
+});

@@ -12,7 +12,11 @@ export { compileContext, compileMe, compileSession } from './compile.js';
 export type * from './compile.js';
 export { captureConfigAt, captureOffByEnv } from './config.js';
 export type * from './config.js';
-export { compileSessionOrPack, compileTaskPack } from './context-pack.js';
+export { applyCompact, planCompact } from './compact.js';
+export type * from './compact.js';
+export {
+  applyProposedNow, compileSessionOrPack, compileTaskPack, proposeNow, readProposedNow,
+} from './context-pack.js';
 export type * from './context-pack.js';
 export { DATA_NOTICE, canServe, deliver, policyCovers, policyCoversSpace, renderItem } from './delivery.js';
 export type * from './delivery.js';
@@ -57,6 +61,8 @@ export type * from './skills.js';
 export type * from './sources.js';
 export { openDatabase } from './sqlite.js';
 export type * from './sqlite.js';
+export { applySyncBundle, collectSyncBundle, syncWithRemote } from './sync.js';
+export type * from './sync.js';
 export { READ_TOOLS, parseAsOf, readReceipts, readsByClient, recallAsOf, searchSources, timeline, whenOf } from './time.js';
 export type * from './time.js';
 export { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from './tools.js';

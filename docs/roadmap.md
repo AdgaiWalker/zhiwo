@@ -21,6 +21,7 @@
 | 导入和内化；接入补全 | Gemini（Takeout 活动记录，按 30 分钟间隔切成对话）导入；`zhiwo internalize`：不用 LLM 的分拣打分、预算内挑选、按对话时间给记录定日期、旧说法作为历史版本而不覆盖新的、重复出现加依据、跨对话归纳特征（≥3 段对话且 ≥2 个月才成立）；`zhiwo watch` 自动导入导出包；Gemini CLI 的会话采集钩子（AfterAgent / PreCompress / SessionEnd）和会话文件解析，回填也支持；工具的只读 / 删除标注、`offline_access`、`checkpoint` 的 `conversation_id` 和重复调用去重、读取时提醒交回对话、技能模板里的每日提交 | 自动化测试（用脚本化的模型回复）。**没有用真实的模型跑过归纳**（本机没配 LLM）；**Gemini Takeout 和 Gemini CLI 会话文件都没有官方格式说明**，按 Takeout「我的活动」JSON 和社区记录的会话文件写成，没拿真实文件核对 |
 | 第二、三步的一批（E9、B5、W5、C1、C2、C4、C6、A8、Muse 导入） | DeepSeek Harness 原生插件（`@zhiwo/dsh-plugin` + `zhiwo connect dsh`）；`SOUL.md` 和导出自动同步；日志代理 `zhiwo proxy`；技能库（AI 写的只是提议）；实体与页面、recall 的实体邻居；语言风格卡和原句样本（选中才给 AI）；`zhiwo doctor`；sqlite-vec 近邻查询（可选依赖）；Meta Muse 等无格式说明导出的按结构导入 | 自动化测试，包括用假的 dsh 事件总线测插件、用假的上游 API 测代理（含流式）、sqlite-vec 与 JS 两条路径结果对比。**没在真实的 DeepSeek Harness 里跑过插件**；Muse 导出格式没有公开说明也没样例；C3 归纳仍没用真实模型跑过 |
 | 记忆与隐私能力补齐（C5 / M8、F8、C3 按实体归纳、`glossary.md`、`write_like_me`、D1–D7 治理决定） | L5 上下文包（`compilePack` / `compileTaskPack`）、工作集三层模板（`now.md`）与 `zhiwo pin` 置顶（最多 5 条）；个人词汇表 `glossary.md` / `zhiwo glossary`；MCP prompt `write_like_me`；每份来源的云端处理逐项同意（`--local-only` / `zhiwo sources local-only\|allow-cloud`，未配本地 `ZHIWO_LLM_BASE_URL` 时跳过云端抽取与云端嵌入，仅保留本人引句）；按实体归纳特征 `consolidateEntities` / `zhiwo entity consolidate`（`person` 类仅归纳与用户的关系）；D1–D7 治理决定落地（删 `lib/serving.ts`、`ZHIWO_GUARD_*`、`/v1/ingest` 统一归一化与截空、损坏 `config.json` 报错停下） | 自动化测试全部通过（含架构规则守护、MCP/CLI 端到端与 1 万条基准）。**尚未对本地/真实多厂商模型跑归纳调优** |
+| 记忆新陈代谢、治理体验与跨端同步补全 | `now.md` 半自动新陈代谢（`zhiwo now --propose` / `--apply`，保留私有块与备份）；同义去重与冲突配对归并（`zhiwo compact`、`mergeDuplicate` / `resolveConflictPair`）；交互式冷启动向导（`zhiwo onboard`）与单键收件箱（`zhiwo inbox -i`）；本地仅回环控制台（`zhiwo ui`）；`zhiwo sync` 跨设备 HTTP 增量同步（`/v1/sync/pull`、`/v1/sync/push`，排除 `vault` 与 `local-only`）；`recall --as-of` 从 `history.sqlite` 还原历史正文与修订号；`extract.ts` 多点分段探测上下文；`compileSession` 统一支持 `pin` 且 `compilePack` 显式截断提示；MCP `forget` 防越权静默删改（非同会话新建即进收件箱待复核）；`sources/` 懒更新 SQLite FTS5 索引、`entityPage` 走全文索引与单字中文词边界、向量批量读取与 `ZHIWO_EMBED_ON_READ` 上限、`batch` 写锁让渡与 JSONL 按大小轮换 | 自动化单元测试、HTTP/UI 安全测试、CLI 端到端测试及 1 万条基准全部通过 |
 
 ## 接下来（按顺序）
 
@@ -69,18 +70,12 @@ C1、C2、C3（跨对话 + 按实体归纳）、C4、C6、`glossary.md`、`write
 
 ## 已知的不足
 
-- **官方导出的导入没用真实导出包验证过。** 两家都没有公开格式说明，解析器按社区记录的格式和已知变体写成；Grok、Gemini 的导出还不支持。
-- **「那时候」查的是记录现在的文字。** 那天之后的手动修改不会倒回去；要看当时的文字用 `zhiwo history`。
-
+- **官方导出的导入没用真实导出包验证过。** 两家都没有公开格式说明，解析器按社区记录的格式和已知变体写成；Grok 导出还不支持。
 - **会话采集只在真实的 Claude Code 里跑过一次，且没装进你自己的配置。** 用 `claude -p` 加临时 `--settings` 验证了采集 → 抽取 → 下次注入的全流程；Codex 没在真实工具里跑过，它的钩子是否带会话文件路径没核实（不带时按会话 id 去找）。
 - **会话原文没加密。** 脱敏只认得出格式明显的密钥和个人信息，随口说出的密码认不出来。来源层默认不进 git。
 - **自动抽取不设 token 上限。** 每次会话结束都会调用 LLM；需要时用 `zhiwo process --max-tokens`。
-- **长时间批量写入期间，其他进程的写入会等待**，最多 15 秒后报错（读取不受影响）。
-
-
-- **写入的内容检查基于规则。** 只认高风险的几种写法；换一种说法的恶意内容、看似正常的错误事实拦不住。受信任的客户端读了不可信内容后仍可能被诱导写入。手动编辑的文件不检查。
-- **会话注入取的是每个维度可信度最高、其次最新的 8 条。** 记录多了以后基本等于「最近写入的」（见 C5）。
-- **本地 stdio 下「一次对话」按进程算**；HTTP 服务里按 MCP 会话算。
+- **长时间批量写入会每隔约 1 秒短暂让出一次写锁**，并发前台写入只需等待不到 1 秒即可切入（超出 15 秒才报错，读取不受影响）。
+- **写入的内容检查基于规则。** 只认高风险的几种写法；换一种说法的恶意内容、看似正常的错误事实拦不住。受信任的本机客户端仍禁止静默 `forget`/`retract` 你的既有记录，但写入看似正常的新内容仍需用户留意 `inbox` 或回执。手动编辑的文件不检查。
 - **远程接入没有在任何真实客户端上验证。** 各家的要求按官方文档实现（claude.ai 的回调地址是社区记录的），只用 MCP 官方 SDK 的客户端测过。
 - **HTTP 服务是单用户的。** 批准码就是唯一的门槛：泄露了，别人就能授权自己的客户端（写入仍要你确认）。用完可以 `zhiwo token revoke` 或删掉 `.zhiwo/auth.sqlite`。
 

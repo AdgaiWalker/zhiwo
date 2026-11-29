@@ -52,6 +52,12 @@ npm link -w packages/cli        # 或者用 node packages/cli/dist/bin.js 代替
 zhiwo init                      # 创建 ~/zhiwo（可用 --home 或 ZHIWO_HOME 改位置）
 ```
 
+或者直接跑交互式冷启动向导（自动建库、引导写核心档案、接入工具并预览可回填会话）：
+
+```bash
+zhiwo onboard                   # 或加 --non-interactive 只检查不提问
+```
+
 按需编辑 `~/zhiwo/me.md`（自我介绍）、`~/zhiwo/now.md`（当下工作集）和 `~/zhiwo/glossary.md`（个人词汇表），然后：
 
 ```bash
@@ -86,23 +92,27 @@ zhiwo show <id>                # 依据、可信度、状态、替代关系
 zhiwo reindex                  # 从 Markdown 重建全文索引
 ```
 
-### 上下文预览与置顶
+### 上下文预览、工作集与置顶
 
 ```bash
 zhiwo me                       # 预览 me.md
 zhiwo now                      # 预览 now.md（稳定背景 / 进行中 / 最近变化）
+zhiwo now --propose            # 根据近期活跃记录生成 .zhiwo/now.proposed.md 工作集草案
+zhiwo now --apply              # 备份原 now.md（保留 <!-- private --> 私有块）并应用草案
 zhiwo glossary                 # 预览个人词汇表 glossary.md
 zhiwo context [--pack --context coding] [--task "quasar"] [--budget 1600]
                                # 预览会话注入或 L5 上下文包（--pack / --task）
-zhiwo pin <id> [--context coding]  # 置顶记录到 L5 上下文包（每场合最多 5 条）
+zhiwo pin <id> [--context coding]  # 置顶记录（无论是否开 --pack 都优先交付，每场合最多 5 条）
 zhiwo pin on                   # 开启默认以 L5 上下文包注入会话开始钩子
 zhiwo pin list                 # 查看已置顶的记录
 ```
 
-### 待处理、历史与诊断
+### 待处理、去重、历史与控制台
 
 ```bash
-zhiwo inbox                    # 待你处理：待放行、假设、冲突、待复核（含义见 docs/reference.md）
+zhiwo inbox [-i]               # 查看待放行、假设、冲突、待复核；加 -i 进入单键交互审阅
+zhiwo ui [--port 8789]         # 启动仅限本机 127.0.0.1 访问的网页控制台（收件箱、去重、回执、修订）
+zhiwo compact [--apply]        # 聚合同义/重复记录与待裁决冲突对；--apply 合并保留历史
 zhiwo confirm <id>             # 确认是对的，或放行被扣住的记录
 zhiwo retract <id>             # 标为错的（依赖它的记录会标为待复核）
 zhiwo forget <id> [--hard]     # 软删除；加 --hard 删除文件
@@ -110,6 +120,7 @@ zhiwo history <id>             # 查看一条记录的所有修订版本
 zhiwo undo <id> [--to 版本]    # 回到某一版（也能恢复 --hard 删除的文件）
 zhiwo reads                    # 各个 AI 实际读过哪些记录（含版本号）
 zhiwo timeline 包管理器        # 一个主题随时间怎么变化的
+zhiwo recall 包管理器 --as-of 2026-03-01   # 还原那天成立的记录与历史文字
 zhiwo log --security           # 查看被扣住的写入、被拒绝的操作、信任等级变更
 zhiwo doctor [--fix]           # 健康检查：积压、冲突、断链、失败队列、模型与配置
 ```
@@ -210,21 +221,23 @@ zhiwo import chatgpt-memory.txt --from chatgpt                          # 或 cl
 
 1. **客户端信任等级**：默认仅命令行 `cli` 及本机接入的 `claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity`、`dsh` 为 `trusted`（受信任写入按依据生效）；其他所有客户端与网页端默认为 `untrusted`——写入一律先扣住（`held_for`），不能删除、不能替代旧记录、不能替用户确认，追加的依据也不会促成假设升级。
 2. **指令注入扫描**：所有非本人手输的内容（AI 写入、对话抽取、导入记忆、技能说明及 `reinforce` 引句）都会检查高风险指令写法：外发 URL、窃取密钥/密码、执行命令、绕过规则、隐瞒用户、不可见字符与可疑长编码。命中即扣住。
-3. **技能审批门禁**：技能是给 AI 直接执行的步骤，AI 通过 `save_skill` 写入的任何技能一律留在 `skills/.proposed/`，必须由你在命令行执行 `zhiwo skill approve <名称>` 后才能被检索和加载，不受客户端信任等级影响。
+3. **技能审批与 MCP 删改保护**：技能是给 AI 直接执行的步骤，AI 通过 `save_skill` 写入的任何技能一律留在 `skills/.proposed/`，必须由你在命令行执行 `zhiwo skill approve <名称>` 后才能被检索和加载；同时通过 MCP 接入的本机助手调用 `forget` 删除你亲手写下、已确认或过往会话的记录时，会被自动降级为「标为待复核」交由你在收件箱确认，防止读到不可信网页或仓库后被诱导删改已有约束。
 
 ```bash
-zhiwo inbox                          # 查看待放行、假设、冲突、待复核
+zhiwo inbox [-i]                     # 查看或单键交互处理待放行、假设、冲突、待复核
 zhiwo trust                          # 查看各客户端的信任等级和权限范围
 zhiwo trust <客户端> trusted         # 仅对本机可控、不乱读外部不可信内容的工具提升信任
 zhiwo scan [--hold]                  # 扫描已生效记录中的疑似指令写法
 ```
 
-局限：规则扫描只拦截已知高风险写法，换一种表达的恶意内容或看似正常的虚假事实（如篡改账号信息）仍可能绕过；受信任的本机客户端在阅读陌生仓库或网页后仍可能被间接诱导写入；你手动编辑的文件不作检查。
+局限：规则扫描只拦截已知高风险写法，换一种表达的恶意内容或看似正常的虚假事实（如篡改账号信息）仍可能绕过；受信任的本机客户端在阅读陌生仓库或网页后仍可能被间接诱导新增看似正常的记录；你手动编辑的文件不作检查。
 
-## 网页端、日志代理与个人 agent
+## 网页端、多端同步、日志代理与个人 agent
 
 ```bash
-zhiwo serve --public-url https://<你的隧道地址>   # 远程 MCP + OAuth 2.1 + HTTP API
+zhiwo serve --public-url https://<你的隧道地址>   # 远程 MCP + OAuth 2.1 + HTTP/Sync API
+zhiwo sync https://<你的服务器地址> [--include-sources]
+                                                 # 多设备增量同步非 vault 记录与历史
 zhiwo connect --remote                           # 打印 claude.ai / ChatGPT / Gemini / Grok / agent 接入步骤
 zhiwo token create <客户端名>                    # 为个人 agent 或脚本签发访问 token
 zhiwo proxy --upstream https://api.openai.com/v1 [--inject]
@@ -234,7 +247,7 @@ zhiwo export soul-md --out ~/agent/SOUL.md --sync
 zhiwo export instructions                        # 给无 MCP 能力的客户端生成简短自定义指令
 ```
 
-claude.ai（含 Claude Duet）、ChatGPT、Gemini、Grok 网页端可通过 OAuth 连接 `/mcp`（或仅将 ChatGPT 深度研究连到只读 `/mcp/readonly`），授权页输入 `zhiwo serve` 启动时打印的批准码即可；网页端客户端默认 `untrusted`。个人 agent 可用 token 调 MCP，或直接对接 `POST /v1/ingest` 提交对话原文、`GET /v1/context` 拉取受控上下文；`--sync` 导出的文件如果事后被人工改动，Zhiwo 会停手不再覆盖。细节见 [docs/reference.md](docs/reference.md#http-服务)。
+claude.ai（含 Claude Duet）、ChatGPT、Gemini、Grok 网页端可通过 OAuth 连接 `/mcp`（或仅将 ChatGPT 深度研究连到只读 `/mcp/readonly`），授权页输入 `zhiwo serve` 启动时打印的批准码即可；网页端客户端默认 `untrusted`。两台电脑或本地与 VPS 之间可直接运行 `zhiwo sync <地址>` 经 `/v1/sync/pull`、`/v1/sync/push` 增量同步（仅接受 `trusted` 且具备全库读写权限的 token，自动排除 `vault` 记录与 `local-only` 来源并保留历史版本），避免直接 Git 合并 SQLite 文件。个人 agent 可用 token 调 MCP，或直接对接 `POST /v1/ingest` 提交对话原文、`GET /v1/context` 拉取受控上下文；`--sync` 导出的文件如果事后被人工改动，Zhiwo 会停手不再覆盖。细节见 [docs/reference.md](docs/reference.md#http-服务)。
 
 ## MCP 工具与提示词
 
@@ -252,7 +265,7 @@ claude.ai（含 Claude Duet）、ChatGPT、Gemini、Grok 网页端可通过 OAut
 | `remember` | 记录新条目并说明依据与原话引句，返回相似记录与冲突提示 |
 | `extract_memories` | 将对话交由 LLM 抽取成多条并核对冲突（需配置 LLM） |
 | `reinforce` | 为已有记录追加独立依据，或由受信任端标记用户已确认 |
-| `forget` | 软删除，或标为错误（`wrong=true`）使依赖它的记录进入待复核 |
+| `forget` | 仅同会话未确认且自身创建的条目可立即忘掉，用户写入/过往记录标为待复核 |
 | `checkpoint` | 对话切换或结束时交回要点与原话摘录（存为转述来源进抽取流水线） |
 | `save_skill` | 提议一份新 `SKILL.md` 到待审区，等用户 `zhiwo skill approve` 后生效 |
 
