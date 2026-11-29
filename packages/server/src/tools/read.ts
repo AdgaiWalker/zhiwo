@@ -18,6 +18,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     inputSchema: { context: contextArg },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ context }) => {
+    if (!can.read) return noRead();
     const cwdNow = await resolveActiveCwd();
     currentSessionRef(cwdNow, undefined, true);
     const c = compileMe(vault, policy, { cwd: cwdNow, context });
@@ -37,6 +38,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ project: slug, context, pack, task, budget_tokens, exclude_ids }) => {
+    if (!can.read) return noRead();
     const cwdNow = await resolveActiveCwd();
     currentSessionRef(cwdNow, undefined, true);
     const p = slug ? projectFromSlug(slug) : projectOf(cwdNow);
@@ -63,6 +65,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ query, facets, spaces, context, limit, as_of }) => {
+    if (!can.read) return noRead();
     if (as_of) {
       const at = parseAsOf(as_of);
       if (!at) return fail('as_of 需要日期，例如 2026-03-01');
@@ -98,6 +101,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ topic, context }) => {
+    if (!can.read) return noRead();
     const d = await timeline(vault, policy, sanitizeQuery(topic).query, { context, embedder });
     if (!d.items.length) return text('没有找到相关记录。');
     const now = new Date();
@@ -128,6 +132,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     inputSchema: { limit: z.number().int().min(1).max(50).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ limit }) => {
+    if (!can.read) return noRead();
     const reads = readReceipts(vault, { client, limit: (limit ?? 10) * 3 })
       .filter((r) => READ_TOOLS.includes(r.tool))
       .slice(0, limit ?? 10);
@@ -158,6 +163,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     inputSchema: { name: z.string().min(1).describe('名字或别名') },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ name }) => {
+    if (!can.read) return noRead();
     const e = new EntityStore(vault).find(name);
     if (!e) return text(`Zhiwo 里没有名为「${name}」的实体。可以改用 recall 按关键词查。`);
     const p = entityPage(vault, policy, e);
@@ -172,6 +178,12 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
       topic: z.string().optional().describe('要写的主题或待改写的草稿'),
     },
   }, ({ context, topic }) => {
+    if (!can.read) {
+      return {
+        description: '没有读取权限',
+        messages: [{ role: 'user', content: { type: 'text', text: `客户端 ${client} 没有读取权限。` } }],
+      };
+    }
     const c = compileWriteLikeMe(vault, policy, { context, topic });
     return {
       description: '按用户的语言风格起草或改写',

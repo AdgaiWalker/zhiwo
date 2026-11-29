@@ -485,7 +485,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `/mcp/readonly` | 只有 `search` / `fetch` |
 | `POST /v1/ingest` | 提交一段对话原文：`{"conversation_id", "title"?, "project"?, "ended"?, "messages": [{"role": "user"\|"assistant", "content", "at"?}]}`。同一个 `conversation_id` 重复提交只追加新的部分；存为 `channel: api`、`fidelity: verbatim` |
 | `GET /v1/context[?format=text&context=场合&project=slug]` | 编译好的资料 + 当下状态，按这个 token 的客户端权限 |
-| `GET /v1/sync/pull` / `POST /v1/sync/push` | 跨设备增量同步（需 `trusted` 且具备 `spaces: ["*"]`、`facets: ["*"]` 读写权限的 token）。自动过滤 `vault` 级记录与 `local_only` 来源，接收端对正文过注入扫描并保留历史快照；远端更新不得放宽本机已有记录的可见级别（计为 keptLocal） |
+| `GET /v1/sync/pull` / `POST /v1/sync/push` | 跨设备增量同步（需 `trusted` 且具备 `spaces: ["*"]`、`facets: ["*"]` 读写权限的 token）。自动过滤 `vault` 级记录与 `local_only` 来源，接收端对正文过注入扫描并保留历史快照；远端更新不得放宽本机已有记录或来源的可见级别（计为 keptLocal） |
 | `/.well-known/oauth-protected-resource[/mcp]` | 受保护资源元数据（RFC 9728） |
 | `/.well-known/oauth-authorization-server` | 授权服务器元数据（RFC 8414） |
 | `/oauth/register` `/oauth/authorize` `/oauth/token` `/oauth/revoke` | 动态客户端注册、授权页、换取和刷新 token、吊销 |

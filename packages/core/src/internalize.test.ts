@@ -231,6 +231,40 @@ describe('consolidation', () => {
     const trait = vault.list({ kinds: ['trait'], statuses: ['active', 'hypothesis'] })[0]!.item;
     expect(trait.evidence.every((e) => e.quote === undefined)).toBe(true);
   });
+
+  it('counts user confirmations of held records via confirm:<id> and invalidates cache when evidence trust upgrades', async () => {
+    const heldItems = [
+      { ref: '2025-01-01T00:00:00Z', msg: '用户确认一：代码审查先看边界条件' },
+      { ref: '2025-03-01T00:00:00Z', msg: '用户确认二：代码审查必须检查空值' },
+      { ref: '2025-07-01T00:00:00Z', msg: '用户确认三：代码审查禁止静默吞错误' },
+    ].map(({ ref, msg }) => {
+      const h = vault.remember({
+        body: msg, facet: 'preference', space: 'personal', source: 'agent:web',
+        heldFor: 'untrusted-client:web', evidence: [{ ref: `source:web:${ref}`, at: ref }],
+      }).item;
+      return vault.confirm(h.id, new Date(ref));
+    });
+    const llm: LlmCall = async (p) => {
+      const n = (needle: string) => Number(/\[(\d+)\][^\n]*/.exec(p.split('\n').find((l) => l.includes(needle)) ?? '')?.[1]);
+      return {
+        traits: [{
+          content: '代码审查严格检查边界、空值与错误处理',
+          supports: [n('用户确认一'), n('用户确认二'), n('用户确认三')],
+          contradicts: [],
+        }],
+      };
+    };
+    const res1 = await consolidate(vault, { facets: ['preference'], llm });
+    expect(res1[0]).toMatchObject({ created: 1, established: 1 });
+    // Calling again without changes skips as unchanged.
+    expect((await consolidate(vault, { facets: ['preference'], llm }))[0]).toMatchObject({ skipped: 'unchanged' });
+    // Adding an untrusted support increments evidence.length, and upgrading it to trusted updates cache key too.
+    vault.support(heldItems[0]!.id, { ref: 'source:upgrade:1', at: '2025-08-01T00:00:00Z' }, new Date(), { mayPromote: false });
+    await consolidate(vault, { facets: ['preference'], llm: async () => ({ traits: [] }) });
+    vault.support(heldItems[0]!.id, { ref: 'source:upgrade:1', at: '2025-08-01T00:00:00Z' }, new Date(), { mayPromote: true });
+    const afterUpgrade = await consolidate(vault, { facets: ['preference'], llm: async () => ({ traits: [] }) });
+    expect(afterUpgrade[0]?.skipped).toBeUndefined();
+  });
 });
 
 describe('review fixes', () => {

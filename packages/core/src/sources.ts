@@ -8,7 +8,7 @@ import { atomicWrite } from './fsutil.js';
 import { withFileLock } from './lock.js';
 import { parseFrontmatter } from './markdown.js';
 import { mergeRedactions, redact, type Redaction } from './redact.js';
-import { isVisibility, type Visibility } from './types.js';
+import { VISIBILITIES, isVisibility, type Visibility } from './types.js';
 import { dshTranscriptFile, dshTranscriptsPath, writeLockPath } from './layout.js';
 
 /**
@@ -320,8 +320,12 @@ export class SourceStore {
       const ended = (input.ended ?? false) || (old?.ended ?? false);
       const extract = (input.extract ?? old?.extract ?? true) || (old?.extract ?? false);
       const localOnly = (input.localOnly ?? false) || (old?.localOnly ?? false);
+      const requestedVis = input.visibility ?? old?.visibility ?? 'derive';
+      const visibility = old && VISIBILITIES.indexOf(requestedVis) > VISIBILITIES.indexOf(old.visibility)
+        ? old.visibility
+        : requestedVis;
       if (old && !replaced && added === 0 && !rel.grew && ended === old.ended && extract === old.extract
-        && localOnly === (old.localOnly ?? false)) {
+        && localOnly === (old.localOnly ?? false) && visibility === old.visibility) {
         return { source: old, created: false, added: 0, replaced: false, grew: false, redactions: reds };
       }
       // A new file of a conversation already stored (resume, fork): find how much of it is a copy.
@@ -346,7 +350,7 @@ export class SourceStore {
         cwd: input.cwd ?? old?.cwd,
         space: input.space ?? old?.space ?? 'personal',
         title: input.title ?? old?.title,
-        visibility: input.visibility ?? old?.visibility ?? 'derive',
+        visibility,
         ended,
         extract,
         localOnly,

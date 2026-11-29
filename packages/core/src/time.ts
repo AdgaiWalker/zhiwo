@@ -205,7 +205,7 @@ export function searchSources(
   if (opts.policy?.can?.read === false) return [];
   vault.index.syncSources();
   return vault.index.searchSourceTurns(query, {
-    servableOnly: opts.servableOnly,
+    servableOnly: opts.servableOnly ?? Boolean(opts.policy),
     spaces: opts.policy?.spaces,
     client: opts.client,
     limit: opts.limit,

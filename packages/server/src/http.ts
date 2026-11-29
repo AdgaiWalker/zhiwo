@@ -202,6 +202,10 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     try {
       vault.via = 'api';
       const policy = vault.policy(token.label);
+      if (!permissionsOf(policy).read) {
+        vault.activity({ action: 'denied', detail: `context：客户端 ${token.label} 没有读取权限`, actor: `agent:${token.label}`, via: 'api' });
+        throw new HttpError(403, 'forbidden', `client ${token.label} may not read context`);
+      }
       const context = url.searchParams.get('context') ?? undefined;
       const project = url.searchParams.get('project');
       const p = project ? projectFromSlug(project) : null;

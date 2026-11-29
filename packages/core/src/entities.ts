@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
-import { deliver, type Delivery } from './delivery.js';
+import { deliver, policyCoversSpace, type Delivery } from './delivery.js';
 import { servedFilter } from './compile.js';
 import { extractArray, type LlmCall } from './extract.js';
 import type { Hit } from './index-db.js';
@@ -125,6 +125,9 @@ export function mentions(text: string, names: string[]): boolean {
 export function entityPage(
   vault: Vault, policy: ClientPolicy, entity: Entity, opts: { receipt?: boolean; budgetTokens?: number; tool?: string } = {},
 ): Delivery & { text: string } {
+  if (policy.can?.read === false) {
+    return { items: [], dropped: [], tokens: 0, has: () => false, text: '' };
+  }
   const names = [entity.name, ...entity.aliases].map((n) => n.trim()).filter(Boolean);
   const filter = servedFilter(policy, { limit: 500 });
   const byId = new Map<string, Hit>();
@@ -142,7 +145,9 @@ export function entityPage(
   const byFacet = new Map<string, Item[]>();
   for (const i of d.items) byFacet.set(i.facet, [...(byFacet.get(i.facet) ?? []), i]);
   const lines = [`# ${entity.name}${entity.aliases.length ? `（又称 ${entity.aliases.join('、')}）` : ''}`, ''];
-  if (entity.notes) lines.push(entity.notes, '');
+  const notesVisible = policyCoversSpace(policy, 'personal')
+    || (entity.kind !== 'person' && (policyCoversSpace(policy, 'work') || policyCoversSpace(policy, `projects/${entity.slug}`)));
+  if (entity.notes && notesVisible) lines.push(entity.notes, '');
   for (const [facet, items] of byFacet) {
     lines.push(`## ${facet}`);
     for (const i of items) lines.push(`- ${whenOf(i).slice(0, 10)} ${i.body.replace(/\s+/g, ' ').slice(0, 300)} (${i.id})`);

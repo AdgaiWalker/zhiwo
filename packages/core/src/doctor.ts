@@ -74,11 +74,11 @@ export function checkHealth(vault: Vault, opts: { now?: Date } = {}): HealthRepo
     findings.push({ severity: 'warn', area: 'records', message: `${weakTraits.length} 个特征已生效，但依据不够（不到 3 段对话或 2 个月）`, hint: 'zhiwo doctor --fix 把它们标为待复核', ids: weakTraits.map((i) => i.id), fixable: true });
   }
 
-  // Exact duplicates among live records of one space.
+  // Exact duplicates among live records of one scope and visibility.
   const seen = new Map<string, Item>();
   const dupes: string[] = [];
   for (const i of live) {
-    const key = `${i.space}|${fingerprint(i.body)}`;
+    const key = `${i.space}|${i.facet}|${i.visibility}|${fingerprint(i.body)}`;
     if (seen.has(key)) dupes.push(i.id); else seen.set(key, i);
   }
   if (dupes.length) findings.push({ severity: 'info', area: 'records', message: `${dupes.length} 条记录和同一空间里的另一条文字完全相同`, hint: '运行 zhiwo compact --apply 去重，或保留一条后 zhiwo forget', ids: dupes });

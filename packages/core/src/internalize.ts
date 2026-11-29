@@ -151,11 +151,20 @@ function spreadOf(items: Item[]): { conversations: Set<string>; months: Set<stri
   const months = new Set<string>();
   const refs = new Map<string, string>(); // ref → latest time
   for (const i of items) {
-    for (const e of trustedEvidence(i)) {
-      conversations.add(e.ref);
-      const at = e.at ?? i.created;
+    const te = trustedEvidence(i);
+    if (te.length) {
+      for (const e of te) {
+        conversations.add(e.ref);
+        const at = e.at ?? i.created;
+        months.add(at.slice(0, 7));
+        if (!refs.has(e.ref) || refs.get(e.ref)! < at) refs.set(e.ref, at);
+      }
+    } else if (i.confirmedAt && !i.heldFor) {
+      const ref = `confirm:${i.id}`;
+      conversations.add(ref);
+      const at = i.confirmedAt;
       months.add(at.slice(0, 7));
-      if (!refs.has(e.ref) || refs.get(e.ref)! < at) refs.set(e.ref, at);
+      refs.set(ref, at);
     }
   }
   return { conversations, months, refs };
@@ -244,7 +253,9 @@ function applyConsolidatedTraits(
     // retracting one of them marks the trait for review. Omit quotes from non-servable (`derive`) records.
     const evidence = [
       ...[...spread.refs].map(([ref, at]) => {
-        const hit = supports.find((x) => trustedEvidence(x).some((e) => e.ref === ref));
+        const hit = ref.startsWith('confirm:')
+          ? supports.find((x) => x.id === ref.slice('confirm:'.length))
+          : supports.find((x) => trustedEvidence(x).some((e) => e.ref === ref));
         const quote = hit && SERVABLE.has(hit.visibility) ? hit.body.slice(0, 200) : undefined;
         return { ref, at, ...(quote ? { quote } : {}) };
       }),
@@ -321,7 +332,7 @@ export async function consolidate(
       }
       // Over ALL of the facet's records, not just those shown: a new one changes it.
       const signature = createHash('sha256').update(live.filter((i) => i.kind !== 'trait')
-        .map((i) => `${i.id}@${i.evidence.length}`).sort().join(',')).digest('hex').slice(0, 16);
+        .map((i) => `${i.id}@${i.evidence.length}:${trustedEvidence(i).length}:${i.confirmedAt ? 1 : 0}`).sort().join(',')).digest('hex').slice(0, 16);
       if (!opts.force && state[facet]?.signature === signature) {
         out.push({ facet, skipped: 'unchanged', created: 0, established: 0, reinforced: 0, rejected: 0, flagged: 0 });
         continue;
@@ -445,7 +456,7 @@ export async function consolidateEntities(
       }
       const stateKey = `entity:${e.slug}`;
       const signature = createHash('sha256').update(mentioning.filter((i) => i.kind !== 'trait')
-        .map((i) => `${i.id}@${i.evidence.length}`).sort().join(',')).digest('hex').slice(0, 16);
+        .map((i) => `${i.id}@${i.evidence.length}:${trustedEvidence(i).length}:${i.confirmedAt ? 1 : 0}`).sort().join(',')).digest('hex').slice(0, 16);
       if (!opts.force && state[stateKey]?.signature === signature) {
         out.push({ entity: e.name, kind: e.kind, facet, space, skipped: 'unchanged', created: 0, established: 0, reinforced: 0, rejected: 0, flagged: 0 });
         continue;

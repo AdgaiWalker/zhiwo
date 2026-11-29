@@ -169,7 +169,11 @@ export function applyCompact(
     if (opts.resolveConflicts === 'keep-newer') {
       for (const pair of plan.conflicts) {
         if (dropped.has(pair.newer.id) || dropped.has(pair.older.id)) continue;
-        if (pair.newer.heldFor) continue;
+        const newerLive = vault.get(pair.newer.id);
+        const olderLive = vault.get(pair.older.id);
+        if (!newerLive || !olderLive || newerLive.item.heldFor) continue;
+        if (!['active', 'hypothesis'].includes(newerLive.item.status) || !['active', 'hypothesis'].includes(olderLive.item.status)) continue;
+        if (newerLive.item.visibility !== olderLive.item.visibility) continue;
         vault.resolveConflictPair(pair.newer.id, pair.older.id, 'supersede');
         conflictsResolved += 1;
       }

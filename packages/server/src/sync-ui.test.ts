@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, applyProposedNow, collectSyncBundle, syncWithRemote } from '@zhiwo/core';
+import { EntityStore, Vault, applyProposedNow, collectSyncBundle, syncWithRemote } from '@zhiwo/core';
 import { startHttpServer, startUiServer, type HttpHandle, type PendingAuthRequest, type UiHandle } from './index.js';
 
 let rootA: string;
@@ -253,5 +253,84 @@ describe('HTTP setPublicUrl hot-update & desktop OAuth prompt callback', () => {
       }),
     })).json() as { access_token: string };
     expect(tok.access_token).toMatch(/^zwa_/);
+  });
+
+  it('enforces read denial on /v1/context and MCP read tools, and preserves local source visibility during sync', async () => {
+    const vA = Vault.open(rootA);
+    writeFileSync(join(rootA, 'me.md'), '# Profile\n\nSECRET_ME_TEXT');
+    const rec = vA.remember({ body: 'SECRET_MEMORY_ITEM', facet: 'preference', space: 'personal', source: 'user' }).item;
+    new EntityStore(vA).save({ name: 'Alice', kind: 'person', notes: 'ALICE_PRIVATE_NOTES' });
+    vA.setClientPolicy('propose-bot', { permissions: ['propose'] });
+    vA.setTrust('sync-peer', 'trusted');
+    vA.sources.ingest({
+      id: 'chat-shared', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2026-11-28T10:00:00Z', space: 'personal', visibility: 'agents', ended: true, extract: true,
+    }, [{ role: 'user', text: 'shared turn 1' }]);
+    vA.sources.ingest({
+      id: 'chat-vault', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2026-11-28T10:00:00Z', space: 'personal', visibility: 'agents', ended: true, extract: true,
+    }, [{ role: 'user', text: 'vault turn 1' }]);
+    vA.close();
+
+    httpHandle = await startHttpServer({ root: rootA, port: 0, approvalCode: 'read-gate', embedder: null });
+    const botTok = httpHandle.auth.createPersonal('propose-bot').token;
+    const ctxResp = await fetch(`${httpHandle.url}/v1/context`, { headers: { authorization: `Bearer ${botTok}` } });
+    expect(ctxResp.status).toBe(403);
+
+    const bot = new Client({ name: 'bot', version: '0.0.0' });
+    await bot.connect(new StreamableHTTPClientTransport(new URL(`${httpHandle.url}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${botTok}` } },
+    }));
+    try {
+      for (const call of [
+        { name: 'get_me', arguments: {} },
+        { name: 'get_context', arguments: {} },
+        { name: 'recall', arguments: { query: 'SECRET' } },
+        { name: 'timeline', arguments: { topic: 'SECRET' } },
+        { name: 'get_entity', arguments: { name: 'Alice' } },
+      ]) {
+        const res = await bot.callTool(call);
+        expect(res.isError).toBe(true);
+        const serialized = JSON.stringify(res.content);
+        expect(serialized).toContain('没有读取权限');
+        expect(serialized).not.toMatch(/SECRET_ME_TEXT|SECRET_MEMORY_ITEM|ALICE_PRIVATE_NOTES/);
+      }
+    } finally {
+      await bot.close();
+    }
+
+    const roBot = new Client({ name: 'ro-bot', version: '0.0.0' });
+    await roBot.connect(new StreamableHTTPClientTransport(new URL(`${httpHandle.url}/mcp/readonly`), {
+      requestInit: { headers: { authorization: `Bearer ${botTok}` } },
+    }));
+    try {
+      const s = await roBot.callTool({ name: 'search', arguments: { query: 'SECRET' } });
+      expect(JSON.parse((s.content as { text: string }[])[0]!.text)).toEqual({ results: [] });
+      const f = await roBot.callTool({ name: 'fetch', arguments: { id: rec.id } });
+      expect(f.isError).toBe(true);
+    } finally {
+      await roBot.close();
+    }
+
+    const syncTok = httpHandle.auth.createPersonal('sync-peer').token;
+    const vB = Vault.open(rootB);
+    try {
+      vB.sources.ingest({
+        id: 'chat-shared', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+        occurredAt: '2026-11-28T10:00:00Z', space: 'personal', visibility: 'derive', ended: false, extract: false,
+      }, [{ role: 'user', text: 'shared turn 1' }]);
+      vB.sources.ingest({
+        id: 'chat-vault', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+        occurredAt: '2026-11-28T10:00:00Z', space: 'personal', visibility: 'vault', ended: true, extract: false,
+      }, [{ role: 'user', text: 'local secret vault' }]);
+
+      const syncRes = await syncWithRemote(vB, { url: httpHandle.url, token: syncTok, includeSources: true, direction: 'pull' });
+      expect(syncRes.pulled!.keptLocal).toBeGreaterThanOrEqual(1);
+      expect(vB.sources.get('claude-ai', 'chat-shared')?.visibility).toBe('derive');
+      expect(vB.sources.get('claude-ai', 'chat-shared')?.extract).toBe(false);
+      expect(vB.sources.get('claude-ai', 'chat-vault')?.visibility).toBe('vault');
+    } finally {
+      vB.close();
+    }
   });
 });

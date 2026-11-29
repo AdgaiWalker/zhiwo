@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, compileContext, compileMe, compileSession, confidence, deliver, standing, type ClientPolicy, type Item } from './index.js';
+import { EntityStore, Vault, compileContext, compileMe, compileSession, confidence, deliver, entityPage, standing, type ClientPolicy, type Item } from './index.js';
 import { servedFilter } from './compile.js';
 import { compilePack } from './context-pack.js';
 import { estimateTokens } from './delivery.js';
@@ -94,6 +94,19 @@ describe('vault', () => {
     expect(vault.get(local.id)!.item.visibility).toBe('vault');
   });
 
+  it('prevents SourceStore.ingest from widening existing archival/derive source visibility', () => {
+    vault.sources.ingest({
+      id: 'sec-chat', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2026-01-01T00:00:00Z', space: 'personal', visibility: 'vault', ended: false, extract: false,
+    }, [{ role: 'user', text: 'vault secret turn' }]);
+    const res = vault.sources.ingest({
+      id: 'sec-chat', client: 'claude-ai', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2026-01-01T00:00:00Z', space: 'personal', visibility: 'agents', ended: true, extract: true,
+    }, [{ role: 'user', text: 'vault secret turn' }, { role: 'user', text: 'second turn' }]);
+    expect(res.source.visibility).toBe('vault');
+    expect(vault.sources.get('claude-ai', 'sec-chat')?.visibility).toBe('vault');
+  });
+
   it('remembers, finds Chinese text and flags similar items', () => {
     vault.remember({ body: '习惯先做最小可用版本，再决定是否扩展', facet: 'thinking', space: 'personal', source: 'user' });
     expect(vault.search('最小版本', servedFilter(all))).toHaveLength(1);
@@ -171,6 +184,12 @@ describe('compile', () => {
       expect(result.text).not.toMatch(/PRIVATE_PROFILE_MARKER|PRIVATE_NOW_MARKER/);
       expect(result.ids).toEqual([]);
     }
+
+    const alice = new EntityStore(vault).save({ name: 'Alice', kind: 'person', notes: 'PERSON_SECRET_NOTE' });
+    const projectOnly: ClientPolicy = { name: 'proj', spaces: ['projects/acme'], facets: ['*'], write: false };
+    expect(entityPage(vault, denied, alice, opts).text).toBe('');
+    expect(entityPage(vault, projectOnly, alice, opts).text).not.toContain('PERSON_SECRET_NOTE');
+    expect(entityPage(vault, all, alice, opts).text).toContain('PERSON_SECRET_NOTE');
   });
 
   it('serves the current project only, and does not repeat self items as recent', () => {

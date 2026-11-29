@@ -176,10 +176,15 @@ export function applySyncBundle(vault: Vault, bundle: SyncBundle): SyncApplyResu
     if (!s || !s.id || !s.client || !Array.isArray(s.turns) || !s.turns.length) continue;
     if ((s.visibility as string) === 'vault' || (s as unknown as { localOnly?: boolean }).localOnly) continue;
     if (!isValidSpace(s.space)) continue;
+    const existing = vault.sources.get(s.client, s.id);
+    if (existing && (existing.visibility === 'vault' || existing.localOnly)) {
+      out.keptLocal += 1;
+      continue;
+    }
     const r = vault.sources.ingest({
       id: s.id, client: s.client, channel: s.channel, kind: s.kind, fidelity: s.fidelity,
       occurredAt: s.occurredAt, updatedAt: s.updatedAt, space: s.space, visibility: s.visibility,
-      ended: s.ended, extract: s.extract, title: s.title, conversation: s.conversation,
+      ended: s.ended, extract: existing ? existing.extract : s.extract, title: s.title, conversation: s.conversation,
     }, s.turns);
     if (r.created || r.added > 0) out.sourcesAdded += 1;
   }

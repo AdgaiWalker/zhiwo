@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  EntityStore, Vault, VectorCache, applyCompact, applyProposedNow, compileSession,
+  EntityStore, Vault, VectorCache, applyCompact, applyProposedNow, checkHealth, compileSession,
   extract, planCompact, proposeNow, readProposedNow, recallAsOf, searchSources,
   type ClientPolicy, type Embedder,
 } from './index.js';
@@ -231,5 +231,19 @@ describe('multi-probe extraction, source FTS, entity guards, vector cap & log ro
     writeFileSync(join(root, 'me.md'), '这是很长很长的一行自我介绍内容。\n'.repeat(120));
     const pack = compilePack(vault, vault.policy('cursor'), { budgetTokens: 320, context: 'coding', receipt: false });
     expect(pack.text).toContain('me.md 因上下文包预算已截断');
+  });
+
+  it('skips cross-visibility auto-conflict supersede in applyCompact and excludes cross-visibility duplicates in doctor', async () => {
+    const priv = vault.remember({ body: '服务端口限制为 8080', facet: 'fact', space: 'work', visibility: 'vault', source: 'user' }).item;
+    const pub = vault.remember({ body: '服务端口限制为 9090', facet: 'fact', space: 'work', visibility: 'agents', source: 'user', conflictsWith: [priv.id] }).item;
+    const plan = await planCompact(vault);
+    const res = applyCompact(vault, plan, { resolveConflicts: 'keep-newer' });
+    expect(res.conflictsResolved).toBe(0);
+    expect(vault.get(priv.id)!.item.status).toBe('active');
+    expect(vault.get(pub.id)!.item.status).toBe('active');
+
+    vault.remember({ body: '完全相同的内容测试', facet: 'note', space: 'personal', visibility: 'vault', source: 'user' });
+    vault.remember({ body: '完全相同的内容测试', facet: 'note', space: 'personal', visibility: 'agents', source: 'user' });
+    expect(checkHealth(vault).findings.some((f) => f.message.includes('完全相同'))).toBe(false);
   });
 });
