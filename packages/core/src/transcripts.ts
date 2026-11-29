@@ -373,12 +373,18 @@ function parseDsh(path: string): ParsedSession {
 export const TRANSCRIPT_CLIENTS = LOCAL_TOOLS;
 export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
 
+/** One parser per tool. A tool added to LOCAL_TOOLS does not compile until it has one. */
+const PARSERS: Record<TranscriptClient, (path: string) => ParsedSession | Promise<ParsedSession>> = {
+  'claude-code': parseClaudeCode,
+  codex: parseCodex,
+  cursor: parseCursor,
+  'gemini-cli': parseGemini,
+  antigravity: parseAntigravity,
+  dsh: parseDsh,
+};
+
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
-  if (client === 'gemini-cli') return Promise.resolve(parseGemini(path));
-  if (client === 'dsh') return Promise.resolve(parseDsh(path));
-  if (client === 'cursor') return parseCursor(path);
-  if (client === 'antigravity') return parseAntigravity(path);
-  return client === 'codex' ? parseCodex(path) : parseClaudeCode(path);
+  return Promise.resolve(PARSERS[client](path));
 }
 
 export interface TranscriptFile { client: TranscriptClient; path: string; mtime: number; bytes: number }
@@ -443,7 +449,7 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
         else if (existsSync(compact)) add(compact);
       }
     }
-  } else {
+  } else if (client === 'codex') {
     const walk = (dir: string, depth: number) => {
       let entries;
       try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -454,6 +460,10 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       }
     };
     walk(join(toolHome.codex(opts.home), 'sessions'), 0);
+  } else {
+    // A tool added to LOCAL_TOOLS does not compile until it says here where its sessions are.
+    const unhandled: never = client;
+    throw new Error(`no session finder for ${String(unhandled)}`);
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }

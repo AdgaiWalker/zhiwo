@@ -345,6 +345,10 @@ export function connect(target: Target, launch: Launch, opts: ConnectOptions = {
     case 'gemini-cli': return connectGemini(launch, dryRun);
     case 'antigravity': return connectAntigravity(launch, dryRun);
     case 'dsh': return connectDsh(launch, dryRun, opts.dshPluginPath ?? '');
-    default: throw new Error(`unknown target ${String(target)}`);
+    default: {
+      // A tool added to LOCAL_TOOLS does not compile until it has a case above.
+      const unhandled: never = target;
+      throw new Error(`unknown target ${String(unhandled)}`);
+    }
   }
 }
