@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   BASES, DATA_NOTICE, FACETS, KINDS, VISIBILITIES, canServe, compileContext, compileMe, deliver, policyCovers,
-  LlmNotConfiguredError, embedderFromEnv, extract, isLlmConfigured, permissionsOf, readReceipts, recall, recallAsOf, parseAsOf, projectFromSlug, defaultSpaceFor,
+  LlmNotConfiguredError, embedderFromEnv, extract, isLlmConfigured, permissionsOf, readReceipts, recall, recallAsOf, parseAsOf, projectFromSlug, defaultSpaceFor, policyCoversSpace,
   redact, rememberSemantic, renderItem, resolveProject, SkillStore, EntityStore, entityPage, sanitizeQuery, searchSources, timeline, READ_TOOLS,
   type ClientPolicy, type Embedder, type Vault,
 } from '@zhiwo/core';
@@ -73,9 +75,49 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
   const heldFor = can.write ? undefined : `untrusted-client:${client}`;
   const noWrite = (op = 'write') => deny(op, `客户端 ${client} 没有写入权限。`);
   const noRead = () => fail(`客户端 ${client} 没有读取权限。`);
-  const project = () => (cwd ? resolveProject(cwd) : null);
-  /** One server process is one conversation: all its writes share one evidence ref. */
-  const sessionRef = `session:${client}:${conversation ?? `${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`}`;
+  let activeCwd = cwd;
+  let rootsDirty = true;
+  server.server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
+    rootsDirty = true;
+  });
+  const resolveActiveCwd = async (): Promise<string | undefined> => {
+    if (rootsDirty && server.server.getClientCapabilities()?.roots) {
+      try {
+        const { roots } = await server.server.listRoots(undefined, { timeout: 1500 });
+        const first = roots.find((r) => typeof r.uri === 'string' && r.uri.startsWith('file://'));
+        activeCwd = first ? fileURLToPath(first.uri) : cwd;
+      } catch {
+        activeCwd = cwd;
+      } finally {
+        rootsDirty = false;
+      }
+    }
+    return activeCwd;
+  };
+  const projectOf = (dir?: string) => (dir ? resolveProject(dir) : null);
+
+  const SESSION_IDLE_MS = 30 * 60_000;
+  const newSuffix = () => `${new Date().toISOString().slice(0, 19)}:${randomBytes(3).toString('hex')}`;
+  let sessionSuffix = conversation ?? newSuffix();
+  let lastTouchAt = Date.now();
+  let lastCwd = cwd;
+  let rotateOnNextStart = false;
+  const currentSessionRef = (cwdNow?: string, explicitId?: string, taskStart = false): string => {
+    const clean = explicitId?.trim() ? cleanConversationId(explicitId.trim()) : '';
+    if (clean) return `session:${client}:${clean}`;
+    const now = Date.now();
+    if (!conversation && (
+      (taskStart && rotateOnNextStart)
+      || now - lastTouchAt > SESSION_IDLE_MS
+      || (cwdNow && lastCwd && cwdNow !== lastCwd)
+    )) {
+      sessionSuffix = newSuffix();
+      rotateOnNextStart = false;
+    }
+    lastTouchAt = now;
+    if (cwdNow) lastCwd = cwdNow;
+    return `session:${client}:${sessionSuffix}`;
+  };
 
   /** Every session read is a chance to remind the model to hand the conversation back. */
   const nudge = can.propose
@@ -96,7 +138,9 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     inputSchema: { context: contextArg },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ context }) => {
-    const c = compileMe(vault, policy, { cwd, context });
+    const cwdNow = await resolveActiveCwd();
+    currentSessionRef(cwdNow, undefined, true);
+    const c = compileMe(vault, policy, { cwd: cwdNow, context });
     return text(`${DATA_NOTICE}\n\n${c.text || '（用户还没有填写资料。）'}${nudge}`);
   });
 
@@ -109,7 +153,9 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, async ({ project: slug, context }) => {
-    const p = slug ? projectFromSlug(slug) : project();
+    const cwdNow = await resolveActiveCwd();
+    currentSessionRef(cwdNow, undefined, true);
+    const p = slug ? projectFromSlug(slug) : projectOf(cwdNow);
     const c = compileContext(vault, policy, { project: p, context });
     return text(`${DATA_NOTICE}\n\n${c.text || '（暂无当下状态。）'}${nudge}`);
   });
@@ -232,11 +278,14 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       tags: z.array(z.string()).optional(),
       supersedes: z.string().optional().describe('被这条替代的旧记录 id'),
       visibility: z.enum(VISIBILITIES).optional(),
+      conversation_id: z.string().max(120).optional().describe('可选，指定当前会话 id，作为证据引用一部分'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async (args) => {
     if (!can.propose) return noWrite();
-    const space = args.space ?? defaultSpaceFor(args.facet, project());
+    const cwdNow = await resolveActiveCwd();
+    const p = projectOf(cwdNow);
+    const space = args.space ?? defaultSpaceFor(args.facet, p);
     if (!policyCovers(policy, space, args.facet)) {
       return deny('remember', `客户端 ${client} 不能写入 ${space} / ${args.facet}。`);
     }
@@ -250,7 +299,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
         appliesTo: args.applies_to,
         eventDate: args.event_date,
         // One conversation is one piece of evidence, however often it is cited.
-        evidence: [{ ref: sessionRef, quote: args.quote }],
+        evidence: [{ ref: currentSessionRef(cwdNow, args.conversation_id), quote: args.quote }],
         space,
         tags: args.tags,
         supersedes: args.supersedes,
@@ -290,19 +339,22 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       space: z.string().optional().describe('写入的空间；不填时在 git 仓库内默认当前项目，否则 personal'),
       date: z.string().optional().describe('这段对话发生的日期（YYYY-MM-DD），用于换算「昨天」「上周」；不填为今天'),
       dry_run: z.boolean().optional().describe('只预览会记下什么，不写入'),
+      conversation_id: z.string().max(120).optional().describe('可选，指定当前会话 id，作为证据引用一部分'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, async ({ text: body, space: wanted, date, dry_run }) => {
+  }, async ({ text: body, space: wanted, date, dry_run, conversation_id }) => {
     if (!can.propose) return noWrite();
     if (!isLlmConfigured()) {
       return fail('用户还没有配置抽取用的 LLM（见 `zhiwo status`）。请改用 remember 把重要的内容逐条记下。');
     }
-    const space = wanted ?? project()?.space ?? 'personal';
-    if (!policyCovers(policy, space, 'fact')) return fail(`客户端 ${client} 不能写入 ${space}。`);
+    const cwdNow = await resolveActiveCwd();
+    const space = wanted ?? projectOf(cwdNow)?.space ?? 'personal';
+    if (!FACETS.some((f) => policyCovers(policy, space, f))) return deny('extract_memories', `客户端 ${client} 不能写入 ${space}。`);
     try {
       const referenceDate = date ? new Date(date) : new Date();
       const r = await extract(vault, body, {
-        space, sourceRef: sessionRef, source: `agent:${client}`, embedder, dryRun: dry_run, heldFor,
+        space, sourceRef: currentSessionRef(cwdNow, conversation_id), source: `agent:${client}`, embedder, dryRun: dry_run, heldFor,
+        policy,
         referenceDate: Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate,
         guide: vault.readGuide(space),
       });
@@ -333,10 +385,12 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
       id: z.string().min(1),
       quote: z.string().max(500).optional().describe('这次的依据：用户的原话或你观察到的事'),
       confirmed: z.boolean().optional().describe('用户明确说这条是对的'),
+      conversation_id: z.string().max(120).optional().describe('可选，指定当前会话 id，作为证据引用一部分'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ id, quote, confirmed }) => {
+  }, async ({ id, quote, confirmed, conversation_id }) => {
     if (!can.propose) return noWrite();
+    const cwdNow = await resolveActiveCwd();
     const found = vault.get(id);
     if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
     try {
@@ -349,7 +403,7 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
         vault.receipt({ client, tool: 'reinforce', ids: [id] });
         return text(`已确认 ${id}：${found.item.title}`);
       }
-      const r = vault.support(id, { ref: sessionRef, quote }, new Date(), { mayPromote: can.write });
+      const r = vault.support(id, { ref: currentSessionRef(cwdNow, conversation_id), quote }, new Date(), { mayPromote: can.write });
       vault.receipt({ client, tool: 'reinforce', ids: [id] });
       return text(r.promoted ? `已加依据，${id} 现在生效了：${r.item.title}` : `已给 ${id} 加依据。`);
     } catch (err) {
@@ -437,8 +491,14 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ summary, user_quotes, observations, title, conversation_id }) => {
     if (!can.propose) return noWrite('checkpoint');
+    const cwdNow = await resolveActiveCwd();
+    const allowsSpace = (sp: string) => policyCoversSpace(policy, sp);
+    const targetSpace = projectOf(cwdNow)?.space ?? 'personal';
+    const space = allowsSpace(targetSpace) ? targetSpace : allowsSpace('personal') ? 'personal' : null;
+    if (!space) return deny('checkpoint', `客户端 ${client} 没有可写入的资料空间。`);
     const now = new Date().toISOString();
-    const id = cleanConversationId(conversation_id?.trim() || conversation || sessionRef.replace(/^session:[^:]+:/, ''));
+    const ref = currentSessionRef(cwdNow, conversation_id);
+    const id = cleanConversationId(conversation_id?.trim() || conversation || ref.replace(/^session:[^:]+:/, ''));
     const existing = vault.sources.get(client, id);
     const turns = [...(existing?.turns ?? [])];
     // Sent again with the same content (a retry): nothing new to add.
@@ -452,8 +512,9 @@ export function createServer({ vault, client, cwd, embedder: given, profile = 'f
     add('assistant', `要点：${summary}${observations?.length ? `\n观察：${observations.join('；')}` : ''}`);
     const r = vault.sources.ingest({
       id, client, channel: 'mcp', kind: 'chat', fidelity: 'reported', occurredAt: existing?.occurredAt ?? now, updatedAt: now,
-      space: project()?.space ?? 'personal', title, conversation: id, ended: true,
+      space, title, conversation: id, ended: true,
     }, turns);
+    if (!conversation && !conversation_id) rotateOnNextStart = true;
     vault.activity({ action: 'checkpoint', detail: `${client}:${id} +${r.added} 轮` });
     vault.receipt({ client, tool: 'checkpoint', ids: [`${client}:${id}`] });
     onIngest?.(`${client}:${id}`);
@@ -500,3 +561,4 @@ export async function serveStdio(opts: ServerOptions): Promise<void> {
   const server = createServer(opts);
   await server.connect(new StdioServerTransport());
 }
+

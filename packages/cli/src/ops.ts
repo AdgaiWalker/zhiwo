@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { basename } from 'node:path';
 import {
   captureOffByEnv,
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
@@ -81,7 +82,7 @@ export function sourcesCommand(vault: Vault, rest: string[], o: Opts, out: Out):
     out(sub === 'extract' ? `${s.client}:${s.id} 会在下次 zhiwo process 时抽取。` : `${s.client}:${s.id} 只存不抽取。`);
     return;
   }
-  throw new Error(`未知的子命令 ${sub}。可用：list / show / rm / extract / park`);
+  throw new Error(`未知的子命令 ${sub}。可用：list / show / search / rm / extract / park / share / unshare`);
 }
 
 export function historyCommand(vault: Vault, rest: string[], out: Out): void {
@@ -137,14 +138,20 @@ export function hookCapture(home: string, client: string, stdin: string, launch:
   if (captureOffByEnv() || !isCaptureClient(client)) return;
   let payload: Record<string, unknown> = {};
   try { payload = JSON.parse(stdin || '{}'); } catch { /* use defaults */ }
-  const sessionId = String(payload.session_id ?? payload.sessionId ?? payload.conversation_id ?? '');
-  if (!sessionId && !payload.transcript_path) return;
+  const transcriptPath = typeof payload.transcript_path === 'string' ? payload.transcript_path
+    : typeof payload.transcriptPath === 'string' ? payload.transcriptPath : undefined;
+  const sessionId = String(payload.session_id ?? payload.sessionId ?? payload.conversation_id ?? payload.conversationId ?? '');
+  if (!sessionId && !transcriptPath) return;
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd
+    : Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0] === 'string' ? payload.workspacePaths[0]
+      : Array.isArray(payload.workspace_roots) && typeof payload.workspace_roots[0] === 'string' ? payload.workspace_roots[0]
+        : undefined;
   enqueueCapture(home, {
     client,
-    sessionId: sessionId || String(payload.transcript_path),
-    transcriptPath: typeof payload.transcript_path === 'string' ? payload.transcript_path : undefined,
-    cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
-    event: captureEvent(payload.hook_event_name ?? payload.event),
+    sessionId: sessionId || transcriptPath!,
+    transcriptPath,
+    cwd,
+    event: captureEvent(payload.hook_event_name ?? payload.hookEventName ?? payload.event),
     at: new Date().toISOString(),
   });
   spawnWorker(home, launch);
@@ -205,7 +212,7 @@ async function processTurn(vault: Vault, o: Opts, say: Out, first: boolean): Pro
       // eslint-disable-next-line no-await-in-loop
       const drained = await drainCaptureQueue(vault);
       for (const r of drained.ingested) if (r.created || r.added) say(`采集 ${r.source.client}:${r.source.id}：${r.created ? '新会话' : `+${r.added} 轮`}`);
-      for (const s of drained.skipped) say(`跳过 ${s.request.split('/').pop()}：${s.reason}`);
+      for (const s of drained.skipped) say(`跳过 ${basename(s.request)}：${s.reason}`);
       if (!isLlmConfigured()) {
         if (pass === 0) say('没有配置 LLM：会话已存进来源层，但不会抽取。配置后运行 zhiwo process。');
         break;
@@ -307,7 +314,7 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
     // Only an agent export explicitly named as one: a Memory.md elsewhere (a Drive folder, a coding
     // workspace) is somebody's notes, not what an agent remembered about the user.
     const agentExport = o.from === 'muse';
-    out(`找到 agent 文件：${docs.map((d) => d.file.split('/').pop()).join('、')}${agentExport ? '' : '（没有导入：如果这是 Meta Muse 的导出，加 --from muse）'}`);
+    out(`找到 agent 文件：${docs.map((d) => basename(d.file)).join('、')}${agentExport ? '' : '（没有导入：如果这是 Meta Muse 的导出，加 --from muse）'}`);
     if (agentExport && !o['dry-run']) await importAgentDocs(vault, docs, client, out);
   }
   if (!plan || (!plan.conversations && !plan.empty && !plan.skipped)) {

@@ -1,7 +1,8 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { buildSkillMd, parseSkillMd, scanForInjection, slugify, type ParsedSkillMd } from './lib/skillMd.js';
+import { scanMemoryText } from './guard.js';
+import { buildSkillMd, parseSkillMd, slugify, type ParsedSkillMd } from './lib/skillMd.js';
 import { withFileLock } from './lock.js';
 import type { Vault } from './vault.js';
 import { writeLockPath } from './layout.js';
@@ -69,7 +70,7 @@ export class SkillStore {
     try { parsed = parseSkillMd(text); } catch { return null; }
     let meta: { proposedBy?: string } = {};
     try { meta = JSON.parse(readFileSync(join(this.dir(status), slug, META), 'utf8')); } catch { /* none */ }
-    return { ...parsed, slug, status, proposedBy: meta.proposedBy, findings: scanForInjection(parsed.body), path };
+    return { ...parsed, slug, status, proposedBy: meta.proposedBy, findings: scanMemoryText(`${parsed.description}\n${parsed.body}`), path };
   }
 
   list(status: Skill['status'] | 'all' = 'active'): Skill[] {
@@ -122,7 +123,7 @@ export class SkillStore {
     const parsed = parseSkillMd(text);
     const slug = nameSlug(parsed.name, 'skill');
     const status: Skill['status'] = by === 'user' ? 'active' : 'proposed';
-    const findings = scanForInjection(parsed.body);
+    const findings = scanMemoryText(`${parsed.description}\n${parsed.body}`);
     const dir = join(this.dir(status), slug);
     const path = join(dir, 'SKILL.md');
     const md = buildSkillMd(parsed);

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { atomicWrite } from './fsutil.js';
 import { resolveProject, slugFromRemote } from './project.js';
 import { safeSourceName, type IngestResult } from './sources.js';
@@ -7,7 +7,7 @@ import {
   TRANSCRIPT_CLIENTS, findCodexSession, parseTranscript, type TranscriptClient,
 } from './transcripts.js';
 import type { Vault } from './vault.js';
-import { statePath } from './layout.js';
+import { dshTranscriptsPath, statePath } from './layout.js';
 
 /**
  * Session capture (plan step 1, M4).
@@ -152,6 +152,10 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
       }
       out.ingested.push(r);
       done();
+      if (req.client === 'dsh' && req.event === 'end') {
+        const dshDir = resolve(dshTranscriptsPath(vault.root)) + sep;
+        if (resolve(path).startsWith(dshDir)) rmSync(path, { force: true });
+      }
     } catch (err) {
       const reason = (err as Error).message.slice(0, 200);
       out.skipped.push({ request: file, reason });

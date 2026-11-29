@@ -1,6 +1,7 @@
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pendingCaptures } from './capture.js';
 import { estimateTokens } from './delivery.js';
 import { buildExtractionPrompt, extract, type LlmCall } from './extract.js';
 import { contentHash } from './history.js';
@@ -63,11 +64,35 @@ export interface Cursor {
   version: string;
   /** Hash of the turn just before the cursor, to notice it growing. */
   lastHash: string | null;
+  /** Byte length of the source file when all its turns were extracted. */
+  sourceBytes?: number | null;
   /** Failures in a row at the cursor. */
   attempts: number;
   error: string | null;
   updated: string;
 }
+
+type CursorRow = {
+  source: string;
+  cursor: number;
+  version: string;
+  last_hash: string | null;
+  source_bytes: number | null;
+  attempts: number;
+  error: string | null;
+  updated: string;
+};
+
+const toCursor = (r: CursorRow): Cursor => ({
+  source: r.source,
+  cursor: r.cursor,
+  version: r.version,
+  lastHash: r.last_hash,
+  sourceBytes: r.source_bytes,
+  attempts: r.attempts,
+  error: r.error,
+  updated: r.updated,
+});
 
 export class OpsStore {
   private readonly db: DatabaseSync;
@@ -78,8 +103,12 @@ export class OpsStore {
     this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS cursors (
         source TEXT PRIMARY KEY, cursor INTEGER NOT NULL, version TEXT NOT NULL, last_hash TEXT,
-        attempts INTEGER NOT NULL DEFAULT 0, error TEXT, updated TEXT NOT NULL
+        source_bytes INTEGER, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, updated TEXT NOT NULL
       );`);
+    const cols = this.db.prepare('PRAGMA table_info(cursors)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'source_bytes')) {
+      this.db.exec('ALTER TABLE cursors ADD COLUMN source_bytes INTEGER');
+    }
   }
 
   static for(vault: Vault): OpsStore { return new OpsStore(statePath(vault.root, 'ops.sqlite')); }
@@ -87,16 +116,20 @@ export class OpsStore {
   close(): void { this.db.close(); }
 
   get(source: string): Cursor | null {
-    const r = this.db.prepare('SELECT * FROM cursors WHERE source = ?').get(source) as
-      { source: string; cursor: number; version: string; last_hash: string | null; attempts: number; error: string | null; updated: string } | undefined;
-    return r ? { source: r.source, cursor: r.cursor, version: r.version, lastHash: r.last_hash, attempts: r.attempts, error: r.error, updated: r.updated } : null;
+    const r = this.db.prepare('SELECT * FROM cursors WHERE source = ?').get(source) as CursorRow | undefined;
+    return r ? toCursor(r) : null;
+  }
+
+  all(): Map<string, Cursor> {
+    const rows = this.db.prepare('SELECT * FROM cursors').all() as CursorRow[];
+    return new Map(rows.map((r) => [r.source, toCursor(r)]));
   }
 
   put(c: Omit<Cursor, 'updated'>): void {
-    this.db.prepare(`INSERT INTO cursors (source, cursor, version, last_hash, attempts, error, updated) VALUES (?,?,?,?,?,?,?)
+    this.db.prepare(`INSERT INTO cursors (source, cursor, version, last_hash, source_bytes, attempts, error, updated) VALUES (?,?,?,?,?,?,?,?)
       ON CONFLICT (source) DO UPDATE SET cursor=excluded.cursor, version=excluded.version, last_hash=excluded.last_hash,
-        attempts=excluded.attempts, error=excluded.error, updated=excluded.updated`)
-      .run(c.source, c.cursor, c.version, c.lastHash, c.attempts, c.error, new Date().toISOString());
+        source_bytes=excluded.source_bytes, attempts=excluded.attempts, error=excluded.error, updated=excluded.updated`)
+      .run(c.source, c.cursor, c.version, c.lastHash, c.sourceBytes ?? null, c.attempts, c.error, new Date().toISOString());
   }
 
   resetFailed(): number {
@@ -164,18 +197,34 @@ export interface PipelineStatus {
   version: string;
 }
 
+/**
+ * Fast check whether an envelope has nothing left to extract: all turns already extracted,
+ * same extractor version, not failed, and the source file byte size has not changed.
+ */
+function isCaughtUpFast(env: Source, row: Cursor | undefined): boolean {
+  if (!row || row.attempts >= MAX_ATTEMPTS) return false;
+  if (row.version !== EXTRACT_VERSION) return false;
+  if (row.cursor < env.turnCount) return false;
+  if (row.sourceBytes == null || env.bytes == null) return false;
+  return env.bytes === row.sourceBytes;
+}
+
 export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; now?: number } = {}): PipelineStatus {
   const ops = OpsStore.for(vault);
   const st: PipelineStatus = {
     sources: 0, parked: 0, caughtUp: 0, pending: 0, open: 0, failed: 0, outdated: 0, pendingTokens: 0, version: EXTRACT_VERSION,
   };
   try {
+    const rows = ops.all();
     for (const env of vault.sources.list()) {
       st.sources += 1;
       if (!env.extract && !opts.includeParked) { st.parked += 1; continue; }
+      const row = rows.get(sourceKey(env));
+      if (row && row.attempts >= MAX_ATTEMPTS) { st.failed += 1; continue; }
+      if (isCaughtUpFast(env, row)) { st.caughtUp += 1; continue; }
       const s = vault.sources.get(env.client, env.id);
       if (!s) continue;
-      const plan = planSource(s, ops.get(sourceKey(s)), { now: opts.now });
+      const plan = planSource(s, row ?? null, { now: opts.now });
       if (plan.state === 'failed') { st.failed += 1; continue; }
       if (plan.state === 'outdated') st.outdated += 1;
       const closed = plan.windows.filter((w) => w.closed);
@@ -188,6 +237,30 @@ export function pipelineStatus(vault: Vault, opts: { includeParked?: boolean; no
     ops.close();
   }
   return st;
+}
+
+/** Whether there is captured or closed extraction work waiting for the background worker. */
+export function hasPendingWork(vault: Vault, now = Date.now()): boolean {
+  if (pendingCaptures(vault.root).length > 0) return true;
+  const envs = vault.sources.list();
+  if (!envs.length) return false;
+  const ops = OpsStore.for(vault);
+  try {
+    const rows = ops.all();
+    for (const env of envs) {
+      if (!env.extract) continue;
+      const row = rows.get(sourceKey(env));
+      if (row && row.attempts >= MAX_ATTEMPTS) continue;
+      if (isCaughtUpFast(env, row)) continue;
+      const s = vault.sources.get(env.client, env.id);
+      if (!s) continue;
+      const plan = planSource(s, row ?? null, { now });
+      if (plan.state === 'ready' && plan.windows.some((w) => w.closed)) return true;
+    }
+    return false;
+  } finally {
+    ops.close();
+  }
 }
 
 export interface ProcessOptions {
@@ -237,11 +310,14 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
     const envelopes = vault.sources.list().reverse() // oldest first: records keep their time order
       .filter((e) => (opts.onlyKeys ? opts.onlyKeys.has(sourceKey(e))
         : (e.extract || opts.includeParked) && (!opts.only || sourceKey(e) === opts.only || e.id === opts.only)));
+    const rows = ops.all();
     for (const env of envelopes) {
+      const key = sourceKey(env);
+      const row = rows.get(key) ?? null;
+      if (row && row.attempts >= MAX_ATTEMPTS) continue;
+      if (isCaughtUpFast(env, row ?? undefined)) continue;
       const source = vault.sources.get(env.client, env.id);
       if (!source) continue;
-      const key = sourceKey(source);
-      const row = ops.get(key);
       const plan = planSource(source, row, opts);
       if (plan.state !== 'ready') continue;
       const policy = vault.policy(source.client);
@@ -282,7 +358,11 @@ export async function processSources(vault: Vault, opts: ProcessOptions = {}): P
             llm,
             heldFor,
           });
-          ops.put({ source: key, cursor: w.end, version: EXTRACT_VERSION, lastHash: turnHash(source, w.end), attempts: 0, error: null });
+          let sourceBytes: number | null = null;
+          if (w.end === source.turns.length) {
+            try { sourceBytes = statSync(join(vault.root, source.path)).size; } catch { /* gone */ }
+          }
+          ops.put({ source: key, cursor: w.end, version: EXTRACT_VERSION, lastHash: turnHash(source, w.end), sourceBytes, attempts: 0, error: null });
           attempts = 0;
           ok = true;
           result.created += r.created;

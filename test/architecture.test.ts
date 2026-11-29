@@ -62,7 +62,7 @@ describe('package layering', () => {
     core: [],
     server: ['core'],
     cli: ['core', 'server', 'dsh-plugin'],
-    'dsh-plugin': [], // runs inside another tool's process and talks to `zhiwo` as a subprocess
+    'dsh-plugin': ['core'], // runs inside another tool's process; uses core for redaction and types only
   };
   /** npm name → package directory, from the package.json files (the CLI's name is plain `zhiwo`). */
   const NAME = new Map(PACKAGES.map((pkg) => [JSON.parse(read(`packages/${pkg}/package.json`)).name as string, pkg] as const));
@@ -151,9 +151,9 @@ describe('one implementation per rule', () => {
       homes: ['packages/core/src/project.ts'],
     },
     {
-      rule: 'the state directory name → statePath (the dsh plugin has no dependencies, so it spells it out)',
+      rule: 'the state directory name → statePath',
       piece: (s) => s === '.zhiwo' || s.startsWith('/.zhiwo') || s.startsWith('\\.zhiwo'),
-      homes: ['packages/core/src/layout.ts', 'packages/dsh-plugin/src/index.ts'],
+      homes: ['packages/core/src/layout.ts'],
     },
     {
       rule: 'the vault write lock path → writeLockPath',

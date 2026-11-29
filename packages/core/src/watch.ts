@@ -21,6 +21,15 @@ export interface FoundExport {
 /** A file still being written (a browser download in progress) is left for the next scan. */
 const SETTLE_MS = 15_000;
 
+const hasConversationsJson = (dir: string): boolean => {
+  if (existsSync(join(dir, 'conversations.json'))) return true;
+  try {
+    return readdirSync(dir).some((f) => /^conversations(?:-\d+)?\.json$/i.test(f));
+  } catch {
+    return false;
+  }
+};
+
 export function findExports(dir: string, opts: { now?: number; seen?: (path: string, stamp: string) => boolean } = {}): FoundExport[] {
   const now = opts.now ?? Date.now();
   const out: FoundExport[] = [];
@@ -32,7 +41,7 @@ export function findExports(dir: string, opts: { now?: number; seen?: (path: str
     const isZip = e.isFile() && /\.zip$/i.test(e.name);
     if (!isZip && !e.isDirectory()) continue;
     // Folders: only an unpacked export, never a walk through every project in Downloads.
-    if (!isZip && !/^takeout/i.test(e.name) && !existsSync(join(p, 'conversations.json')) && !existsSync(join(p, 'Takeout'))) continue;
+    if (!isZip && !/^takeout/i.test(e.name) && !hasConversationsJson(p) && !existsSync(join(p, 'Takeout'))) continue;
     let st;
     try { st = statSync(p); } catch { continue; }
     if (now - st.mtimeMs < SETTLE_MS) continue;

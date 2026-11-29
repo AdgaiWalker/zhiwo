@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Vault, pipelineStatus, isLlmConfigured, compileSession } from '@zhiwo/core';
+import { Vault, isLlmConfigured, compileSession, pendingCaptures, hasPendingWork } from '@zhiwo/core';
 import { backfillCommand, captureCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
 import { fail, openVault, readStdin, selfLaunch, print, type Command, type Ctx } from '../command.js';
 
@@ -53,28 +53,34 @@ function hookCmd({ rest, home, client }: Ctx): void {
     } catch (err) {
       if (process.env.ZHIWO_DEBUG) console.error(err);
     }
+    if (client === 'antigravity') process.stdout.write('{"decision":"allow"}');
+    else if (client === 'gemini-cli') process.stdout.write('{}');
     return;
   }
   if (rest[0] !== 'session-start') fail('未知的 hook：session-start 或 capture');
-  // A hook must never break the host tool: on any error, print nothing and exit 0.
+  // A hook must never break the host tool: on any error, print nothing (or {} for Antigravity) and exit 0.
   try {
-    if (process.env.ZHIWO_OFF) return;
+    if (process.env.ZHIWO_OFF) {
+      if (client === 'antigravity') process.stdout.write('{}');
+      return;
+    }
     const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
-    const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
+    const cwd = payload.cwd ?? payload.workspacePaths?.[0] ?? payload.workspace_roots?.[0] ?? process.cwd();
     const vault = openVault(home);
     const s = compileSession(vault, vault.policy(client), { cwd });
-    // Work left over from earlier sessions (a Codex session's last part closes only after 30
-    // idle minutes, with no hook firing then): give the worker a chance now. Cheap: it exits
-    // at once if another worker runs or there is nothing to do.
-    if (isLlmConfigured() && pipelineStatus(vault).pending > 0) {
+    // Work left over from earlier sessions (pending captures or closed windows): give the worker a chance now.
+    if (pendingCaptures(vault.root).length > 0 || (isLlmConfigured() && hasPendingWork(vault))) {
       spawnWorker(home, selfLaunch());
     }
     const out = client === 'cursor'
       ? { additional_context: s.text }
-      : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
+      : client === 'antigravity'
+        ? { injectSteps: s.text ? [{ systemMessage: { systemMessage: s.text } }] : [] }
+        : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
     process.stdout.write(JSON.stringify(out));
   } catch (err) {
     if (process.env.ZHIWO_DEBUG) console.error(err);
+    if (client === 'antigravity') process.stdout.write('{}');
   }
 }
 

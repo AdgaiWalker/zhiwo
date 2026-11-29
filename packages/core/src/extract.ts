@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { servedFilter } from './compile.js';
+import { canServe, policyCovers } from './delivery.js';
 import type { Hit } from './index-db.js';
 import { contentJaccard, hasUpdateMarkers, isCjkDominant } from './lib/contradictionGuards.js';
 import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, LlmNotConfiguredError, type CompleteOptions } from './lib/llmClient.js';
-import { hybridRecall, rememberSemantic } from './semantic.js';
+import { ensureEmbedded, hybridRecall, VectorCache } from './semantic.js';
 import {
-  BASES, FACETS, KINDS, SELF_FACETS, isBasis, isFacet, isKind, isValidContext, type Basis, type Facet, type Item, type Kind,
+  BASES, FACETS, KINDS, PROCESSABLE, SELF_FACETS, isBasis, isFacet, isKind, isValidContext,
+  type Basis, type ClientPolicy, type Facet, type Item, type Kind,
 } from './types.js';
 import type { Vault } from './vault.js';
 
@@ -212,6 +215,8 @@ export interface ExtractOptions {
   ownWords?: string;
   /** Hold everything written for the user (untrusted client). */
   heldFor?: string;
+  /** Optional caller policy (MCP extract_memories): enforces readable neighbours and writable spaces/facets. */
+  policy?: ClientPolicy;
   /** Preview only: return what would be written without writing. */
   dryRun?: boolean;
 }
@@ -254,8 +259,17 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   const spaces = [...new Set([opts.space, selfSpace])];
   const spaceFor = (facet: Facet): string => (
     (SELF_FACETS as readonly string[]).includes(facet) ? selfSpace : opts.space);
+  const resolveTargetSpace = (facet: Facet): string | null => {
+    const preferred = spaceFor(facet);
+    if (!opts.policy) return preferred;
+    if (policyCovers(opts.policy, preferred, facet)) return preferred;
+    if (policyCovers(opts.policy, opts.space, facet)) return opts.space;
+    return null;
+  };
   let existingHits: Hit[] = [];
-  const live = { spaces, statuses: ['active', 'hypothesis'] };
+  const live = opts.policy
+    ? servedFilter(opts.policy, { spaces, statuses: ['active', 'hypothesis'] })
+    : { spaces, statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE] };
   try {
     existingHits = (await hybridRecall(vault, text.slice(0, 2000), { ...live, limit: CONTRADICTION_CANDIDATES }, embedder)).hits;
   } catch { /* extraction still works without neighbours */ }
@@ -269,6 +283,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
       if (!have.has(h.item.id)) existingHits.push(h);
     }
   }
+  if (opts.policy) existingHits = existingHits.filter((h) => canServe(opts.policy!, h.item));
   const existing: Existing[] = existingHits.map((h) => ({
     id: h.item.id, title: h.item.title, snippet: h.item.body.slice(0, 300),
   }));
@@ -279,7 +294,7 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   const candidates = normalizeCandidates(extractArray(raw), text, opts.ownWords);
 
   // Same wording already on record → that record's id, so a repeat adds evidence instead of a copy.
-  const known = new Map(vault.list({ spaces, statuses: ['active', 'hypothesis'], limit: 5000 })
+  const known = new Map(vault.list({ ...live, limit: 5000 })
     .map((h) => [fingerprint(h.item.body), h.item.id] as const));
   const now = new Date();
   const observed = opts.observedAt && Number.isFinite(opts.observedAt.getTime()) && opts.observedAt.getTime() < now.getTime()
@@ -288,94 +303,134 @@ export async function extract(vault: Vault, conversationText: string, opts: Extr
   const timeOf = (i: { validFrom?: string; created: string }) => Date.parse(i.validFrom ?? i.created);
   const writtenHere = new Set<string>();
 
-  for (const candidate of candidates) {
-    const target = candidate.linkedIndex !== undefined ? existingHits[candidate.linkedIndex]?.item : undefined;
-    const evidence = [{ ref: opts.sourceRef, quote: candidate.quote, at: observedIso }];
-    const print = fingerprint(candidate.content);
-
-    if (opts.dryRun) { result.outcomes.push({ candidate, action: 'preview', target }); continue; }
-
-    // Fresh evidence for something already known: reinforce, don't duplicate.
-    if (candidate.relation === 'same' && target) {
-      const r = vault.support(target.id, evidence[0]!, now, { mayPromote: !opts.heldFor });
-      result.reinforced += 1;
-      result.outcomes.push({ candidate, action: 'reinforced', item: r.item, target });
-      continue;
+  if (opts.dryRun) {
+    for (const candidate of candidates) {
+      const target = candidate.linkedIndex !== undefined ? existingHits[candidate.linkedIndex]?.item : undefined;
+      result.outcomes.push({ candidate, action: 'preview', target });
     }
-    const sameText = known.get(print);
-    if (sameText && writtenHere.has(sameText)) {
-      // Repeated within this one conversation: one conversation is one piece of evidence.
-      result.duplicates += 1;
-      result.outcomes.push({ candidate, action: 'duplicate' });
-      continue;
+    return result;
+  }
+
+  // Pre-fetch semantic neighbours before taking the vault write lock so network embedding calls never hold it.
+  const preNeighbours = new Map<number, Hit[]>();
+  if (embedder) {
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const candidate = candidates[idx]!;
+      const target = candidate.linkedIndex !== undefined ? existingHits[candidate.linkedIndex]?.item : undefined;
+      if (candidate.relation === 'same' && target) continue;
+      if (known.has(fingerprint(candidate.content))) continue;
+      const targetSpace = resolveTargetSpace(candidate.facet);
+      if (!targetSpace) continue;
+      try {
+        const probe = [candidate.title, candidate.content].filter(Boolean).join('\n');
+        // eslint-disable-next-line no-await-in-loop
+        const r = await hybridRecall(vault, probe, {
+          spaces: [targetSpace], statuses: ['active', 'hypothesis'],
+          visibilities: opts.policy ? [...live.visibilities!] : [...PROCESSABLE], limit: 4,
+        }, embedder);
+        preNeighbours.set(idx, r.hits);
+      } catch { /* degrade to lexical-only */ }
     }
-    if (sameText) {
-      // Said again in another conversation: that is evidence, not a duplicate to drop.
-      const found = vault.get(sameText);
-      if (found && ['active', 'hypothesis'].includes(found.item.status)) {
-        const r = vault.support(sameText, evidence[0]!, now, { mayPromote: !opts.heldFor });
+  }
+
+  const toEmbed: Item[] = [];
+  vault.batch(() => {
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const candidate = candidates[idx]!;
+      const target = candidate.linkedIndex !== undefined ? existingHits[candidate.linkedIndex]?.item : undefined;
+      const evidence = [{ ref: opts.sourceRef, quote: candidate.quote, at: observedIso }];
+      const print = fingerprint(candidate.content);
+
+      // Fresh evidence for something already known: reinforce, don't duplicate.
+      if (candidate.relation === 'same' && target) {
+        const r = vault.support(target.id, evidence[0]!, now, { mayPromote: !opts.heldFor });
         result.reinforced += 1;
-        result.outcomes.push({ candidate, action: 'reinforced', item: r.item });
-      } else {
+        result.outcomes.push({ candidate, action: 'reinforced', item: r.item, target });
+        continue;
+      }
+      const sameText = known.get(print);
+      if (sameText && writtenHere.has(sameText)) {
+        // Repeated within this one conversation: one conversation is one piece of evidence.
         result.duplicates += 1;
         result.outcomes.push({ candidate, action: 'duplicate' });
+        continue;
       }
-      continue;
-    }
+      if (sameText) {
+        // Said again in another conversation: that is evidence, not a duplicate to drop.
+        const found = vault.get(sameText);
+        if (found && ['active', 'hypothesis'].includes(found.item.status) && (!opts.policy || canServe(opts.policy, found.item))) {
+          const r = vault.support(sameText, evidence[0]!, now, { mayPromote: !opts.heldFor });
+          result.reinforced += 1;
+          result.outcomes.push({ candidate, action: 'reinforced', item: r.item });
+        } else {
+          result.duplicates += 1;
+          result.outcomes.push({ candidate, action: 'duplicate' });
+        }
+        continue;
+      }
 
-    // The four evidence gates. All must hold for a supersede to execute.
-    const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
-    const gates = candidate.relation === 'updates' && !!target && target.status === 'active'
-      && !opts.heldFor
-      && believed
-      && !!candidate.quote
-      && hasUpdateMarkers(candidate.quote)
-      && contentJaccard(candidate.content, target.body) >= supersedeMinJaccard(candidate.content, target.body);
-    // Learned late: this conversation is OLDER than the record it updates. The newer one stands;
-    // this one is filed as the version it replaced, not as a contradiction to resolve.
-    const historical = !!opts.history && gates && timeOf(target!) > observed.getTime();
-    const contradicts = candidate.relation === 'updates' && !!target && !gates;
+      const targetSpace = resolveTargetSpace(candidate.facet);
+      if (!targetSpace) continue;
 
-    // eslint-disable-next-line no-await-in-loop
-    const r = await rememberSemantic(vault, {
-      body: candidate.content,
-      title: candidate.title,
-      facet: candidate.facet,
-      kind: candidate.kind,
-      basis: candidate.basis,
-      appliesTo: candidate.appliesTo,
-      eventDate: candidate.eventDate,
-      evidence,
-      space: spaceFor(candidate.facet),
-      source: opts.source,
-      heldFor: opts.heldFor,
-      supersedes: gates && !historical ? target!.id : undefined,
-      conflictsWith: contradicts ? [target!.id] : undefined,
-      observedAt: observed < now ? observedIso : undefined,
-    }, embedder);
-    known.set(print, r.item.id);
-    writtenHere.add(r.item.id);
-    if (historical && !r.held) {
-      const past = vault.markReplaced(r.item.id, target!.id, now);
-      result.historical += 1;
-      result.outcomes.push({ candidate, action: 'historical', item: past, target });
-      continue;
-    }
+      // The four evidence gates. All must hold for a supersede to execute.
+      const believed = candidate.basis === 'stated' || candidate.basis === 'corrected';
+      const gates = candidate.relation === 'updates' && !!target && target.status === 'active'
+        && !opts.heldFor
+        && believed
+        && !!candidate.quote
+        && hasUpdateMarkers(candidate.quote)
+        && contentJaccard(candidate.content, target.body) >= supersedeMinJaccard(candidate.content, target.body);
+      // Learned late: this conversation is OLDER than the record it updates. The newer one stands;
+      // this one is filed as the version it replaced, not as a contradiction to resolve.
+      const historical = !!opts.history && gates && timeOf(target!) > observed.getTime();
+      const contradicts = candidate.relation === 'updates' && !!target && !gates;
 
-    if (r.item.status === 'hypothesis') result.hypotheses += 1;
-    if (r.held) {
-      result.held += 1;
-      result.outcomes.push({ candidate, action: 'held', item: r.item, target });
-    } else if (r.superseded) {
-      result.superseded += 1;
-      result.outcomes.push({ candidate, action: 'superseded', item: r.item, target });
-    } else if (r.item.conflicts.length) {
-      result.conflicts += 1;
-      result.outcomes.push({ candidate, action: 'conflict', item: r.item, target });
-    } else {
-      result.outcomes.push({ candidate, action: 'created', item: r.item, target });
+      const r = vault.remember({
+        body: candidate.content,
+        title: candidate.title,
+        facet: candidate.facet,
+        kind: candidate.kind,
+        basis: candidate.basis,
+        appliesTo: candidate.appliesTo,
+        eventDate: candidate.eventDate,
+        evidence,
+        space: targetSpace,
+        source: opts.source,
+        heldFor: opts.heldFor,
+        supersedes: gates && !historical ? target!.id : undefined,
+        conflictsWith: contradicts ? [target!.id] : undefined,
+        observedAt: observed < now ? observedIso : undefined,
+      }, now, { neighbours: preNeighbours.get(idx) });
+      known.set(print, r.item.id);
+      writtenHere.add(r.item.id);
+      if (r.item.visibility !== 'vault') toEmbed.push(r.item);
+      if (historical && !r.held) {
+        const past = vault.markReplaced(r.item.id, target!.id, now);
+        result.historical += 1;
+        result.outcomes.push({ candidate, action: 'historical', item: past, target });
+        continue;
+      }
+
+      if (r.item.status === 'hypothesis') result.hypotheses += 1;
+      if (r.held) {
+        result.held += 1;
+        result.outcomes.push({ candidate, action: 'held', item: r.item, target });
+      } else if (r.superseded) {
+        result.superseded += 1;
+        result.outcomes.push({ candidate, action: 'superseded', item: r.item, target });
+      } else if (r.item.conflicts.length) {
+        result.conflicts += 1;
+        result.outcomes.push({ candidate, action: 'conflict', item: r.item, target });
+      } else {
+        result.outcomes.push({ candidate, action: 'created', item: r.item, target });
+      }
+      result.created += 1;
     }
-    result.created += 1;
+  });
+
+  if (embedder && toEmbed.length) {
+    const cache = VectorCache.for(vault);
+    try { await ensureEmbedded(cache, embedder, toEmbed, toEmbed.length); } catch { /* write never depends on network */ } finally { cache.close(); }
   }
   return result;
 }
@@ -475,21 +530,46 @@ export async function importDrafts(
 ): Promise<{ created: Item[]; duplicates: number; held: number }> {
   const known = new Set(vault.list({ spaces: [opts.space], statuses: ['active', 'hypothesis'], limit: 5000 })
     .map((h) => fingerprint(h.item.body)));
-  const created: Item[] = [];
+  const unique: Draft[] = [];
   let duplicates = 0;
-  let held = 0;
-  const ref = `import:${opts.source}:${new Date().toISOString().slice(0, 10)}`;
   for (const d of drafts) {
     const print = fingerprint(d.content);
     if (known.has(print)) { duplicates += 1; continue; }
     known.add(print);
-    // eslint-disable-next-line no-await-in-loop
-    const r = await rememberSemantic(vault, {
-      body: d.content, title: d.title, facet: d.facet, tags: d.tags, space: opts.space,
-      basis: 'stated', evidence: [{ ref }], source: `import:${opts.source}`, heldFor: opts.heldFor,
-    }, opts.embedder ?? null);
-    created.push(r.item);
-    if (r.held) held += 1;
+    unique.push(d);
+  }
+  const embedder = opts.embedder ?? null;
+  const preNeighbours = new Map<number, Hit[]>();
+  if (embedder) {
+    for (let idx = 0; idx < unique.length; idx += 1) {
+      const d = unique[idx]!;
+      try {
+        const probe = [d.title?.trim(), d.content.trim()].filter(Boolean).join('\n');
+        // eslint-disable-next-line no-await-in-loop
+        const r = await hybridRecall(vault, probe, {
+          spaces: [opts.space], statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE], limit: 4,
+        }, embedder);
+        preNeighbours.set(idx, r.hits);
+      } catch { /* degrade to lexical */ }
+    }
+  }
+  const created: Item[] = [];
+  let held = 0;
+  const ref = `import:${opts.source}:${new Date().toISOString().slice(0, 10)}`;
+  vault.batch(() => {
+    for (let idx = 0; idx < unique.length; idx += 1) {
+      const d = unique[idx]!;
+      const r = vault.remember({
+        body: d.content, title: d.title, facet: d.facet, tags: d.tags, space: opts.space,
+        basis: 'stated', evidence: [{ ref }], source: `import:${opts.source}`, heldFor: opts.heldFor,
+      }, new Date(), { neighbours: preNeighbours.get(idx) });
+      created.push(r.item);
+      if (r.held) held += 1;
+    }
+  });
+  if (embedder && created.length) {
+    const cache = VectorCache.for(vault);
+    try { await ensureEmbedded(cache, embedder, created, created.length); } catch { /* write never depends on network */ } finally { cache.close(); }
   }
   return { created, duplicates, held };
 }

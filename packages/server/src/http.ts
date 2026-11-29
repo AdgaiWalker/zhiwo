@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, policyCoversSpace, projectFromSlug, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, type TokenInfo } from './auth.js';
-import { HttpError, corsHeaders, json, readBody } from './httpUtil.js';
+import { HttpError, cleanUrl, corsHeaders, json, readBody, requestPath } from './httpUtil.js';
 import { cleanConversationId } from './conversation.js';
 import { createServer } from './mcp.js';
 import { createOAuth } from './oauth.js';
@@ -39,6 +39,8 @@ export interface HttpOptions {
   onIngest?: (sourceRef: string) => void;
   /** Sessions idle longer than this are closed. */
   sessionIdleMs?: number;
+  /** DNS lookup override for validating dynamic client metadata URLs (tests). */
+  lookup?: (host: string) => Promise<{ address: string }[]>;
 }
 
 export interface HttpHandle {
@@ -61,18 +63,26 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   const auth = new AuthStore(opts.root);
   const approvalCode = opts.approvalCode ?? randomBytes(5).toString('hex').slice(0, 8);
   const sessions = new Map<string, Session>();
-  let base = (opts.publicUrl ?? '').replace(/\/+$/, '');
+  let base = cleanUrl(opts.publicUrl ?? '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
-  const oauth = createOAuth({ auth, root: opts.root, approvalCode, base: () => base });
+  const oauth = createOAuth({ auth, root: opts.root, approvalCode, base: () => base, lookup: opts.lookup });
 
-  const resourceMeta = (path: string) => `${base}/.well-known/oauth-protected-resource${path}`;
+  const baseParts = () => {
+    const u = new URL(base);
+    return { origin: u.origin, path: u.pathname.replace(/\/+$/, '') };
+  };
+
+  const resourceMeta = (path: string) => {
+    const { origin, path: prefix } = baseParts();
+    return `${origin}/.well-known/oauth-protected-resource${prefix}${path}`;
+  };
   const unauthorized = (res: ServerResponse, path: string, why = 'missing or invalid token') => {
     json(res, 401, { error: 'invalid_token', error_description: why }, {
       'www-authenticate': `Bearer realm="zhiwo", resource_metadata="${resourceMeta(path)}", error="invalid_token"`,
     });
   };
   /** A token issued for the read-only resource reaches nothing else. */
-  const readonlyOnly = (t: TokenInfo) => Boolean(t.resource && t.resource.replace(/\/+$/, '').endsWith('/mcp/readonly'));
+  const readonlyOnly = (t: TokenInfo) => Boolean(t.resource && cleanUrl(t.resource).endsWith('/mcp/readonly'));
   const forbidden = (res: ServerResponse, why: string) => json(res, 403, { error: 'insufficient_scope', error_description: why });
   const bearer = (req: IncomingMessage): TokenInfo | null => {
     const h = String(req.headers.authorization ?? '');
@@ -83,6 +93,7 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   // ------------------------------------------------------------ MCP sessions
 
   async function handleMcp(req: IncomingMessage, res: ServerResponse, path: string, token: TokenInfo) {
+    for (const [k, v] of Object.entries(corsHeaders())) res.setHeader(k, v);
     const profile = path === '/mcp/readonly' ? 'readonly' : 'full';
     const sid = req.headers['mcp-session-id'];
     let body: unknown;
@@ -187,7 +198,7 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
       const now = compileContext(vault, policy, { project: p, context, exclude: me.ids });
       const text = [me.text, now.text].filter(Boolean).join('\n\n');
       if (url.searchParams.get('format') === 'text') {
-        res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', ...corsHeaders() });
         res.end(text ? `${DATA_NOTICE}\n\n${text}` : '');
         return;
       }
@@ -199,13 +210,14 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', base);
-    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const at = requestPath(url, base);
+    const { path } = at;
 
     if (req.method === 'OPTIONS') { res.writeHead(204, corsHeaders()); res.end(); return; }
 
     if (path === '/' || path === '/health') { json(res, 200, { name: 'zhiwo', mcp: `${base}/mcp` }); return; }
 
-    if (await oauth.handle(req, res, url, path)) return;
+    if (await oauth.handle(req, res, url, at)) return;
 
     if (path === '/mcp' || path === '/mcp/readonly') {
       const token = bearer(req);

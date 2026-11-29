@@ -2,6 +2,10 @@
   "name": "zhiwo-monorepo",
   "private": true,
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
   "workspaces": [
     "packages/*"
   ],
@@ -10,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc -b packages/cli packages/dsh-plugin",
-    "typecheck": "tsc -b packages/cli",
+    "typecheck": "tsc -b packages/cli packages/dsh-plugin",
     "test": "vitest run",
     "zhiwo": "node packages/cli/dist/bin.js",
     "eval": "node scripts/eval-extraction.mjs"

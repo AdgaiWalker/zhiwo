@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Turn } from './sources.js';
 
@@ -38,15 +38,19 @@ const INJECTED_TAGS = [
   'local-command-stdout', 'local-command-stderr', 'local-command-caveat', 'create-pr-command', 'user-prompt-submit-hook',
   'environment_context', 'user_instructions', 'INSTRUCTIONS', 'turn_aborted', 'app-context', 'side-sessions-event',
   'session-start-hook', 'bash-input', 'bash-stdout', 'bash-stderr', 'local-command-output',
+  'ADDITIONAL_METADATA', 'USER_SETTINGS_CHANGE', 'SYSTEM_MESSAGE', 'CONTEXT_SUMMARY',
+  'attached_files', 'agent_skills', 'cursor_rules', 'open_and_recently_viewed_files', 'git_status',
+  'terminal_files_information', 'manually_attached_skills',
 ];
 const TAG_BLOCK = new RegExp(`<(${INJECTED_TAGS.join('|')})\\b[^>]*>[\\s\\S]*?(?:</\\1>|$)`, 'g');
 const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)(?:<\/pasted_content>|$)/g;
+const QUERY_WRAPPER = /<(?:user_query|USER_REQUEST)\b[^>]*>([\s\S]*?)<\/(?:user_query|USER_REQUEST)>/g;
 
 /** Split a user message into the user's own text and pasted blocks. */
 export function cleanUserText(raw: string): Turn[] {
   const pasted: string[] = [];
   let own = String(raw ?? '').replace(PASTED, (_m, inner: string) => { pasted.push(inner.trim()); return ' '; });
-  own = own.replace(TAG_BLOCK, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  own = own.replace(TAG_BLOCK, ' ').replace(QUERY_WRAPPER, (_m, inner: string) => `\n${inner}\n`).replace(/\n{3,}/g, '\n\n').trim();
   // Instruction files some tools paste in as a user message.
   // Instruction files some tools paste in, and whole-message blocks in a machine tag (snake_case
   // names, which HTML and JSX never use). A user's own `<div>…</div>` is kept.
@@ -78,7 +82,7 @@ const head = (line: string, n = 600) => line.slice(0, n);
  */
 const claudeWanted = (line: string): boolean => {
   if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return false;
-  if (line.includes('"tool_result"') && !line.includes('"type":"text"')) return false;
+  if (line.length > 4096 && line.includes('"type":"tool_result"') && !line.includes('"type":"text"')) return false;
   return true;
 };
 /** Codex: session metadata and message items only. */
@@ -121,17 +125,18 @@ export async function parseClaudeCode(path: string): Promise<ParsedSession> {
     if (typeof d.sessionId === 'string' && !innerId) innerId = d.sessionId;
     if (typeof d.cwd === 'string' && !cwd) cwd = d.cwd;
     const at = typeof d.timestamp === 'string' ? d.timestamp : undefined;
-    if (at) { if (!startedAt) startedAt = at; updatedAt = at; }
     const content = d.message?.content;
+    let hadText = false;
     if (d.type === 'user') {
       for (const text of textBlocks(content, ['text'])) {
-        for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+        for (const t of cleanUserText(text)) { push(turns, { ...t, ...(at ? { at } : {}) }); hadText = true; }
       }
     } else {
       for (const text of textBlocks(content, ['text'])) {
-        if (text.trim()) push(turns, { role: 'assistant', text: text.trim(), ...(at ? { at } : {}) });
+        if (text.trim()) { push(turns, { role: 'assistant', text: text.trim(), ...(at ? { at } : {}) }); hadText = true; }
       }
     }
+    if (hadText && at) { if (!startedAt) startedAt = at; updatedAt = at; }
   }
   const mtime = new Date(statSync(path).mtimeMs).toISOString();
   return { sessionId, innerId, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
@@ -208,8 +213,19 @@ export function parseGemini(path: string): ParsedSession {
     return '';
   };
   const turns: Turn[] = [];
-  let startedAt = typeof doc.startTime === 'string' ? doc.startTime : '';
-  let updatedAt = typeof doc.lastUpdated === 'string' ? doc.lastUpdated : '';
+  let startedAt = typeof doc.startTime === 'string' ? doc.startTime : typeof doc.createdAt === 'string' ? doc.createdAt : '';
+  let updatedAt = typeof doc.lastUpdated === 'string' ? doc.lastUpdated : typeof doc.updatedAt === 'string' ? doc.updatedAt : '';
+  let cwd = typeof doc.cwd === 'string' ? doc.cwd
+    : typeof doc.projectRoot === 'string' ? doc.projectRoot
+      : typeof doc.metadata?.cwd === 'string' ? doc.metadata.cwd
+        : typeof doc.metadata?.projectRoot === 'string' ? doc.metadata.projectRoot
+          : undefined;
+  if (!cwd && basename(dirname(path)) === 'chats') {
+    try {
+      const p = readFileSync(join(dirname(dirname(path)), '.project_root'), 'utf8').trim();
+      if (p) cwd = p;
+    } catch { /* no .project_root */ }
+  }
   for (const m of messages) {
     const kind = String(m.type ?? m.role ?? '').toLowerCase();
     const at = typeof m.timestamp === 'string' ? m.timestamp : undefined;
@@ -222,8 +238,116 @@ export function parseGemini(path: string): ParsedSession {
   const mtime = new Date(statSync(path).mtimeMs).toISOString();
   return {
     sessionId: basename(path).replace(/\.jsonl?$/, ''), innerId: typeof doc.sessionId === 'string' ? doc.sessionId : undefined,
-    startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns,
+    cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns,
   };
+}
+
+const cursorWanted = (line: string): boolean => {
+  if (!line.includes('"user"') && !line.includes('"assistant"')) return false;
+  if (line.length > 4096 && line.includes('"tool_result"') && !line.includes('"text"')) return false;
+  return true;
+};
+
+/** Cursor: `~/.cursor/projects/<project>/agent-transcripts/<id>.jsonl` (or `<id>/<id>.jsonl`). */
+export async function parseCursor(path: string): Promise<ParsedSession> {
+  const turns: Turn[] = [];
+  const sessionId = basename(path, '.jsonl');
+  let innerId: string | undefined;
+  let cwd: string | undefined;
+  let startedAt = '';
+  let updatedAt = '';
+  for await (const raw of lines(path, cursorWanted)) {
+    const d = raw as Record<string, any>;
+    if (d.isSidechain || d.isMeta) continue;
+    const role = String(d.role ?? d.message?.role ?? d.type ?? '').toLowerCase();
+    if (role !== 'user' && role !== 'assistant') continue;
+    if (typeof d.sessionId === 'string' && !innerId) innerId = d.sessionId;
+    if (typeof d.cwd === 'string' && !cwd) cwd = d.cwd;
+    const at = typeof d.timestamp === 'string' ? d.timestamp : undefined;
+    const content = d.message?.content ?? d.content ?? d.text;
+    const texts = typeof content === 'string'
+      ? [content]
+      : Array.isArray(content)
+        ? content
+          .filter((b): b is { text: string; type?: string; thought?: boolean } => !!b && typeof b === 'object'
+            && !b.thought
+            && (b.type === undefined || b.type === 'text' || b.type === 'input_text' || b.type === 'output_text')
+            && typeof b.text === 'string')
+          .map((b) => b.text)
+        : [];
+    let hadText = false;
+    if (role === 'user') {
+      for (const text of texts) {
+        for (const t of cleanUserText(text)) { push(turns, { ...t, ...(at ? { at } : {}) }); hadText = true; }
+      }
+    } else {
+      for (const text of texts) {
+        if (text.trim()) { push(turns, { role: 'assistant', text: text.trim(), ...(at ? { at } : {}) }); hadText = true; }
+      }
+    }
+    if (hadText && at) { if (!startedAt) startedAt = at; updatedAt = at; }
+  }
+  const mtime = new Date(statSync(path).mtimeMs).toISOString();
+  return { sessionId, innerId, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
+}
+
+const antigravityWanted = (line: string): boolean => line.includes('USER_INPUT')
+  || line.includes('PLANNER_RESPONSE')
+  || line.includes('"user"')
+  || line.includes('"assistant"')
+  || line.includes('"model"')
+  || line.includes('Active Workspaces:')
+  || line.includes('"cwd"');
+
+/** Antigravity: `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript[_full].jsonl`. */
+export async function parseAntigravity(path: string): Promise<ParsedSession> {
+  const siblingFull = join(dirname(path), 'transcript_full.jsonl');
+  const actualPath = basename(path) === 'transcript.jsonl' && existsSync(siblingFull) ? siblingFull : path;
+  const convId = /[/\\]brain[/\\]([^/\\]+)[/\\]/.exec(actualPath)?.[1];
+  const sessionId = convId ?? basename(actualPath).replace(/(_full)?\.jsonl$/, '');
+  const innerId = convId;
+  const turns: Turn[] = [];
+  let cwd: string | undefined;
+  let startedAt = '';
+  let updatedAt = '';
+  const textOf = (c: unknown): string => {
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) return c.map(textOf).filter(Boolean).join('\n');
+    if (c && typeof c === 'object') {
+      const o = c as Record<string, unknown>;
+      if (o.thought === true || o.type === 'thinking') return '';
+      if (typeof o.text === 'string') return o.text;
+      if (typeof o.content === 'string') return o.content;
+    }
+    return '';
+  };
+  for await (const raw of lines(actualPath, antigravityWanted)) {
+    const step = raw as Record<string, any>;
+    if (!cwd) {
+      if (typeof step.cwd === 'string' && step.cwd.trim()) cwd = step.cwd.trim();
+      else if (typeof step.content === 'string' && step.content.includes('Active Workspaces:')) {
+        const m = /Active Workspaces:\s*\r?\n-\s*([^\r\n]+)/.exec(step.content);
+        if (m?.[1]?.trim()) cwd = m[1].trim();
+      }
+    }
+    if (step.source === 'SYSTEM') continue;
+    const type = String(step.type ?? '').toUpperCase();
+    const role = String(step.role ?? '').toLowerCase();
+    const at = typeof step.created_at === 'string' ? step.created_at
+      : typeof step.timestamp === 'string' ? step.timestamp : undefined;
+    const rawText = textOf(step.content ?? step.message?.content ?? step.text).trim();
+    if (!rawText) continue;
+    let hadText = false;
+    if (type === 'USER_INPUT' || (!type && role === 'user')) {
+      for (const t of cleanUserText(rawText)) { push(turns, { ...t, ...(at ? { at } : {}) }); hadText = true; }
+    } else if (type === 'PLANNER_RESPONSE' || (!type && (role === 'assistant' || role === 'model'))) {
+      push(turns, { role: 'assistant', text: rawText, ...(at ? { at } : {}) });
+      hadText = true;
+    }
+    if (hadText && at) { if (!startedAt) startedAt = at; updatedAt = at; }
+  }
+  const mtime = new Date(statSync(actualPath).mtimeMs).toISOString();
+  return { sessionId, innerId, cwd, startedAt: startedAt || mtime, updatedAt: updatedAt || mtime, turns };
 }
 
 /** DeepSeek Harness, via @zhiwo/dsh-plugin: JSON lines of `{ role, text, at }` the plugin writes itself. */
@@ -244,16 +368,20 @@ function parseDsh(path: string): ParsedSession {
   };
 }
 
-export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'gemini-cli', 'dsh'] as const;
+export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'antigravity', 'dsh'] as const;
 export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
 
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
   if (client === 'gemini-cli') return Promise.resolve(parseGemini(path));
   if (client === 'dsh') return Promise.resolve(parseDsh(path));
+  if (client === 'cursor') return parseCursor(path);
+  if (client === 'antigravity') return parseAntigravity(path);
   return client === 'codex' ? parseCodex(path) : parseClaudeCode(path);
 }
 
 export interface TranscriptFile { client: TranscriptClient; path: string; mtime: number; bytes: number }
+
+const codexBase = (home?: string) => (home ? join(home, '.codex') : (process.env.CODEX_HOME || join(homedir(), '.codex')));
 
 /** Session files on this machine, newest first. Only top-level session files, not sub-agent logs. */
 export function findTranscripts(client: TranscriptClient, opts: { since?: number; home?: string } = {}): TranscriptFile[] {
@@ -277,6 +405,22 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
     }
   } else if (client === 'dsh') {
     return out; // its transcripts live in the vault and are queued by the plugin itself
+  } else if (client === 'cursor') {
+    const base = join(home, '.cursor', 'projects');
+    let dirs: string[] = [];
+    try { dirs = readdirSync(base); } catch { return []; }
+    for (const d of dirs) {
+      const root = join(base, d, 'agent-transcripts');
+      let entries;
+      try { entries = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        if (e.isFile() && e.name.endsWith('.jsonl')) add(join(root, e.name));
+        else if (e.isDirectory() && e.name !== 'subagents') {
+          const nested = join(root, e.name, `${e.name}.jsonl`);
+          if (existsSync(nested)) add(nested);
+        }
+      }
+    }
   } else if (client === 'gemini-cli') {
     const base = join(home, '.gemini', 'tmp');
     let dirs: string[] = [];
@@ -285,6 +429,19 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       let files: string[] = [];
       try { files = readdirSync(join(base, d, 'chats')); } catch { continue; }
       for (const f of files) if (/\.jsonl?$/.test(f)) add(join(base, d, 'chats', f));
+    }
+  } else if (client === 'antigravity') {
+    for (const variant of ['antigravity', 'antigravity-cli', 'antigravity-ide']) {
+      const base = join(home, '.gemini', variant, 'brain');
+      let dirs: string[] = [];
+      try { dirs = readdirSync(base); } catch { continue; }
+      for (const d of dirs) {
+        const logs = join(base, d, '.system_generated', 'logs');
+        const full = join(logs, 'transcript_full.jsonl');
+        const compact = join(logs, 'transcript.jsonl');
+        if (existsSync(full)) add(full);
+        else if (existsSync(compact)) add(compact);
+      }
     }
   } else {
     const walk = (dir: string, depth: number) => {
@@ -296,15 +453,20 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
         else if (e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith('.jsonl')) add(p);
       }
     };
-    walk(join(home, '.codex', 'sessions'), 0);
+    walk(join(codexBase(opts.home), 'sessions'), 0);
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
 /** A Codex hook may not say where the session file is: find it by session id. */
-export function findCodexSession(sessionId: string, home = homedir()): string | null {
-  if (!sessionId) return null;
+export function findCodexSession(sessionId: string, home?: string): string | null {
+  const id = sessionId.trim();
+  if (id.length < 6) return null;
   // Newest first: when several rollout files share the id, the active one is the latest.
-  const hit = findTranscripts('codex', { home, since: Date.now() - 7 * 86_400_000 }).find((f) => f.path.includes(sessionId));
+  const hit = findTranscripts('codex', { home, since: Date.now() - 7 * 86_400_000 })
+    .find((f) => {
+      const base = basename(f.path, '.jsonl');
+      return base === id || base.endsWith(`-${id}`);
+    });
   return hit && existsSync(hit.path) ? hit.path : null;
 }

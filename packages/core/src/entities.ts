@@ -7,7 +7,7 @@ import { extractArray, type LlmCall } from './extract.js';
 import type { Hit } from './index-db.js';
 import { completeJSON, isLlmConfigured } from './lib/llmClient.js';
 import { whenOf } from './time.js';
-import type { ClientPolicy, Item } from './types.js';
+import { PROCESSABLE, type ClientPolicy, type Item } from './types.js';
 import type { Vault } from './vault.js';
 import { withFileLock } from './lock.js';
 import { nameSlug } from './skills.js';
@@ -150,15 +150,19 @@ export function writeEntityPage(vault: Vault, entity: Entity, text: string): str
 /** Extra hits for a query that names an entity: records using its OTHER names. */
 export function entityNeighbours(vault: Vault, query: string, filter: Parameters<Vault['list']>[0]): Hit[] {
   const store = new EntityStore(vault);
-  const out: Hit[] = [];
+  const out = new Map<string, Hit>();
   for (const e of store.list()) {
     const names = [e.name, ...e.aliases];
     if (!mentions(query, names)) continue; // word-aware: an entity called Go is not in "google"
-    for (const h of vault.list({ ...filter, limit: 100_000 })) {
-      if (mentions(`${h.item.title}\n${h.item.body}`, names)) out.push({ ...h, score: 0.5 });
+    for (const name of names) {
+      for (const h of vault.search(name, { ...filter, limit: 50 })) {
+        if (!out.has(h.item.id) && mentions(`${h.item.title}\n${h.item.body}`, names)) {
+          out.set(h.item.id, { ...h, score: 0.5 });
+        }
+      }
     }
   }
-  return out;
+  return [...out.values()];
 }
 
 export interface EntitySuggestion { name: string; kind: EntityKind; aliases: string[]; records: number }
@@ -171,7 +175,7 @@ export interface EntitySuggestion { name: string; kind: EntityKind; aliases: str
 export async function suggestEntities(vault: Vault, opts: { llm?: LlmCall | null; min?: number } = {}): Promise<EntitySuggestion[]> {
   const store = new EntityStore(vault);
   const known = new Set(store.list().flatMap((e) => [e.name, ...e.aliases].map((n) => n.toLowerCase())));
-  const records = vault.list({ statuses: ['active', 'hypothesis'], limit: 100_000 }).map((h) => h.item);
+  const records = vault.list({ statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE], limit: 100_000 }).map((h) => h.item);
   const min = opts.min ?? 3;
   const llm = opts.llm === undefined ? (isLlmConfigured() ? completeJSON : null) : opts.llm;
   if (llm) {

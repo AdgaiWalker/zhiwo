@@ -60,9 +60,13 @@ const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
 export function analyzeVoice(vault: Vault, opts: { clients?: string[]; maxMessages?: number } = {}): VoiceCard {
   const msgs: { text: string; source: string; at?: string }[] = [];
   const refs = new Map<string, string>();
+  const maxMsgs = opts.maxMessages ?? 20_000;
   for (const env of vault.sources.list()) {
+    if (msgs.length >= maxMsgs) break;
     if (env.fidelity !== 'verbatim') continue; // a model's summary is not the user's voice
     if (opts.clients?.length && !opts.clients.includes(env.client)) continue;
+    const userBrought = env.channel === 'import' || env.channel === 'backfill' || env.channel === 'manual';
+    if (!userBrought && !opts.clients?.includes(env.client) && vault.policy(env.client).trust !== 'trusted') continue;
     const s = vault.sources.get(env.client, env.id);
     if (!s) continue;
     const ref = evidenceRef(s);
@@ -75,7 +79,7 @@ export function analyzeVoice(vault: Vault, opts: { clients?: string[]; maxMessag
       msgs.push({ text, source: ref, at: t.at });
       const at = t.at ?? s.updatedAt;
       if (!refs.has(ref) || refs.get(ref)! < at) refs.set(ref, at);
-      if (msgs.length >= (opts.maxMessages ?? 20_000)) break;
+      if (msgs.length >= maxMsgs) break;
     }
   }
   const n = msgs.length;

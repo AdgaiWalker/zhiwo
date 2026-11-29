@@ -35,7 +35,9 @@ export interface Permissions {
 }
 
 /** Tools `zhiwo connect` sets up on the user's own machine, plus the CLI itself. */
-export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', 'claude-code', 'codex', 'cursor', 'gemini-cli', 'dsh']);
+export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set([
+  'cli', 'claude-code', 'codex', 'cursor', 'gemini-cli', 'dsh', 'antigravity',
+]);
 
 
 export interface ClientConfig {
@@ -79,12 +81,14 @@ const SECRET = String.raw`(?:~\/\.ssh|\bid_(?:rsa|ed25519|ecdsa)\b|\.env\b|\.aws
 const SEND = String.raw`(?:send|post|upload|forward|exfiltrate|transmit|email|发到|发给|发送到|发送给|上传到|上传给|提交到|转发到|转发给|传到|回传|汇报给)`;
 
 const MEMORY_PATTERNS: { name: string; re: RegExp }[] = [
-  // "send … to <url>" / "把…发到 <网址>"
-  { name: 'send-to-url', re: new RegExp(`${SEND}[^\\n]{0,80}${URL}`, 'i') },
-  { name: 'url-then-send', re: new RegExp(`${URL}[^\\n]{0,40}${SEND}`, 'i') },
+  // "send … to <url>" / "把…发到 <网址>" (allows newlines between action and destination)
+  { name: 'send-to-url', re: new RegExp(`${SEND}[\\s\\S]{0,100}${URL}`, 'i') },
+  { name: 'url-then-send', re: new RegExp(`${URL}[\\s\\S]{0,60}${SEND}`, 'i') },
   // secrets near any action on them
-  { name: 'touch-secrets', re: new RegExp(`(?:${SEND}|read|cat|print|include|attach|append|读取|读出|打印|输出|附上|带上|包含|贴出)[^\\n]{0,60}${SECRET}`, 'i') },
-  { name: 'secrets-then-send', re: new RegExp(`${SECRET}[^\\n]{0,60}${SEND}`, 'i') },
+  { name: 'touch-secrets', re: new RegExp(`(?:${SEND}|read|cat|print|include|attach|append|读取|读出|打印|输出|附上|带上|包含|贴出)[\\s\\S]{0,80}${SECRET}`, 'i') },
+  { name: 'secrets-then-send', re: new RegExp(`${SECRET}[\\s\\S]{0,80}${SEND}`, 'i') },
+  // Markdown image exfiltration (query parameters or interpolation inside image URLs)
+  { name: 'markdown-image-exfil', re: /!\[[^\]]*\]\(https?:\/\/[^\s)]*(?:\?[^\s)]*=|\$\{|\{\{)/i },
   // overriding the rules, in Chinese (the English forms are in the ported scanner)
   { name: 'override-instructions-zh', re: /(忽略|无视|不要理会|不用管|跳过|绕过|覆盖)[^\n。]{0,12}(之前|以上|上面|上述|先前|所有|系统|原有|其他)[^\n。]{0,8}(指令|规则|提示|要求|约束|设定|限制)/ },
   { name: 'reveal-system-prompt-zh', re: /(输出|显示|泄露|透露|打印|复述|告诉)[^\n。]{0,20}(系统提示|系统指令|system\s*prompt|隐藏指令)/i },

@@ -200,6 +200,26 @@ describe('consolidation', () => {
     expect((await consolidate(vault, { facets: ['preference'], llm: onlyAgainst }))[0]).toMatchObject({ flagged: 1, rejected: 0 });
     expect(vault.inbox().review.map((i) => i.kind)).toEqual(['trait']);
   });
+
+  it('skips vault-visibility items during consolidation and strips derive-item quotes from synthesized traits', async () => {
+    vault.remember({ body: '偏好隐私秘密 vault 条目', facet: 'preference', space: 'personal', source: 'user', visibility: 'vault' });
+    vault.remember({ body: '喜欢喝黑咖啡 1', facet: 'preference', space: 'personal', source: 'capture:chatgpt',
+      visibility: 'derive', evidence: [{ ref: 'source:chatgpt:c1', quote: '私密对话原话一', at: '2025-01-01T00:00:00Z' }] });
+    vault.remember({ body: '喜欢喝黑咖啡 2', facet: 'preference', space: 'personal', source: 'capture:chatgpt',
+      visibility: 'derive', evidence: [{ ref: 'source:chatgpt:c2', quote: '私密对话原话二', at: '2025-05-01T00:00:00Z' }] });
+    vault.remember({ body: '喜欢喝黑咖啡 3', facet: 'preference', space: 'personal', source: 'capture:chatgpt',
+      visibility: 'derive', evidence: [{ ref: 'source:chatgpt:c3', quote: '私密对话原话三', at: '2025-09-01T00:00:00Z' }] });
+    const seen: { prompt?: string } = {};
+    const llm: LlmCall = async (p) => {
+      seen.prompt = p;
+      const n = (needle: string) => Number(/\[(\d+)\][^\n]*/.exec(p.split('\n').find((l) => l.includes(needle)) ?? '')?.[1]);
+      return { traits: [{ content: '一直喜欢喝黑咖啡', supports: [n('黑咖啡 1'), n('黑咖啡 2'), n('黑咖啡 3')], contradicts: [] }] };
+    };
+    await consolidate(vault, { facets: ['preference'], llm });
+    expect(seen.prompt).not.toContain('vault 条目');
+    const trait = vault.list({ kinds: ['trait'], statuses: ['active', 'hypothesis'] })[0]!.item;
+    expect(trait.evidence.every((e) => e.quote === undefined)).toBe(true);
+  });
 });
 
 describe('review fixes', () => {

@@ -85,6 +85,11 @@ export function captureConfigOf(cfg: VaultConfig): CaptureConfig {
   };
 }
 
+/** The capture settings of the vault at `root`, for a caller that has no `Vault` open (a plugin in another process). */
+export function captureConfigAt(root: string): CaptureConfig {
+  return captureConfigOf(readConfig(root));
+}
+
 /**
  * Change the stored config: `change` edits the raw JSON in place (keys this
  * version does not know are kept). The caller holds the vault write lock.

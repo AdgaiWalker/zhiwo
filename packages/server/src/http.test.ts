@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SkillStore, Vault, pipelineStatus, processSources, type LlmCall } from '@zhiwo/core';
-import { labelFor, startHttpServer, type HttpHandle } from './index.js';
+import { isSafePublicUrl, labelFor, startHttpServer, type HttpHandle } from './index.js';
 
 let root: string;
 let h: HttpHandle;
@@ -485,5 +486,98 @@ describe('the MCP SDK’s own OAuth client', () => {
       expect(JSON.stringify((await c.callTool({ name: 'get_me', arguments: {} })).content)).toContain('先给结论');
     } finally { await c.close(); }
     expect(h.auth.list()).toEqual([expect.objectContaining({ kind: 'refresh', label: 'claude-ai' })]);
+  });
+
+  it('adds CORS headers consistently, persists normalized OAuth scope across refresh, and supports subpath routing', async () => {
+    const health = await fetch(`${h.url}/health`);
+    expect(health.headers.get('access-control-allow-origin')).toBe('*');
+    const unauth = await fetch(`${h.url}/mcp`, { method: 'POST', body: '{}' });
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get('access-control-allow-origin')).toBe('*');
+
+    const { token } = h.auth.createPersonal('cli-cors');
+    const ctxText = await fetch(`${h.url}/v1/context?format=text`, { headers: { authorization: `Bearer ${token}` } });
+    expect(ctxText.status).toBe(200);
+    expect(ctxText.headers.get('access-control-allow-origin')).toBe('*');
+
+    const mcpInit = await fetch(`${h.url}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } }),
+    });
+    expect(mcpInit.status).toBe(200);
+    expect(mcpInit.headers.get('access-control-allow-origin')).toBe('*');
+
+    // Normalized scope persisted through code exchange -> refresh rotation.
+    const reg = await (await fetch(`${h.url}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [REDIRECT] }),
+    })).json() as { client_id: string };
+    const { verifier, challenge } = pkce();
+    const ok = await fetch(`${h.url}/oauth/authorize`, {
+      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        response_type: 'code', client_id: reg.client_id, redirect_uri: REDIRECT,
+        code_challenge: challenge, code_challenge_method: 'S256', scope: '  zhiwo   offline_access ', approval_code: CODE,
+      }),
+    });
+    const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
+    const tok = await (await fetch(`${h.url}/oauth/token`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, client_id: reg.client_id, code_verifier: verifier }),
+    })).json() as { refresh_token: string; scope: string };
+    expect(tok.scope).toBe('zhiwo offline_access');
+    const refreshed = await (await fetch(`${h.url}/oauth/token`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tok.refresh_token, client_id: reg.client_id }),
+    })).json() as { access_token: string; scope: string };
+    expect(refreshed.scope).toBe('zhiwo offline_access');
+    expect(h.auth.verify(refreshed.access_token)?.scope).toBe('zhiwo offline_access');
+
+    // Subpath publicUrl strips base prefix and reports RFC 9728 metadata with prefix.
+    const sub = await startHttpServer({ root, port: 0, publicUrl: 'https://gw.example/sub', approvalCode: CODE, embedder: null });
+    try {
+      const subPort = (sub.server.address() as AddressInfo).port;
+      const prm = await (await fetch(`http://127.0.0.1:${subPort}/.well-known/oauth-protected-resource/sub/mcp/readonly`)).json() as { resource: string };
+      expect(prm.resource).toBe('https://gw.example/sub/mcp/readonly');
+      const { token: subTok } = sub.auth.createPersonal('sub-cli');
+      expect((await fetch(`http://127.0.0.1:${subPort}/sub/v1/context`, { headers: { authorization: `Bearer ${subTok}` } })).status).toBe(200);
+    } finally { await sub.close(); }
+  });
+
+  it('blocks private/loopback/metadata SSRF client_id URLs and checks checkpoint spaces + conversation_id', async () => {
+    await expect(isSafePublicUrl('https://127.0.0.1/client.json')).resolves.toBe(false);
+    await expect(isSafePublicUrl('https://169.254.169.254/latest/meta-data')).resolves.toBe(false);
+    await expect(isSafePublicUrl('https://[::ffff:127.0.0.1]/client.json')).resolves.toBe(false);
+    await expect(isSafePublicUrl('https://localhost/client.json')).resolves.toBe(false);
+    await expect(isSafePublicUrl('https://internal.example/c.json', async () => [{ address: '10.0.0.1' }])).resolves.toBe(false);
+    await expect(isSafePublicUrl('https://public.example/c.json', async () => [{ address: '93.184.216.34' }])).resolves.toBe(true);
+    expect((await fetch(`${h.url}/oauth/authorize?response_type=code&client_id=${encodeURIComponent('https://127.0.0.1/c.json')}`)).status).toBe(400);
+
+    // Restrict client 'scoped-cp' to only projects/allowed-proj (so checkpoint outside that space is denied).
+    const cfgFile = join(root, '.zhiwo', 'config.json');
+    const cfg = JSON.parse(readFileSync(cfgFile, 'utf8'));
+    cfg.clients = { ...cfg.clients, 'scoped-cp': { spaces: ['projects/allowed-proj'], trust: 'trusted' } };
+    writeFileSync(cfgFile, JSON.stringify(cfg));
+    const { token } = h.auth.createPersonal('scoped-cp');
+    const client = new Client({ name: 'policy-test', version: '0.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+    try {
+      const denied = await client.callTool({ name: 'checkpoint', arguments: { summary: '不应写入 personal' } });
+      expect(denied.isError).toBe(true);
+    } finally { await client.close(); }
+
+    // conversation_id isolates evidence across calls in one session.
+    const { token: tok2 } = h.auth.createPersonal('conv-cli');
+    const c2 = new Client({ name: 'conv-test', version: '0.0.0' });
+    await c2.connect(new StreamableHTTPClientTransport(new URL(`${h.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tok2}` } } }));
+    try {
+      const r1 = await c2.callTool({ name: 'remember', arguments: { content: '习惯早睡早起', facet: 'behavior', basis: 'observed', conversation_id: 'day-1' } });
+      const id = /(\d{8}-[0-9a-f]{8})/.exec(JSON.stringify(r1.content))![1]!;
+      await c2.callTool({ name: 'reinforce', arguments: { id, quote: '十点睡', conversation_id: 'day-2' } });
+      const v = Vault.open(root);
+      try {
+        expect(v.get(id)!.item.evidence.map((e) => e.ref)).toEqual(['session:conv-cli:day-1', 'session:conv-cli:day-2']);
+      } finally { v.close(); }
+    } finally { await c2.close(); }
   });
 });

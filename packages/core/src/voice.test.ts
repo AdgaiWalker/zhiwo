@@ -77,4 +77,13 @@ describe('voice card', () => {
     expect(second.id).not.toBe(first.id);
     expect(vault.get(first.id)!.item).toMatchObject({ status: 'superseded', supersededBy: second.id });
   });
+
+  it('skips non-user-initiated untrusted proxy/api verbatim sources unless explicitly listed', () => {
+    vault.sources.ingest({
+      id: 'bot-1', client: 'untrusted-bot', channel: 'proxy', kind: 'chat', fidelity: 'verbatim',
+      occurredAt: '2025-08-01T00:00:00Z', space: 'personal', ended: true, extract: false,
+    }, [{ role: 'user', text: '不应该被混进用户原话的机器人消息喵喵喵' }]);
+    expect(analyzeVoice(vault).text).not.toContain('喵喵喵');
+    expect(analyzeVoice(vault, { clients: ['untrusted-bot'] }).messages).toBe(1);
+  });
 });

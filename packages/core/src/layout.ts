@@ -13,6 +13,11 @@ export function statePath(root: string, ...parts: string[]): string {
   return join(root, STATE_DIR, ...parts);
 }
 
+/** Where the DeepSeek Harness plugin leaves the turns it sees, one JSONL file per session, until they are ingested. */
+export function dshTranscriptsPath(root: string): string {
+  return statePath(root, 'transcripts', 'dsh');
+}
+
 /** The lock every mutation of the vault holds (see lock.ts). One path, so every writer contends on the same file. */
 export function writeLockPath(root: string): string {
   return statePath(root, 'write.lock');

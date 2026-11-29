@@ -14,9 +14,9 @@ Zhiwo 是一个本地优先、开源的个人上下文工具。它不是又一�
 - **分场合**：记录可以只在某个场合成立（写代码、写推特……），AI 只拿到当前场合适用的部分。
 - **看得见 AI 读了什么**：每次读取都记在 `.zhiwo/receipts.jsonl`。
 
-> 状态：早期版本。本地内核、本地 MCP、会话注入、记忆模型、语义检索、LLM 抽取和导入、会话自动采集、历史回填、ChatGPT / Claude 官方导出导入、修订历史和活动日志、回看（那时候 / 时间线 / AI 读了什么）已完成；远程 connector 还没有。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
+> 状态：核心能力已完成——本地内核、MCP（stdio + Streamable HTTP / OAuth 2.1）、会话注入、记忆模型、语义检索、LLM 抽取和导入、会话自动采集（Claude Code / Codex / Cursor / Gemini CLI / Antigravity / dsh）、历史回填、ChatGPT / Claude / Gemini 官方导出导入、修订历史和活动日志、回看（那时候 / 时间线 / AI 读了什么）。做到哪了见 [docs/roadmap.md](docs/roadmap.md)。
 >
-> **关于写入的安全**：不受信任的客户端（默认是除 Claude Code、Codex、Cursor 之外的所有客户端）写入的记录会先被扣住，你确认后才给 AI；任何 AI 写入的内容只要像指令（外发数据、读取凭据、执行命令、绕过规则）也会被扣住。这是基于规则的检查，换一种说法的恶意内容可能漏过，见下方「写入的信任」。
+> **关于写入的安全**：不受信任的客户端（默认是除 Claude Code、Codex、Cursor、Gemini CLI、Antigravity 之外的所有客户端）写入的记录会先被扣住，你确认后才给 AI；任何 AI 写入的内容只要像指令（外发数据、读取凭据、执行命令、绕过规则）也会被扣住。这是基于规则的检查，换一种说法的恶意内容可能漏过，见下方「写入的信任」。
 
 ## 快速开始
 
@@ -36,17 +36,20 @@ zhiwo init                      # 创建 ~/zhiwo（可用 --home 或 ZHIWO_HOME 
 
 ```bash
 zhiwo connect all --dry-run     # 先看会改哪些文件
-zhiwo connect all               # 接入 Claude Code、Codex、Cursor
+zhiwo connect all               # 接入本机已安装的 Claude Code、Codex、Cursor、Gemini CLI、Antigravity、dsh
 zhiwo context                   # 预览 AI 在会话开始时会看到什么
 ```
 
 `connect` 只增加或替换 `zhiwo` 自己的条目，改动前会把原文件备份成 `*.bak-zhiwo`。
 
-| 工具 | MCP | 会话开始注入 |
+| 工具 | MCP | 会话开始注入 / 采集 |
 | --- | --- | --- |
-| Claude Code | `claude mcp add --scope user zhiwo …` | `~/.claude/settings.json` 的 `SessionStart` 钩子 |
-| Codex | `~/.codex/config.toml` 的 `[mcp_servers.zhiwo]` | `~/.codex/hooks.json` 的 `SessionStart`（第一次需要在 Codex 里用 `/hooks` 确认信任） |
-| Cursor | `~/.cursor/mcp.json` | `~/.cursor/hooks.json` 的 `sessionStart`（Cursor 有时不会把内容交给模型，MCP 的 instructions 是兜底） |
+| Claude Code | `claude mcp add --scope user zhiwo …`（未装 CLI 时回退写入 `~/.claude.json`） | `~/.claude/settings.json` 的 `SessionStart` + `Stop`/`PreCompact`/`SessionEnd` |
+| Codex | `~/.codex/config.toml`（`$CODEX_HOME`）的 `[mcp_servers.zhiwo]`，并开启 `[features].hooks` | `~/.codex/hooks.json` 的 `SessionStart` + `Stop`（第一次需要在 Codex 里用 `/hooks` 确认） |
+| Cursor | `~/.cursor/mcp.json` | `~/.cursor/hooks.json` 的 `sessionStart` + `stop`/`preCompact`/`sessionEnd` |
+| Gemini CLI | `~/.gemini/settings.json` 的 `mcpServers.zhiwo`（`trust: true`） | `~/.gemini/settings.json` 的 `SessionStart` + `AfterAgent`/`PreCompress`/`SessionEnd` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/hooks.json` 的 `SessionStart` + `Stop` |
+| DeepSeek Harness | `$DSH_HOME/cordis.patch.yml` 的 `@zhiwo/dsh-plugin` 与 MCP 行 | 原生插件同步/异步注入 `systemPrompt.context`，每轮采集进来源层 |
 
 ## 命令行
 
@@ -74,7 +77,7 @@ zhiwo reindex
 
 ## 会话自动采集
 
-`zhiwo connect` 装好以后，你在 Claude Code、Codex 里的对话会自动存进资料库，不用手动记：
+`zhiwo connect` 装好以后，你在 Claude Code、Codex、Cursor、Gemini CLI、Antigravity 和 dsh 里的对话会自动存进资料库，不用手动记：
 
 - 每轮对话结束，钩子把会话交给后台进程，自己立刻返回（实测 0.07 秒），不拖慢工具。
 - 后台进程只存你和助手说的话，工具输出不存；存之前把认得出的密钥、密码、手机号等换成 `[已隐去]`。
@@ -147,7 +150,7 @@ zhiwo inbox                                                             # 抽取
 
 一条记录一旦生效，就会出现在之后每个工具的会话里。所以写入有两道检查，命中的记录不会被拒绝，而是**扣住**等你处理：
 
-- **客户端信任等级**。`trusted`：写入按依据直接生效，可以删除和撤回。`untrusted`：写入的记录一律先扣住，不能删除、不能替代已有记录，也不能替你「确认」。默认只有 Claude Code、Codex、Cursor 和命令行本身是 `trusted`。
+- **客户端信任等级**。`trusted`：写入按依据直接生效，可以删除和撤回。`untrusted`：写入的记录一律先扣住，不能删除、不能替代已有记录，也不能替你「确认」，追加的依据也不会促成升级。默认只有 Claude Code、Codex、Cursor、Gemini CLI、Antigravity 和命令行本身是 `trusted`。
 - **内容检查**。所有不是你亲手输入的内容（AI 写入的、抽取出来的、导入的）都会检查是否像一条指令：往某个网址发数据、读取密钥或密码、执行命令、绕过规则、瞒着用户、含不可见字符。命中就扣住，不管是哪个客户端写的。
 
 ```bash
@@ -257,11 +260,12 @@ claude.ai（含 Claude Duet）、ChatGPT 开发者模式、Grok 用 OAuth 连 `/
 
 ```bash
 npm run build     # tsc -b
+npm run typecheck # tsc -b packages/cli packages/dsh-plugin
 npm test          # vitest（CLI 测试会用到构建产物，先 build）
 npm run eval      # 抽取样例集，需要配置好 LLM，见 eval/README.md
 ```
 
-仓库结构：`packages/core`（资料库、索引、可信度规则、统一出口、上下文编译；`src/lib` 是从前身项目 Rememly 移植的模块）、`packages/server`（MCP）、`packages/cli`。
+仓库结构：`packages/core`（资料库、索引、可信度规则、统一出口、上下文编译；`src/lib` 是从前身项目 Rememly 移植的模块）、`packages/server`（MCP、OAuth HTTP 服务、日志代理）、`packages/cli`、`packages/dsh-plugin`（DeepSeek Harness 插件）。
 
 ## 许可
 

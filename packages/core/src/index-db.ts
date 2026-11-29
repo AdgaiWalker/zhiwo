@@ -10,10 +10,11 @@ import type { Item } from './types.js';
  * source of truth: deleting `.zhiwo/index.sqlite` loses nothing.
  */
 /**
+ * 4: store file byte size alongside mtime so same-millisecond updates never cache-hit.
  * 3: the full-text table is keyed by the items table's rowid. (2 deleted from it
  * by an unindexed `id` column: a full scan per write, 9 ms each at 10k records.)
  */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 interface Row {
   id: string; path: string; updated: string; data: string;
@@ -96,7 +97,7 @@ export class VaultIndex {
           CREATE TABLE items (
             id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, space TEXT NOT NULL, kind TEXT NOT NULL,
             facet TEXT NOT NULL, visibility TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
-            body TEXT NOT NULL, updated TEXT NOT NULL, mtime REAL NOT NULL,
+            body TEXT NOT NULL, updated TEXT NOT NULL, mtime REAL NOT NULL, size INTEGER NOT NULL DEFAULT 0,
             data TEXT NOT NULL
           );
           CREATE INDEX items_space_idx ON items(space, status);
@@ -167,7 +168,7 @@ export class VaultIndex {
         for (const u of fresh.upserts) {
           const old = u.isNew ? null : previous(u.rel);
           if (old && this.onExternalChange) this.onExternalChange(old, u.rel, false);
-          this.upsert(u.item, u.rel, u.mtime);
+          this.upsert(u.item, u.rel, u.mtime, u.size);
         }
         this.db.exec('COMMIT');
       } catch (err) {
@@ -185,16 +186,16 @@ export class VaultIndex {
 
   /** Read-only: what the files say versus what the index holds. */
   private plan(): {
-    upserts: { item: Item; rel: string; mtime: number; isNew: boolean }[];
+    upserts: { item: Item; rel: string; mtime: number; size: number; isNew: boolean }[];
     removals: string[];
     skipped: string[];
   } {
-    const known = new Map<string, number>();
-    for (const r of this.db.prepare('SELECT path, mtime FROM items').all() as { path: string; mtime: number }[]) {
-      known.set(r.path, r.mtime);
+    const known = new Map<string, { mtime: number; size: number }>();
+    for (const r of this.db.prepare('SELECT path, mtime, size FROM items').all() as { path: string; mtime: number; size: number }[]) {
+      known.set(r.path, { mtime: r.mtime, size: r.size });
     }
     const seen = new Set<string>();
-    const upserts: { item: Item; rel: string; mtime: number; isNew: boolean }[] = [];
+    const upserts: { item: Item; rel: string; mtime: number; size: number; isNew: boolean }[] = [];
     const removals: string[] = [];
     const skipped: string[] = [];
     const claimed = new Map<string, string>();
@@ -203,9 +204,15 @@ export class VaultIndex {
       const space = spaceOfPath(rel);
       if (!space) continue;
       let mtime: number;
-      try { mtime = statSync(abs).mtimeMs; } catch { continue; } // removed while we walked
+      let size: number;
+      try {
+        const st = statSync(abs);
+        mtime = st.mtimeMs;
+        size = st.size;
+      } catch { continue; } // removed while we walked
       seen.add(rel);
-      if (known.get(rel) === mtime) continue;
+      const k = known.get(rel);
+      if (k && k.mtime === mtime && k.size === size) continue;
       let item: Item | null;
       try { item = parseItem(readFileSync(abs, 'utf8'), space); } catch { continue; }
       if (!item) { if (known.has(rel)) removals.push(rel); continue; }
@@ -213,18 +220,18 @@ export class VaultIndex {
         ?? (claimed.get(item.id) !== rel ? claimed.get(item.id) : undefined);
       if (clash && existsSync(join(this.root, clash))) { skipped.push(`${rel} (duplicate id ${item.id}, kept ${clash})`); continue; }
       claimed.set(item.id, rel);
-      upserts.push({ item, rel, mtime, isNew: !known.has(rel) });
+      upserts.push({ item, rel, mtime, size, isNew: !k });
     }
     for (const path of known.keys()) if (!seen.has(path)) removals.push(path);
     return { upserts, removals, skipped };
   }
 
-  upsert(item: Item, rel: string, mtime: number): void {
+  upsert(item: Item, rel: string, mtime: number, size = 0): void {
     this.removePath(rel);
     this.removeId(item.id);
-    const { lastInsertRowid } = this.db.prepare('INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
       item.id, rel, item.space, item.kind, item.facet, item.visibility, item.status, item.title, item.body,
-      item.updated, mtime, JSON.stringify(item),
+      item.updated, mtime, size, JSON.stringify(item),
     );
     this.db.prepare('INSERT INTO items_fts (rowid, title, body, tags) VALUES (?,?,?,?)')
       .run(lastInsertRowid, item.title, item.body, [...item.tags, ...item.appliesTo].join(' '));

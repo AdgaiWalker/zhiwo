@@ -2,6 +2,10 @@
   "name": "@zhiwo/server",
   "version": "0.1.0",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
   "description": "Zhiwo MCP server (stdio)",
   "type": "module",
   "main": "./dist/index.js",

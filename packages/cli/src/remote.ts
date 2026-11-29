@@ -32,14 +32,14 @@ export function remoteGuide(url: string): string {
   Grok Bot（桌面 App 里添加自定义 connector）
     远程 HTTPS：URL ${url}/mcp，Header 填 Authorization: Bearer <zhiwo token create grok-bot 生成的 token>。
 
-  Codex / Claude Code / Cursor / Gemini CLI（本机）
-    zhiwo connect codex|claude-code|cursor|gemini-cli —— 走本地 stdio，不需要这个服务。
+  Codex / Claude Code / Cursor / Gemini CLI / Antigravity（本机）
+    zhiwo connect codex|claude-code|cursor|gemini-cli|antigravity —— 走本地 stdio，不需要这个服务。
+    Antigravity 也支持在 ~/.gemini/config/mcp_config.json 里填远程 Streamable HTTP URL：${url}/mcp。
     在别的机器上用：zhiwo token create <名字>，再把 ${url}/mcp 和 Bearer token 配进去。
 
   DeepSeek Harness（本机）
-    在 $DSH_HOME/cordis.patch.yml 加一行 @deepseek-ai/dsh-mcp-client：
-      serverName: zhiwo，transport: stdio，command: zhiwo，args: [mcp, --client, dsh]
-    或在 dsh 的 Web / 桌面版设置里添加。它的钩子桥接拿不到会话原文，对话不会被自动采集。
+    zhiwo connect dsh —— 安装原生插件（上下文注入 + 对话采集）并在 $DSH_HOME/cordis.patch.yml 配好 MCP 客户端。
+    也可以在 Web / 桌面版手动填 stdio（command: zhiwo, args: [mcp, --client, dsh]）或远程 ${url}/mcp（但只有原生插件会自动采集对话）。
 
   豆包「工作」（只有 Windows / Mac 客户端：插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器）
     传输选 HTTP，URL ${url}/mcp，自定义 Headers 加 Authorization: Bearer <zhiwo token create doubao 生成的 token>。
@@ -61,7 +61,7 @@ export async function serveCommand(home: string, o: Opts, out: Out, worker: () =
   if (!Number.isFinite(port) || port < 0 || port > 65535) throw new Error('--port 不是有效端口');
   const host = typeof o.host === 'string' ? o.host : '127.0.0.1';
   const publicUrl = typeof o['public-url'] === 'string' ? o['public-url'] : undefined;
-  if (publicUrl && !/^https?:\/\//.test(publicUrl)) throw new Error('--public-url 要以 https:// 开头');
+  if (publicUrl && !/^https?:\/\//.test(publicUrl)) throw new Error('--public-url 要以 https:// 或 http:// 开头');
   // OAuth metadata, `iss` and the consent form all carry the server's own address: it must be one clients can reach.
   if (!publicUrl && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
     throw new Error(`监听 ${host} 时要用 --public-url 指定客户端访问的地址（例如 http://192.168.1.5:${port}）`);

@@ -36,6 +36,7 @@ export type Stability = (typeof STABILITIES)[number];
 export const VISIBILITIES = ['vault', 'derive', 'agents', 'public'] as const;
 export type Visibility = (typeof VISIBILITIES)[number];
 export const SERVABLE: ReadonlySet<Visibility> = new Set(['agents', 'public']);
+export const PROCESSABLE: ReadonlySet<Visibility> = new Set(['derive', 'agents', 'public']);
 
 /**
  * hypothesis — not yet believed: a single observation or inference. Never served.
@@ -58,6 +59,8 @@ export interface Evidence {
   quote?: string;
   /** When the evidence was seen. */
   at?: string;
+  /** Set when added by an untrusted client; does not promote, raise confidence, or refresh aging. */
+  untrusted?: boolean;
 }
 
 export interface Item {

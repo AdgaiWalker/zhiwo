@@ -315,4 +315,15 @@ describe('sqlite-vec pruning', () => {
       expect(cache.nearest(emb.id, (await emb.embed(['回答']))[0]!, 10).map((n) => n.rid)).not.toContain(gone.id);
     } finally { cache.close(); }
   });
+
+  it('caps inline ensureEmbedded batching at 20 inside hybridRecall and reports remaining pending', async () => {
+    for (let i = 0; i < 25; i += 1) {
+      vault.remember({ body: `测试批量限制 第 ${i} 条回答`, facet: 'note', space: 'personal', source: 'user' });
+    }
+    const sent: string[] = [];
+    const r = await hybridRecall(vault, '回答', servedFilter(all, { limit: 5 }), fakeEmbedder(sent));
+    // 20 record embeddings + 1 query embedding
+    expect(sent).toHaveLength(21);
+    expect(r.pending).toBe(5);
+  });
 });

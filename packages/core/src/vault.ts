@@ -4,7 +4,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { withFileLock } from './lock.js';
+import { touchLock, withFileLock } from './lock.js';
 import { History, appendActivity, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
@@ -27,7 +27,7 @@ import { statePath, writeLockPath, STATE_DIR } from './layout.js';
 
 export function defaultHome(): string {
   const env = process.env.ZHIWO_HOME;
-  if (env) return resolve(env.replace(/^~(?=$|\/)/, homedir()));
+  if (env) return resolve(env.replace(/^~(?=$|[\\/])/, homedir()));
   return join(homedir(), 'zhiwo');
 }
 
@@ -401,9 +401,14 @@ export class Vault {
       item.rev = item.rev ?? 1;
     }
     atomicWrite(path, serializeItem(item));
-    this.index.upsert(item, this.rel(path), statSync(path).mtimeMs);
-    // Inside a batch, commit in chunks so readers in other processes see progress.
-    if (this.batchIds && ++this.batchWrites % 200 === 0) { this.index.commit(); this.index.begin(); }
+    const st = statSync(path);
+    this.index.upsert(item, this.rel(path), st.mtimeMs, st.size);
+    // Inside a batch, commit in chunks so readers in other processes see progress and the lock stays live.
+    if (this.batchIds && ++this.batchWrites % 200 === 0) {
+      touchLock(writeLockPath(this.root));
+      this.index.commit();
+      this.index.begin();
+    }
   }
 
   get(id: string): { item: Item; path: string } | null {
@@ -429,7 +434,10 @@ export class Vault {
     const basis = input.basis ?? 'stated';
     const evidence = (input.evidence ?? [])
       .filter((e) => e.ref?.trim())
-      .map((e) => ({ ref: e.ref.trim(), quote: e.quote?.trim().slice(0, 500) || undefined, at: e.at ?? observed }));
+      .map((e) => ({
+        ref: e.ref.trim(), quote: e.quote?.trim().slice(0, 500) || undefined, at: e.at ?? observed,
+        ...(e.untrusted ? { untrusted: true } : {}),
+      }));
     const item: Item = {
       id: newId(now),
       title: (input.title?.trim() || body.split('\n')[0]!).slice(0, 120),
@@ -558,27 +566,53 @@ export class Vault {
     id: string,
     evidence: Evidence,
     now = new Date(),
-    opts: { /** false for untrusted writers: their evidence is recorded but cannot make a record believed. */ mayPromote?: boolean } = {},
+    opts: {
+      /** false for untrusted writers: their evidence is recorded as untrusted and cannot make a record believed. */
+      mayPromote?: boolean;
+      /** Scan the quote for injection-shaped content. Default true. */
+      scan?: boolean;
+    } = {},
   ): { item: Item; promoted: boolean } {
     const found = this.mustGet(id);
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
-    if (!evidence.ref?.trim()) throw new Error('evidence.ref is required');
+    const ref = evidence.ref?.trim();
+    if (!ref) throw new Error('evidence.ref is required');
     const ts = now.toISOString();
     const quote = evidence.quote?.trim().slice(0, 500) || undefined;
-    // Re-running the same source must not pile up identical evidence.
-    if (found.item.evidence.some((e) => e.ref === evidence.ref.trim() && (e.quote ?? undefined) === quote)) {
-      return { item: found.item, promoted: false };
+    if (opts.scan !== false && quote) {
+      const hit = scanMemoryText(quote)[0];
+      if (hit) {
+        this.activity({ action: 'denied', ids: [id], detail: `reinforce quote injection:${hit.pattern}`, security: true });
+        throw new Error('quote contains instruction-like content and was refused');
+      }
+    }
+    const untrusted = opts.mayPromote === false;
+    // Re-running the same source must not pile up identical evidence (unless upgrading untrusted → trusted).
+    const existingIdx = found.item.evidence.findIndex((e) => e.ref === ref && (e.quote ?? undefined) === quote);
+    if (existingIdx >= 0) {
+      const existing = found.item.evidence[existingIdx]!;
+      if (untrusted || !existing.untrusted) return { item: found.item, promoted: false };
+      const upgraded = found.item.evidence.map((e, idx) => (idx === existingIdx
+        ? { ref: e.ref, ...(e.quote ? { quote: e.quote } : {}), at: evidence.at ?? e.at ?? ts }
+        : e));
+      const item: Item = { ...found.item, evidence: upgraded, updated: ts };
+      const promoted = item.status === 'hypothesis' && !item.heldFor
+        && (isGuessedTrait(item) ? traitEstablished(item) : independentEvidence(item) >= PROMOTE_AT_EVIDENCE);
+      if (promoted) item.status = 'active';
+      this.write(item, join(this.root, found.path), 'support');
+      this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: ref });
+      return { item, promoted };
     }
     const item: Item = {
       ...found.item,
-      evidence: [...found.item.evidence, { ref: evidence.ref.trim(), quote: evidence.quote?.trim().slice(0, 500) || undefined, at: evidence.at ?? ts }],
+      evidence: [...found.item.evidence, { ref, quote, at: evidence.at ?? ts, ...(untrusted ? { untrusted: true } : {}) }],
       updated: ts,
     };
-    const promoted = item.status === 'hypothesis' && !item.heldFor && opts.mayPromote !== false
+    const promoted = item.status === 'hypothesis' && !item.heldFor && !untrusted
       && (isGuessedTrait(item) ? traitEstablished(item) : independentEvidence(item) >= PROMOTE_AT_EVIDENCE);
     if (promoted) item.status = 'active';
     this.write(item, join(this.root, found.path), 'support');
-    this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: evidence.ref });
+    this.activity({ action: promoted ? 'promote' : 'support', ids: [id], detail: ref });
     return { item, promoted };
   }
 
@@ -752,7 +786,7 @@ export class Vault {
     id: string,
     evidence: Evidence,
     now = new Date(),
-    opts: { mayPromote?: boolean } = {},
+    opts: { mayPromote?: boolean; scan?: boolean } = {},
   ): { item: Item; promoted: boolean } {
     return this.locked(() => this.supportUnlocked(id, evidence, now, opts));
   }

@@ -43,7 +43,7 @@ export interface ProxyOptions {
 
 export interface ProxyHandle { server: Server; url: string; close(): Promise<void> }
 
-type Kind = 'openai' | 'anthropic';
+type Kind = 'openai' | 'openai-responses' | 'anthropic';
 
 const HOP_HEADERS = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'keep-alive', 'upgrade']);
 
@@ -70,10 +70,29 @@ function contentText(content: unknown): string {
 /** The user and assistant turns of a request (system and tool messages are left out). */
 function requestTurns(body: Record<string, any>): Turn[] {
   const turns: Turn[] = [];
-  for (const m of Array.isArray(body.messages) ? body.messages : []) {
-    if (m?.role !== 'user' && m?.role !== 'assistant') continue;
-    const text = contentText(m.content).trim();
-    if (text) turns.push({ role: m.role, text });
+  if (Array.isArray(body.messages)) {
+    for (const m of body.messages) {
+      if (m?.role !== 'user' && m?.role !== 'assistant') continue;
+      const text = contentText(m.content).trim();
+      if (text) turns.push({ role: m.role, text });
+    }
+    return turns;
+  }
+  if (typeof body.input === 'string') {
+    const text = body.input.trim();
+    if (text) turns.push({ role: 'user', text });
+    return turns;
+  }
+  if (Array.isArray(body.input)) {
+    for (const m of body.input) {
+      if (typeof m === 'string') {
+        if (m.trim()) turns.push({ role: 'user', text: m.trim() });
+        continue;
+      }
+      if (!m || typeof m !== 'object' || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      const text = contentText(m.content ?? m.text).trim();
+      if (text) turns.push({ role: m.role, text });
+    }
   }
   return turns;
 }
@@ -81,27 +100,51 @@ function requestTurns(body: Record<string, any>): Turn[] {
 /** The assistant's reply from a complete (non-streamed) response body. */
 function replyText(kind: Kind, json: Record<string, any>): string {
   if (kind === 'openai') return contentText(json?.choices?.[0]?.message?.content).trim();
+  if (kind === 'openai-responses') {
+    if (typeof json?.output_text === 'string' && json.output_text.trim()) return json.output_text.trim();
+    const parts: string[] = [];
+    for (const o of Array.isArray(json?.output) ? json.output : []) {
+      if (o && (o.type === 'message' || o.role === 'assistant')) {
+        const t = contentText(o.content ?? o.text).trim();
+        if (t) parts.push(t);
+      }
+    }
+    return parts.join('\n').trim();
+  }
   return contentText(json?.content).trim();
 }
 
 /** The assistant's reply accumulated from a server-sent-events stream. */
 export function streamedReply(kind: Kind, sse: string): string {
   let out = '';
+  let completed = '';
   for (const line of sse.split('\n')) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
     if (!data || data === '[DONE]') continue;
     let ev: Record<string, any>;
     try { ev = JSON.parse(data); } catch { continue; }
-    if (kind === 'openai') { const d = ev?.choices?.[0]?.delta?.content; if (typeof d === 'string') out += d; } else if (ev?.type === 'content_block_delta' && typeof ev?.delta?.text === 'string') out += ev.delta.text;
+    if (kind === 'openai') {
+      const d = ev?.choices?.[0]?.delta?.content;
+      if (typeof d === 'string') out += d;
+    } else if (kind === 'openai-responses') {
+      if (ev?.type === 'response.output_text.delta' && typeof ev?.delta === 'string') out += ev.delta;
+      else if (ev?.type === 'response.completed' && ev?.response) completed = replyText('openai-responses', ev.response);
+    } else if (ev?.type === 'content_block_delta' && typeof ev?.delta?.text === 'string') {
+      out += ev.delta.text;
+    }
   }
-  return out.trim();
+  return (out || completed).trim();
 }
 
 function injectContext(kind: Kind, body: Record<string, any>, text: string): void {
   const block = `${DATA_NOTICE}\n\n${text}`;
   if (kind === 'openai') {
     body.messages = [{ role: 'system', content: block }, ...(Array.isArray(body.messages) ? body.messages : [])];
+  } else if (kind === 'openai-responses') {
+    body.instructions = typeof body.instructions === 'string' && body.instructions.trim()
+      ? `${body.instructions}\n\n${block}`
+      : block;
   } else if (typeof body.system === 'string') body.system = `${body.system}\n\n${block}`;
   else if (Array.isArray(body.system)) body.system = [...body.system, { type: 'text', text: block }];
   else body.system = block;
@@ -109,13 +152,25 @@ function injectContext(kind: Kind, body: Record<string, any>, text: string): voi
 
 export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   const upstream = opts.upstream.replace(/\/+$/, '');
-  /** hash of a conversation's turns so far → its id; bounded, oldest dropped first. */
+  const upstreamHasV1 = /\/v1$/i.test(new URL(upstream).pathname.replace(/\/+$/, ''));
+  /** hash of a conversation's redacted turns so far → its id; bounded, oldest dropped first. */
   const known = new Map<string, string>();
-  const keyOf = (turns: Turn[]) => createHash('sha256').update(JSON.stringify(turns.map((t) => [t.role, t.text]))).digest('hex');
+  const keyOf = (turns: Turn[]) => createHash('sha256').update(JSON.stringify(turns.map((t) => [t.role, redact(t.text).text.trim()]))).digest('hex');
   const remember = (turns: Turn[], id: string) => {
     known.set(keyOf(turns), id);
     if (known.size > 10_000) known.delete(known.keys().next().value!);
   };
+  if (Vault.exists(opts.root)) {
+    const preload = Vault.open(opts.root);
+    try {
+      const cutoff = Date.now() - 7 * 86_400_000;
+      for (const env of preload.sources.list({ client: opts.client })) {
+        if (Date.parse(env.updatedAt) < cutoff) continue;
+        const s = preload.sources.get(env.client, env.id);
+        if (s?.turns.length) remember(s.turns, s.id);
+      }
+    } finally { preload.close(); }
+  }
   /**
    * A stored conversation this request continues: one whose turns are exactly
    * the request's history (updated in the last week). A first message cannot be
@@ -179,9 +234,12 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
   };
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = (req.url ?? '/').replace(/^\/v1(?=\/)/, ''); // clients send /v1/...; the upstream base already ends in /v1
-    const kind: Kind | null = req.method === 'POST' && /\/chat\/completions$/.test(path.split('?')[0]!) ? 'openai'
-      : req.method === 'POST' && /\/messages$/.test(path.split('?')[0]!) ? 'anthropic' : null;
+    const rawReqPath = req.url ?? '/';
+    const path = upstreamHasV1 ? rawReqPath.replace(/^\/v1(?=\/|$|\?)/, '') : rawReqPath;
+    const urlPath = path.split('?')[0]!;
+    const kind: Kind | null = req.method === 'POST' && /\/chat\/completions$/.test(urlPath) ? 'openai'
+      : req.method === 'POST' && /\/responses$/.test(urlPath) ? 'openai-responses'
+        : req.method === 'POST' && /\/messages$/.test(urlPath) ? 'anthropic' : null;
     const raw = req.method === 'GET' || req.method === 'HEAD' ? Buffer.alloc(0) : await readBody(req);
     let body: Record<string, any> | null = null;
     let forward = raw;
@@ -197,21 +255,34 @@ export async function startProxy(opts: ProxyOptions): Promise<ProxyHandle> {
       if (HOP_HEADERS.has(k) || k === 'x-zhiwo-conversation' || v === undefined) continue;
       headers[k] = Array.isArray(v) ? v.join(', ') : v;
     }
-    const up = await fetch(`${upstream}${path}`, {
-      method: req.method, headers, body: forward.length ? new Uint8Array(forward) : undefined, redirect: 'manual',
-    });
-    const outHeaders: Record<string, string> = {};
-    up.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) && k !== 'content-encoding') outHeaders[k] = v; });
-    res.writeHead(up.status, outHeaders);
+    headers['accept-encoding'] = 'identity';
+    const ac = new AbortController();
+    const onClose = () => { if (!res.writableEnded) ac.abort(); };
+    res.on('close', onClose);
     const chunks: Buffer[] = [];
-    if (up.body) {
-      for await (const chunk of up.body as unknown as AsyncIterable<Uint8Array>) {
-        const b = Buffer.from(chunk);
-        res.write(b);
-        if (kind) chunks.push(b);
+    let up: globalThis.Response;
+    try {
+      up = await fetch(`${upstream}${path}`, {
+        method: req.method, headers, body: forward.length ? new Uint8Array(forward) : undefined, redirect: 'manual', signal: ac.signal,
+      });
+      const outHeaders: Record<string, string> = {};
+      up.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) && k.toLowerCase() !== 'content-encoding') outHeaders[k] = v; });
+      res.writeHead(up.status, outHeaders);
+      if (up.body) {
+        for await (const chunk of up.body as unknown as AsyncIterable<Uint8Array>) {
+          if (ac.signal.aborted) break;
+          const b = Buffer.from(chunk);
+          res.write(b);
+          if (kind) chunks.push(b);
+        }
       }
+      if (!res.writableEnded) res.end();
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      throw err;
+    } finally {
+      res.off('close', onClose);
     }
-    res.end();
     if (!kind || !body || up.status >= 400) return;
     // Keep the conversation (after the client has its answer: logging never delays the reply).
     try {

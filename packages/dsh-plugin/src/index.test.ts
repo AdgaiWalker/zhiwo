@@ -1,5 +1,5 @@
 /// <reference types="vitest" />
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -84,5 +84,51 @@ describe('dsh plugin', () => {
     await emit('agent/created', { agent: { id: 'a', session: { id: 's' } } });
     expect(contexts[0]!.text({})).toBe('');
     await expect(emit('session/event', { id: 's' }, { type: 'user/message', data: { source: { kind: 'user' }, content: 'hi' } })).resolves.toBeUndefined();
+  });
+
+  it('uses runSync for Turn-1 context before agent/created resolves, redacts transcripts, cleans up subagents, and obeys capture off', async () => {
+    const syncCalls: string[][] = [];
+    const asyncCalls: string[][] = [];
+    const plugin = createPlugin({
+      home,
+      now: () => 1_764_300_000_000,
+      runSync: (args) => {
+        syncCalls.push(args);
+        return JSON.stringify({ hookSpecificOutput: { additionalContext: '同步 首轮 上下文' } });
+      },
+      run: async (args) => {
+        asyncCalls.push(args);
+        return JSON.stringify({ hookSpecificOutput: { additionalContext: '异步 上下文' } });
+      },
+    });
+    const { ctx, emit, contexts } = fakeDsh();
+    plugin(ctx);
+    const session = { id: 'turn1-sess', header: { cwd: '/work/p' } };
+    // Prompt assembled BEFORE agent/created fires: falls back synchronously.
+    expect(contexts[0]!.text({ session, agent: { id: 'a-main', session } })).toBe('同步 首轮 上下文');
+    expect(syncCalls).toHaveLength(1);
+    // agent/created reuses cached session context and registers subagent without re-invoking session-start.
+    await emit('agent/created', { agent: { id: 'a-sub', session } });
+    expect(asyncCalls).toHaveLength(0);
+    expect(contexts[0]!.text({ agent: { id: 'a-sub' } })).toBe('同步 首轮 上下文');
+
+    // Secret in user prompt is redacted before hitting .jsonl on disk.
+    await emit('session/event', session, { type: 'user/message', time: 1, data: { source: { kind: 'user' }, content: 'key=sk-ant-api03-FAKEfakeFAKEfakeFAKEfake' } });
+    await emit('session/event', session, { type: 'turn/end', time: 2, data: {} });
+    const raw = readFileSync(join(home, '.zhiwo', 'transcripts', 'dsh', 'turn1-sess.jsonl'), 'utf8');
+    expect(raw).not.toContain('FAKEfake');
+    expect(raw).toContain('[已隐去:anthropic-key]');
+
+    // Disposed deletes session and subagent entries from maps.
+    await emit('session/disposed', session);
+    expect(contexts[0]!.text({ agent: { id: 'a-sub' } })).toBe('');
+
+    // capture.enabled = false suppresses file write and hook queue call.
+    mkdirSync(join(home, '.zhiwo'), { recursive: true });
+    writeFileSync(join(home, '.zhiwo', 'config.json'), JSON.stringify({ capture: { enabled: false } }));
+    const offBefore = asyncCalls.length;
+    await emit('session/event', { id: 'off-sess' }, { type: 'user/message', time: 3, data: { source: { kind: 'user' }, content: 'should skip' } });
+    await emit('session/event', { id: 'off-sess' }, { type: 'turn/end', time: 4, data: {} });
+    expect(asyncCalls).toHaveLength(offBefore);
   });
 });

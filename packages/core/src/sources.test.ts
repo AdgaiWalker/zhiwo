@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { redact, type SourceInput, type Turn } from './index.js';
 import { SourceStore, parseSource, renderForExtraction, serializeSource, windowsOf } from './sources.js';
-import { cleanUserText, findTranscripts, parseClaudeCode, parseCodex } from './transcripts.js';
+import { cleanUserText, findCodexSession, findTranscripts, parseAntigravity, parseClaudeCode, parseCodex, parseCursor, parseGemini } from './transcripts.js';
 
 let root: string;
 let store: SourceStore;
@@ -70,6 +70,17 @@ describe('redact', () => {
     expect(file).not.toContain('FAKEfakeFAKEfake');
     expect(file).toMatch(/redactions:\n\s+\S+: 1/);
   });
+
+  it.each([
+    ['token zwp_FAKEfakeFAKEfake0000000000', 'zhiwo-token'],
+    ['key sk-or-v1-' + 'a1b2c3d4'.repeat(4), 'openrouter-key'],
+    ['hf_' + 'AbCdEf123456'.repeat(3), 'huggingface-token'],
+    ['glpat-FAKEfakeFAKEfake00000000', 'gitlab-token'],
+    ['bot 123456789:AA' + 'a'.repeat(33), 'telegram-token'],
+  ])('redacts %j as %s and bounds unquoted JSON assignments', (text, kind) => {
+    expect(redact(text).redactions.map((x) => x.kind)).toContain(kind);
+    expect(redact('{"apiKey":abcdef123456}').text).toBe('{"apiKey":[已隐去:secret-assignment]}');
+  });
 });
 
 describe('SourceStore', () => {
@@ -124,6 +135,15 @@ describe('SourceStore', () => {
     store.remove('codex:cx-1');
     expect(store.find('codex:cx-1')).toBeNull();
     expect(store.size().count).toBe(1);
+
+    // dsh staging file cleanup when deleting a dsh source.
+    const dshDir = join(root, '.zhiwo', 'transcripts', 'dsh');
+    mkdirSync(dshDir, { recursive: true });
+    const stFile = join(dshDir, 'dsh-1.jsonl');
+    writeFileSync(stFile, '{"role":"user","text":"hi"}\n');
+    store.ingest(env({ id: 'dsh-1', client: 'dsh' }), [t('user', 'hi')]);
+    store.remove('dsh:dsh-1');
+    expect(() => readFileSync(stFile)).toThrow();
   });
 });
 
@@ -207,5 +227,74 @@ describe('transcript parsers', () => {
     writeFileSync(join(root, '.codex', 'sessions', '2026', '11', '28', 'rollout-x.jsonl'), '');
     expect(findTranscripts('claude-code', { home: root }).map((f) => f.path.split('/').pop())).toEqual(['a.jsonl']);
     expect(findTranscripts('codex', { home: root })).toHaveLength(1);
+  });
+
+  it('unwraps user_query and USER_REQUEST while stripping metadata wrappers', () => {
+    expect(cleanUserText('<attached_files>a.ts</attached_files>\n<user_query>\n修复构建错误\n</user_query>'))
+      .toEqual([t('user', '修复构建错误')]);
+    expect(cleanUserText('<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA><CONTEXT_SUMMARY>sum</CONTEXT_SUMMARY><USER_REQUEST>优化检索速度</USER_REQUEST>'))
+      .toEqual([t('user', '优化检索速度')]);
+  });
+
+  it('keeps short Claude Code user messages mentioning tool_result and drops huge bare tool_results', async () => {
+    const f = join(root, 'cc-short.jsonl');
+    writeFileSync(f, [
+      JSON.stringify({ type: 'user', timestamp: '2026-11-28T10:00:00Z', message: { role: 'user', content: '为什么 tool_result 为空？' } }),
+      JSON.stringify({ type: 'user', timestamp: '2026-11-28T10:05:00Z', message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(5000) }] } }),
+    ].join('\n'));
+    const s = await parseClaudeCode(f);
+    expect(s.turns).toEqual([{ role: 'user', text: '为什么 tool_result 为空？', at: '2026-11-28T10:00:00Z' }]);
+    expect(s.updatedAt).toBe('2026-11-28T10:00:00Z');
+  });
+
+  it('parses Cursor, Antigravity (preferring transcript_full), Gemini .project_root, and finds Codex sessions via CODEX_HOME', async () => {
+    const curDir = join(root, '.cursor', 'projects', 'p', 'agent-transcripts', 'c-uuid');
+    mkdirSync(join(curDir, 'subagents'), { recursive: true });
+    const curFile = join(curDir, 'c-uuid.jsonl');
+    writeFileSync(curFile, [
+      JSON.stringify({ role: 'user', cwd: '/proj', timestamp: '2026-11-28T10:00:00Z', message: { content: '<user_query>检查登录</user_query>' } }),
+      JSON.stringify({ role: 'assistant', timestamp: '2026-11-28T10:00:05Z', message: { content: [{ type: 'thinking', text: 'skip' }, { type: 'text', text: '已检查' }] } }),
+    ].join('\n'));
+    writeFileSync(join(curDir, 'subagents', 'sub.jsonl'), JSON.stringify({ role: 'user', content: 'sub' }));
+    expect(findTranscripts('cursor', { home: root }).map((f) => f.path)).toEqual([curFile]);
+    expect(await parseCursor(curFile)).toMatchObject({
+      sessionId: 'c-uuid', cwd: '/proj', turns: [{ role: 'user', text: '检查登录', at: '2026-11-28T10:00:00Z' }, { role: 'assistant', text: '已检查', at: '2026-11-28T10:00:05Z' }],
+    });
+
+    const agLogs = join(root, '.gemini', 'antigravity-cli', 'brain', 'ag-conv-1', '.system_generated', 'logs');
+    mkdirSync(agLogs, { recursive: true });
+    writeFileSync(join(agLogs, 'transcript.jsonl'), `${JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'compact' })}\n`);
+    writeFileSync(join(agLogs, 'transcript_full.jsonl'), [
+      JSON.stringify({ type: 'USER_INPUT', source: 'SYSTEM', content: 'Active Workspaces:\n- /work/zhiwo\n' }),
+      JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-11-28T11:00:00Z', content: '<USER_REQUEST>完整审查</USER_REQUEST>' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', created_at: '2026-11-28T11:00:10Z', thinking: 'secret thought', content: '开始审查' }),
+    ].join('\n'));
+    expect(findTranscripts('antigravity', { home: root }).map((f) => f.path)).toEqual([join(agLogs, 'transcript_full.jsonl')]);
+    expect(await parseAntigravity(join(agLogs, 'transcript.jsonl'))).toMatchObject({
+      sessionId: 'ag-conv-1', innerId: 'ag-conv-1', cwd: '/work/zhiwo',
+      turns: [{ role: 'user', text: '完整审查', at: '2026-11-28T11:00:00Z' }, { role: 'assistant', text: '开始审查', at: '2026-11-28T11:00:10Z' }],
+    });
+
+    const gemProj = join(root, '.gemini', 'tmp', 'proj1');
+    mkdirSync(join(gemProj, 'chats'), { recursive: true });
+    writeFileSync(join(gemProj, '.project_root'), '/work/gem-repo\n');
+    const gf = join(gemProj, 'chats', 's1.json');
+    writeFileSync(gf, JSON.stringify({ createdAt: '2026-11-28T09:00:00Z', updatedAt: '2026-11-28T09:05:00Z', messages: [{ type: 'user', content: 'hi' }] }));
+    expect(parseGemini(gf)).toMatchObject({ cwd: '/work/gem-repo', startedAt: '2026-11-28T09:00:00Z', updatedAt: '2026-11-28T09:05:00Z' });
+
+    const cxHome = join(root, 'custom-codex');
+    mkdirSync(join(cxHome, 'sessions', '2026'), { recursive: true });
+    const fullId = '11111111-2222-3333-4444-555555555555';
+    const roll = join(cxHome, 'sessions', '2026', `rollout-2026-11-28T10-00-00-${fullId}.jsonl`);
+    writeFileSync(roll, '');
+    const saved = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = cxHome;
+    try {
+      expect(findCodexSession('111')).toBeNull();
+      expect(findCodexSession(fullId)).toBe(roll);
+    } finally {
+      if (saved === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = saved;
+    }
   });
 });

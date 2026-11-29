@@ -12,7 +12,7 @@ let root: string;
 let upstream: Server;
 let upUrl: string;
 let proxy: ProxyHandle;
-const seen: { path?: string; auth?: string; body?: any }[] = [];
+const seen: { path?: string; auth?: string; acceptEncoding?: string; body?: any }[] = [];
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'zhiwo-proxy-'));
@@ -26,8 +26,15 @@ beforeEach(async () => {
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
-      seen.push({ path: req.url, auth: req.headers.authorization as string, body });
+      seen.push({ path: req.url, auth: req.headers.authorization as string, acceptEncoding: req.headers['accept-encoding'] as string, body });
       if (req.url === '/v1/models') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[]}'); return; }
+      if (body?.stream && req.url?.endsWith('/responses')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"已流式"}\n\n');
+        res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"响应"}\n\n');
+        res.end('event: response.completed\ndata: {"type":"response.completed"}\n\n');
+        return;
+      }
       if (body?.stream) {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         res.write('data: {"choices":[{"delta":{"content":"好的，"}}]}\n\n');
@@ -36,6 +43,10 @@ beforeEach(async () => {
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url?.endsWith('/responses')) {
+        res.end(JSON.stringify({ id: 'resp_1', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Responses 收到' }] }] }));
+        return;
+      }
       res.end(JSON.stringify(req.url?.endsWith('/messages') ? { content: [{ type: 'text', text: '明白' }] } : { choices: [{ message: { role: 'assistant', content: '收到' } }] }));
     });
   });
@@ -135,6 +146,48 @@ describe('logging proxy', () => {
       const turns = v.sources.list({ client: 'cli-app' }).map((s) => v.sources.get('cli-app', s.id)!.turns.map((t) => t.text));
       expect(turns).toEqual(expect.arrayContaining([['用什么包管理器', '好的，用 pnpm。'], ['你好', '明白']]));
       expect(v.sources.get('cli-app', 'conv-7')).not.toBeNull();
+    } finally { v.close(); }
+  });
+
+  it('handles upstream without /v1, OpenAI /responses (stream & non-stream), identity encoding, and redacted history restart continuity', async () => {
+    const baseWithoutV1 = upUrl.replace(/\/v1$/, '');
+    proxy = await startProxy({ root, upstream: baseWithoutV1, client: 'resp-bot', port: 0, inject: true });
+    // Non-streamed /responses with string input + context injected into instructions
+    await fetch(`${proxy.url}/responses`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'accept-encoding': 'br, gzip' },
+      body: JSON.stringify({ model: 'gpt-5', instructions: '原有指示', input: '测一下 OPENAI_API_KEY=sk-proj-FAKEfakeFAKEfakeFAKE0000' }),
+    });
+    expect(seen[0]!.path).toBe('/v1/responses');
+    expect(seen[0]!.acceptEncoding).toBe('identity');
+    expect(seen[0]!.body.instructions).toContain('原有指示');
+    expect(seen[0]!.body.instructions).toContain('回答先给结论');
+
+    // Restart proxy and continue the redacted conversation via /responses array input: must preload and extend, not fork!
+    await proxy.close();
+    proxy = await startProxy({ root, upstream: baseWithoutV1, client: 'resp-bot', port: 0 });
+    await fetch(`${proxy.url}/responses`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gpt-5',
+        stream: true,
+        input: [
+          { role: 'user', content: '测一下 OPENAI_API_KEY=sk-proj-FAKEfakeFAKEfakeFAKE0000' },
+          { role: 'assistant', content: [{ type: 'output_text', text: 'Responses 收到' }] },
+          { role: 'user', content: '继续流式输出' },
+        ],
+      }),
+    });
+    const v = Vault.open(root);
+    try {
+      const list = v.sources.list({ client: 'resp-bot' });
+      expect(list).toHaveLength(1);
+      const turns = v.sources.get('resp-bot', list[0]!.id)!.turns;
+      expect(turns.map((t) => [t.role, t.text])).toEqual([
+        ['user', '测一下 OPENAI_API_KEY=[已隐去:openai-key]'],
+        ['assistant', 'Responses 收到'],
+        ['user', '继续流式输出'],
+        ['assistant', '已流式响应'],
+      ]);
     } finally { v.close(); }
   });
 });

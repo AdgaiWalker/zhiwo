@@ -87,7 +87,8 @@ adding a file. In short:
 - `packages/cli` — `bin.ts` parses flags and dispatches; commands live in `src/commands/*.ts` and register
   themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
   command bodies; `connect.ts` rewrites other tools' configs.
-- `packages/dsh-plugin` — DeepSeek Harness plugin; no dependencies, talks to `zhiwo` as a subprocess.
+- `packages/dsh-plugin` — DeepSeek Harness (`dsh`) Cordis plugin for turn-1/async context injection and
+  per-turn capture. Uses `@zhiwo/core` for redaction and types; talks to `zhiwo` as a subprocess.
 
 The lists of commands, MCP tools and environment variables are in [docs/reference.md](docs/reference.md) and
 nowhere else; a test fails if one is missing there.

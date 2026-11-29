@@ -2,6 +2,10 @@
   "name": "zhiwo",
   "version": "0.1.0",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
   "description": "Zhiwo 知我 — let every AI know who you are. CLI: init / connect / mcp / hook",
   "type": "module",
   "main": "./dist/bin.js",

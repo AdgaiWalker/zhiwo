@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
+import { BUILTIN_TRUSTED, LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
 import { TARGETS, connect, installedTargets, type Target } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
@@ -21,13 +21,13 @@ function connectCmd({ o, rest, home }: Ctx): void {
     try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }
   })();
   if (!wanted.length) fail(`指定要接入的工具：${TARGETS.join(' | ')} | all`);
-  const { bin } = selfLaunch();
+  const { node, bin } = selfLaunch();
   const dryRun = Boolean(o['dry-run']);
   for (const t of wanted) {
     if (!(TARGETS as readonly string[]).includes(t)) fail(`不支持的工具：${t}`);
     console.log(`\n[${t}]${dryRun ? '（dry run，未写入）' : ''}`);
     if (t === 'dsh' && !dshPluginPath) fail('找不到 @zhiwo/dsh-plugin（npm i -g @zhiwo/dsh-plugin 后再试）');
-    for (const c of connect(t as Target, { node: process.execPath, bin, home }, { dryRun, dshPluginPath })) {
+    for (const c of connect(t as Target, { node, bin, home }, { dryRun, dshPluginPath })) {
       console.log(`  ${c.file}: ${c.action}`);
       if (c.preview) console.log(`    ${c.preview}`);
     }
@@ -64,7 +64,7 @@ function trustCmd({ rest, home }: Ctx): void {
     return;
   }
   if (name) fail('zhiwo trust <客户端> trusted|untrusted');
-  const names = new Set(['claude-code', 'codex', 'cursor', ...Object.keys(vault.config().clients)]);
+  const names = new Set([...BUILTIN_TRUSTED, 'gemini-cli', 'dsh', 'claude-ai', 'chatgpt', 'grok', ...Object.keys(vault.config().clients)]);
   console.log('客户端的信任等级（没列出的客户端一律 untrusted）：\n');
   for (const n of names) {
     const p = vault.policy(n);

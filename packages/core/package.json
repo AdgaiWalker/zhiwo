@@ -2,6 +2,10 @@
   "name": "@zhiwo/core",
   "version": "0.1.0",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
   "description": "Vault, self model, spaces, visibility, SQLite index, context compiler",
   "type": "module",
   "main": "./dist/index.js",

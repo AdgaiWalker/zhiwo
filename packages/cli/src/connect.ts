@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
  * only our own `zhiwo` entries are added or replaced.
  */
 
-export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'dsh'] as const;
+export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'antigravity', 'dsh'] as const;
 export type Target = (typeof TARGETS)[number];
 
 export interface Launch {
@@ -27,6 +27,8 @@ export interface ConnectOptions {
   dryRun?: boolean;
   /** Absolute path of the built @zhiwo/dsh-plugin entry. */
   dshPluginPath?: string;
+  /** Override Codex home directory (default: $CODEX_HOME or ~/.codex). */
+  codexHome?: string;
   /** Runs the `claude` CLI; injectable so tests never shell out. Throws if unavailable. */
   runClaude?: (args: string[]) => void;
 }
@@ -41,10 +43,16 @@ function args(l: Launch, ...rest: string[]): string[] {
   return [l.bin, ...rest, '--home', l.home];
 }
 
-const shellQuote = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+export const quoteArg = (s: string, platform = process.platform): string => {
+  if (platform === 'win32') {
+    if (/^[A-Za-z0-9_./:\\-]+$/.test(s)) return s;
+    return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+  }
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+};
 
 function hookCommand(l: Launch, client: string, kind: HookKind = 'session-start'): string {
-  return [l.node, ...args(l, 'hook', kind, '--client', client)].map(shellQuote).join(' ');
+  return [l.node, ...args(l, 'hook', kind, '--client', client)].map((a) => quoteArg(a)).join(' ');
 }
 
 function readJson(file: string): Record<string, unknown> {
@@ -79,21 +87,34 @@ function upsertHook(doc: Record<string, unknown>, event: string, group: HookGrou
 
 function connectClaudeCode(l: Launch, dryRun: boolean, runClaude: (args: string[]) => void): Change[] {
   const changes: Change[] = [];
-  const mcpArgs = ['mcp', 'add', '--scope', 'user', 'zhiwo', '--', l.node, ...args(l, 'mcp', '--client', 'claude-code')];
-  const preview = `claude ${mcpArgs.map(shellQuote).join(' ')}`;
+  const serverArgs = args(l, 'mcp', '--client', 'claude-code');
+  const mcpArgs = ['mcp', 'add', '--scope', 'user', 'zhiwo', '--', l.node, ...serverArgs];
+  const preview = `claude ${mcpArgs.map((a) => quoteArg(a)).join(' ')}`;
   let registered = false;
   if (!dryRun) {
     try {
       try { runClaude(['mcp', 'remove', '--scope', 'user', 'zhiwo']); } catch { /* not there yet */ }
       runClaude(mcpArgs);
       registered = true;
-    } catch { /* claude CLI not on PATH */ }
+    } catch { /* claude CLI not on PATH: fall back to ~/.claude.json */ }
   }
-  changes.push({
-    file: '~/.claude.json',
-    action: registered ? 'registered MCP server "zhiwo" (user scope)' : 'run this to register the MCP server:',
-    preview: registered ? undefined : preview,
-  });
+  const claudeJson = join(homedir(), '.claude.json');
+  if (registered) {
+    changes.push({ file: '~/.claude.json', action: 'registered MCP server "zhiwo" (user scope)' });
+  } else {
+    if (!dryRun) {
+      const mcpDoc = readJson(claudeJson);
+      const servers = (mcpDoc.mcpServers && typeof mcpDoc.mcpServers === 'object' ? mcpDoc.mcpServers : {}) as Record<string, unknown>;
+      servers.zhiwo = { type: 'stdio', command: l.node, args: serverArgs };
+      mcpDoc.mcpServers = servers;
+      backupAndWrite(claudeJson, `${JSON.stringify(mcpDoc, null, 2)}\n`, dryRun);
+    }
+    changes.push({
+      file: claudeJson,
+      action: dryRun ? 'will register MCP server "zhiwo" (or run claude CLI):' : 'wrote mcpServers.zhiwo directly (fallback: claude CLI unavailable)',
+      preview: dryRun ? preview : undefined,
+    });
+  }
 
   const settings = join(homedir(), '.claude', 'settings.json');
   const doc = readJson(settings);
@@ -112,28 +133,60 @@ function connectClaudeCode(l: Launch, dryRun: boolean, runClaude: (args: string[
 
 function tomlString(s: string): string { return JSON.stringify(s); }
 
-function connectCodex(l: Launch, dryRun: boolean): Change[] {
-  const changes: Change[] = [];
-  const config = join(homedir(), '.codex', 'config.toml');
-  const block = [
-    '[mcp_servers.zhiwo]',
-    `command = ${tomlString(l.node)}`,
-    `args = [${args(l, 'mcp', '--client', 'codex').map(tomlString).join(', ')}]`,
-    '',
-  ].join('\n');
-  const current = existsSync(config) ? readFileSync(config, 'utf8') : '';
-  // Replace an existing [mcp_servers.zhiwo] table (up to the next table header) or append.
-  const re = /^\[mcp_servers\.zhiwo\][^\n]*\n(?:(?!\[)[^\n]*\n?)*/m;
-  const next = re.test(current)
-    ? current.replace(re, block)
-    : `${current}${current && !current.endsWith('\n') ? '\n' : ''}${current ? '\n' : ''}${block}`;
-  backupAndWrite(config, next, dryRun);
-  changes.push({ file: config, action: 'set [mcp_servers.zhiwo]' });
+const isTableHeader = (line: string) => /^\s*\[{1,2}[^\]"#']+\]{1,2}\s*(?:#.*)?$/.test(line);
 
-  const hooksFile = join(homedir(), '.codex', 'hooks.json');
+export function upsertCodexToml(existing: string, node: string, mcpArgs: string[]): string {
+  const out: string[] = [];
+  let skippingZhiwo = false;
+  let inFeatures = false;
+  let sawFeatures = false;
+  let setHooks = false;
+  const rawLines = existing ? existing.replace(/\r\n/g, '\n').split('\n') : [];
+  for (const line of rawLines) {
+    if (isTableHeader(line)) {
+      if (inFeatures && !setHooks) { out.push('hooks = true'); setHooks = true; }
+      inFeatures = /^\s*\[features\]\s*(?:#.*)?$/.test(line);
+      if (inFeatures) sawFeatures = true;
+      skippingZhiwo = /^\s*\[mcp_servers\.zhiwo(?:\.[^\]]+)?\]\s*(?:#.*)?$/.test(line);
+      if (skippingZhiwo) continue;
+    }
+    if (skippingZhiwo) continue;
+    if (inFeatures && /^\s*hooks\s*=/.test(line)) {
+      out.push('hooks = true');
+      setHooks = true;
+      continue;
+    }
+    out.push(line);
+  }
+  if (inFeatures && !setHooks) { out.push('hooks = true'); setHooks = true; }
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  if (!sawFeatures) {
+    if (out.length) out.push('');
+    out.push('[features]', 'hooks = true');
+  }
+  if (out.length) out.push('');
+  out.push(
+    '[mcp_servers.zhiwo]',
+    `command = ${tomlString(node)}`,
+    `args = [${mcpArgs.map(tomlString).join(', ')}]`,
+    '',
+  );
+  return out.join('\n');
+}
+
+function connectCodex(l: Launch, dryRun: boolean, codexHome?: string): Change[] {
+  const changes: Change[] = [];
+  const codexDir = codexHome ?? (process.env.CODEX_HOME || join(homedir(), '.codex'));
+  const config = join(codexDir, 'config.toml');
+  const current = existsSync(config) ? readFileSync(config, 'utf8') : '';
+  const next = upsertCodexToml(current, l.node, args(l, 'mcp', '--client', 'codex'));
+  backupAndWrite(config, next, dryRun);
+  changes.push({ file: config, action: 'set [features].hooks = true and [mcp_servers.zhiwo]' });
+
+  const hooksFile = join(codexDir, 'hooks.json');
   const doc = readJson(hooksFile);
   upsertHook(doc, 'SessionStart', {
-    matcher: 'startup|resume',
+    matcher: 'startup|resume|clear|compact',
     hooks: [{ type: 'command', command: hookCommand(l, 'codex') }],
   });
   // Codex has no session-end event: a session is treated as over after 30 idle minutes.
@@ -157,8 +210,11 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
   const doc = readJson(hooksFile);
   if (doc.version === undefined) doc.version = 1;
   upsertHook(doc, 'sessionStart', { command: hookCommand(l, 'cursor') });
+  for (const event of ['stop', 'preCompact', 'sessionEnd']) {
+    upsertHook(doc, event, { command: hookCommand(l, 'cursor', 'capture') }, 'capture');
+  }
   backupAndWrite(hooksFile, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
-  changes.push({ file: hooksFile, action: 'added sessionStart hook (Cursor may not always pass it to the model; MCP instructions are the fallback)' });
+  changes.push({ file: hooksFile, action: 'added sessionStart and capture hooks (stop, preCompact, sessionEnd)' });
   return changes;
 }
 
@@ -174,8 +230,11 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
   const file = join(geminiHomeDir(), 'settings.json');
   const doc = readJson(file);
   const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>;
-  servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: false };
+  servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: true };
   doc.mcpServers = servers;
+  const hooksCfg = (doc.hooksConfig && typeof doc.hooksConfig === 'object' ? doc.hooksConfig : {}) as Record<string, unknown>;
+  hooksCfg.enabled = true;
+  doc.hooksConfig = hooksCfg;
   upsertHook(doc, 'SessionStart', {
     matcher: '*', hooks: [{ name: 'zhiwo-context', type: 'command', command: hookCommand(l, 'gemini-cli'), timeout: 10_000 }],
   });
@@ -185,7 +244,34 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
     }, 'capture');
   }
   backupAndWrite(file, `${JSON.stringify(doc, null, 2)}\n`, dryRun);
-  return [{ file, action: 'set mcpServers.zhiwo, SessionStart hook and capture hooks (AfterAgent, PreCompress, SessionEnd); /hooks in Gemini CLI lists them' }];
+  return [{ file, action: 'set mcpServers.zhiwo (trust=true), hooksConfig.enabled=true, SessionStart and capture hooks (AfterAgent, PreCompress, SessionEnd)' }];
+}
+
+/**
+ * Antigravity: global MCP config + lifecycle hooks in `~/.gemini/config/`.
+ * `hooks.json` is a map of named hook specs; replacing only `doc.zhiwo` preserves
+ * any other user or plugin hook configurations.
+ */
+function connectAntigravity(l: Launch, dryRun: boolean): Change[] {
+  const changes: Change[] = [];
+  const cfgDir = join(homedir(), '.gemini', 'config');
+  const mcpFile = join(cfgDir, 'mcp_config.json');
+  const mcp = readJson(mcpFile);
+  const servers = (mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {}) as Record<string, unknown>;
+  servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'antigravity') };
+  mcp.mcpServers = servers;
+  backupAndWrite(mcpFile, `${JSON.stringify(mcp, null, 2)}\n`, dryRun);
+  changes.push({ file: mcpFile, action: 'set mcpServers.zhiwo' });
+
+  const hooksFile = join(cfgDir, 'hooks.json');
+  const hooks = readJson(hooksFile);
+  hooks.zhiwo = {
+    SessionStart: [{ type: 'command', command: hookCommand(l, 'antigravity'), timeout: 5 }],
+    Stop: [{ type: 'command', command: hookCommand(l, 'antigravity', 'capture'), timeout: 5 }],
+  };
+  backupAndWrite(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`, dryRun);
+  changes.push({ file: hooksFile, action: 'set zhiwo hooks (SessionStart, Stop)' });
+  return changes;
 }
 
 /**
@@ -203,10 +289,13 @@ const geminiHomeDir = (): string => join(homedir(), '.gemini');
 
 /**
  * What `connect all` means: every target, except the ones that only make sense
- * when their tool has a config directory here (Gemini CLI, DeepSeek Harness).
+ * when their tool has left its config directory here (Gemini CLI, Antigravity, DeepSeek Harness).
  */
 export function installedTargets(): Target[] {
-  return TARGETS.filter((t) => (t !== 'gemini-cli' || existsSync(geminiHomeDir())) && (t !== 'dsh' || existsSync(dshHomeDir())));
+  const gemini = (...parts: string[]) => existsSync(join(geminiHomeDir(), ...parts));
+  const hasGeminiCli = gemini('settings.json') || gemini('tmp');
+  const hasAntigravity = gemini('antigravity') || gemini('antigravity-cli') || gemini('antigravity-ide') || gemini('config');
+  return TARGETS.filter((t) => (t !== 'gemini-cli' || hasGeminiCli) && (t !== 'antigravity' || hasAntigravity) && (t !== 'dsh' || existsSync(dshHomeDir())));
 }
 
 function connectDsh(l: Launch, dryRun: boolean, pluginPath: string): Change[] {
@@ -236,8 +325,14 @@ function connectDsh(l: Launch, dryRun: boolean, pluginPath: string): Change[] {
   backupAndWrite(patch, text, dryRun);
   const settings = join(dshHome, 'zhiwo.json');
   backupAndWrite(settings, `${JSON.stringify({ home: l.home, bin: l.bin, node: l.node }, null, 2)}\n`, dryRun);
+  let profileNote: string | undefined;
+  try {
+    const profiles = readdirSync(join(dshHome, 'profiles')).filter((f) => /\.(ya?ml|json)$/i.test(f));
+    const missing = profiles.filter((f) => !readFileSync(join(dshHome, 'profiles', f), 'utf8').includes('zhiwo'));
+    if (missing.length) profileNote = `profiles/ 下已有自定义配置（${missing.join(', ')}），若启用了插件白名单请确认允许 zhiwo`;
+  } catch { /* no profiles dir */ }
   return [
-    { file: patch, action: 'added the zhiwo plugin (context + capture) and the zhiwo MCP server; restart dsh', preview: dryRun ? block : undefined },
+    { file: patch, action: 'added the zhiwo plugin (context + capture) and the zhiwo MCP server; restart dsh', preview: dryRun ? block : profileNote },
     { file: settings, action: 'plugin settings (vault and zhiwo command)' },
   ];
 }
@@ -246,9 +341,10 @@ export function connect(target: Target, launch: Launch, opts: ConnectOptions = {
   const dryRun = Boolean(opts.dryRun);
   switch (target) {
     case 'claude-code': return connectClaudeCode(launch, dryRun, opts.runClaude ?? defaultRunClaude);
-    case 'codex': return connectCodex(launch, dryRun);
+    case 'codex': return connectCodex(launch, dryRun, opts.codexHome);
     case 'cursor': return connectCursor(launch, dryRun);
     case 'gemini-cli': return connectGemini(launch, dryRun);
+    case 'antigravity': return connectAntigravity(launch, dryRun);
     case 'dsh': return connectDsh(launch, dryRun, opts.dshPluginPath ?? '');
     default: throw new Error(`unknown target ${String(target)}`);
   }

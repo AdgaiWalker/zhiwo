@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync,
+  closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import YAML from 'yaml';
@@ -9,7 +9,7 @@ import { withFileLock } from './lock.js';
 import { parseFrontmatter } from './markdown.js';
 import { mergeRedactions, redact, type Redaction } from './redact.js';
 import { isVisibility, type Visibility } from './types.js';
-import { writeLockPath } from './layout.js';
+import { dshTranscriptsPath, writeLockPath } from './layout.js';
 
 /**
  * The sources layer (L0, plan step 1 M1): what was actually said, kept apart
@@ -74,6 +74,8 @@ export interface Source extends SourceEnvelope {
   turns: Turn[];
   /** Number of turns, also known when only the envelope was read. */
   turnCount: number;
+  /** File byte length on disk, when populated by `readEnvelope`. */
+  bytes?: number;
   /** Vault-relative path. */
   path: string;
 }
@@ -176,6 +178,7 @@ function readEnvelope(abs: string, rel: string): Source | null {
   let fd: number | undefined;
   try {
     fd = openSync(abs, 'r');
+    const bytes = fstatSync(fd).size;
     // Search the BYTES for the closing marker and decode once: decoding chunk by chunk would split
     // a multi-byte character (any CJK title) at a chunk boundary.
     const chunks: Buffer[] = [];
@@ -188,12 +191,16 @@ function readEnvelope(abs: string, rel: string): Source | null {
       pos += n;
       const head = Buffer.concat(chunks);
       const end = head.indexOf(marker, 4);
-      if (end > 0) return parseSource(head.subarray(0, end + marker.length).toString('utf8'), rel);
+      if (end > 0) {
+        const s = parseSource(head.subarray(0, end + marker.length).toString('utf8'), rel);
+        return s ? { ...s, bytes } : null;
+      }
     }
     // No end of envelope in the first 64 KB (a very long one): read the whole file rather than parse half of it.
     const text = readFileSync(abs, 'utf8');
     const end = text.indexOf('\n---', 4);
-    return parseSource(end > 0 ? text.slice(0, end + 4) : text, rel);
+    const s = parseSource(end > 0 ? text.slice(0, end + 4) : text, rel);
+    return s ? { ...s, bytes } : null;
   } catch {
     return null;
   } finally {
@@ -410,6 +417,12 @@ export class SourceStore {
       const s = this.find(ref);
       if (!s) throw new Error(`no source ${ref}`);
       rmSync(join(this.root, s.path), { force: true });
+      if (s.conversation) this.conversations?.get(s.client)?.get(s.conversation)?.delete(s.id);
+      if (s.client === 'dsh') {
+        const dshDir = dshTranscriptsPath(this.root);
+        rmSync(join(dshDir, `${s.id.replace(/[^A-Za-z0-9._-]/g, '-')}.jsonl`), { force: true });
+        rmSync(join(dshDir, `${safeSourceName(s.id)}.jsonl`), { force: true });
+      }
       return s;
     });
   }

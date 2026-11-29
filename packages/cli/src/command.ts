@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Vault } from '@zhiwo/core';
@@ -111,9 +111,25 @@ export const print: Out = (line = ''): void => { console.log(line); };
 
 /**
  * How to start this CLI again (hooks, the background worker, generated tool
- * configs): the running Node and the real path of `bin.js`, which sits next to
- * this module.
+ * configs): Node and `bin.js`, which sits next to this module. Where a stable
+ * launcher path points at the same file (Homebrew, /usr/local), that path is
+ * returned instead of the versioned one, so a generated config survives an upgrade.
  */
 export function selfLaunch(): { node: string; bin: string } {
-  return { node: process.execPath, bin: realpathSync(fileURLToPath(new URL('./bin.js', import.meta.url))) };
+  let node = process.execPath;
+  try {
+    const real = realpathSync(node);
+    for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
+      if (existsSync(candidate) && realpathSync(candidate) === real) { node = candidate; break; }
+    }
+  } catch { /* keep process.execPath */ }
+  let bin = fileURLToPath(new URL('./bin.js', import.meta.url));
+  try {
+    const real = realpathSync(bin);
+    bin = real;
+    for (const candidate of ['/opt/homebrew/bin/zhiwo', '/usr/local/bin/zhiwo']) {
+      if (existsSync(candidate) && realpathSync(candidate) === real) { bin = candidate; break; }
+    }
+  } catch { /* keep bin */ }
+  return { node, bin };
 }
