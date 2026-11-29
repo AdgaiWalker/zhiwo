@@ -3,7 +3,7 @@
 目标：每条规则只有一个实现、模块边界清楚、规则由测试守住，让多个 agent 能同时改而不互相踩。
 地图见 [../architecture.md](../architecture.md)。工作在分支 `refactor/entropy`（独立 worktree `~/Documents/zhiwo-entropy`）上，每批一个 commit。
 
-基线：e0f8675，429 个测试。当前（已并入 `main` 的 `6ed9517`）：503 个测试，全部通过；测试文件的类型检查也通过。
+基线：e0f8675，429 个测试。当前（已并入 `main` 的 `6ed9517`）：506 个测试，全部通过；测试文件的类型检查也通过。
 
 ## 已完成
 
@@ -28,7 +28,9 @@
 | 17 | 5573938 | 按第三轮独立复审修：`recall` 改成「先按原样检索，只有名额被交付不了的记录占掉时才往后多找，并且只用来补这些名额」，被拒的候选仍然交给 `deliver()` 记下原因；`config.ts` 里改配置的函数不再从 `@zhiwo/core` 导出（否则可以绕过写锁和活动日志改信任级别），并加测试规定只有 `vault.ts` 能调用；读不了配置时返回默认值的副本而不是共享对象；`index-db.ts` 用 `instanceof LockBusyError` 取代按名字字符串比较；版本号读不到 `package.json` 时不再让整个 server 加载失败；架构测试的单一归属规则改为读语法树里的字符串（注释里提到路径不算，换引号或拼接绕不过去），当场又查出 CLI 里一处手拼的 `.zhiwo` 路径 |
 | 18 | afe9124 | `@zhiwo/core` 的对外接口从 `export *` 改成按名字列出：别的包和脚本实际用到的 92 个函数、常量、类，加上全部类型。原来因为测试经由 `index` 引用而对外可见的 44 个内部函数（各种 `parseXxx`、`buildQuery`、`hybridRecall` 等）不再对外，测试改为直接引用所在模块。没人用的三个命名空间导出（`serving`、`skillMd`、`repoKey`）一并去掉。架构测试规定：`index.ts` 不许 `export *`，列出的每个名字都要有别的包或脚本在用 |
 | 19 | 3526260 | **合并 `main`**（`6ed9517`：安全隔离、并发存储、多 Agent 适配，61 个文件约 2000 行）。15 个文件 23 处冲突。先在 `main` 工作区的快照上演练并验证，`main` 提交后内容与快照完全一致，演练结果直接用于正式合并。那边改的是已被搬走的代码，所以改动要搬到新位置：OAuth 加固进 `oauth.ts` / `httpUtil.ts`，MCP 工具的改动进 `mcp.ts` 并重新套用统一函数，CLI 的改动进 `command.ts` / `connect.ts` / `commands/`。架构测试在合并时拦下三处新的重复（手拼的 `.zhiwo` 路径、dsh 插件自己那份采集配置判断），已改用统一函数 |
-| 20 | 本次 | `mcp.ts`（合并后 564 行）按工具分组拆到 `tools/{read,write,skills,readonly}.ts`，共用的会话上下文是 `ToolContext`；`mcp.ts` 只剩建服务器和算上下文。逐行比对为原样搬移。架构测试规定工具只能在分组里登记、每组都被接上、分组之间不互相引用 |
+| 20 | beafba0 | `mcp.ts`（合并后 564 行）按工具分组拆到 `tools/{read,write,skills,readonly}.ts`，共用的会话上下文是 `ToolContext`；`mcp.ts` 只剩建服务器和算上下文。逐行比对为原样搬移。架构测试规定工具只能在分组里登记、每组都被接上、分组之间不互相引用 |
+| 21 | 9a06bfe | 并入 `main` 后重新扫描它带来的新代码。本机工具的名单原来有三份（`connect` 的 `TARGETS`、可采集的 `TRANSCRIPT_CLIENTS`、默认可信的 `BUILTIN_TRUSTED`），那次更新加 Antigravity 时三处都改了；每个工具的目录（`~/.codex` 和 `CODEX_HOME`、`~/.gemini`、Antigravity 的三个变体目录、`DSH_HOME`）在 CLI、core 和 dsh 插件里各写一遍。现在名单是 `core/tools.ts` 的 `LOCAL_TOOLS`，目录是 `toolHome` / `ANTIGRAVITY_DIRS`，dsh 会话文件名是 `dshTranscriptFile()` |
+| 22 | 9e18186 | 按工具分派的三处做成穷尽的：原来新增一个工具时，`parseTranscript` 会把它当成 Claude Code 解析，`findTranscripts` 会把它当成 Codex 去找会话，`connect` 要到运行时才报错。现在往 `LOCAL_TOOLS` 加一个名字，编译器会指出这三处（已用临时加一个工具验证） |
 
 ## 独立复审
 
@@ -38,7 +40,22 @@
 - 第二轮（批 6–9）：OAuth 拆分逐行比对为原样搬移，129 个请求（注册、授权、锁定、PKCE、刷新轮换、撤销、只读 token、接入 API）新旧响应完全一致；对话 id 清洗三处调用等价。指出架构测试用正则会误报和漏报（批 13 修）。
 - 第三轮（批 10–14）：确认没有任何内容绕过 `deliver()`；配置拆分在全新资料库、缺配置、坏配置、带未知键等情况下新旧输出逐字节相同；24 处路径改写结果一致；35 个取消导出的名字在文档、脚本、测试里都没有引用。指出 `recall` 修复的三处副作用和架构测试的漏洞，以及配置模块多导出了能绕过写锁的函数（批 17 修）。
 - 第四轮（批 19 的合并结果，对照 `main` 的 `6ed9517`）：进行中。
-- 批 15–18、20 还没有独立复审：18、20 是脚本做的机械改写，逐行比对过。批 15–17：15、16 是小的机械改动；17 是按第三轮意见做的修正，每条架构规则都用故意违规验证过会失败，`recall` 有回归测试。
+- 批 15–18、20–22 还没有独立复审：18、20 是脚本做的机械改写，逐行比对过；21、22 是把字面量换成同值的函数和把分派改成穷尽，全量测试通过。批 15–17：15、16 是小的机械改动；17 是按第三轮意见做的修正，每条架构规则都用故意违规验证过会失败，`recall` 有回归测试。
+
+## PR #1（L5 上下文包，草稿）落到新结构上
+
+PR #1 基于更早的 `017d618`，和现在的 `main` 就有 3 个文件冲突（`bin.ts`、`semantic.ts`、`server/src/index.ts`），和本分支再多 2 个。它的改动在新结构里的落点：
+
+| PR 里改的 | 现在该改的 |
+| --- | --- |
+| `cli/bin.ts`：`context` 命令加 `--pack` `--task` | `cli/commands/read.ts` 的 `contextCmd`；`pack`、`task` 两个选项加进 `cli/command.ts` 的 `FLAGS`；帮助文字仍在 `bin.ts` 的 `HELP` |
+| `cli/bin.ts`：会话开始钩子按配置选 `compilePack` | `cli/commands/ingest.ts` 的 `hookCmd` |
+| `server/src/index.ts`：`get_context` 加参数 | `server/tools/read.ts` 的 `get_context`；说明文字在 `mcp.ts` 的 `SERVER_INSTRUCTIONS` |
+| `core/vault.ts`：`VaultConfig.contextPacks` | `core/config.ts` 的 `VaultConfig` |
+| `core/index.ts`：`export * from './context-pack.js'` | 在 `index.ts` 里按名字加一行，只列 CLI 和 server 用到的（`compilePack`、`compileTaskPack`） |
+| `core/context-pack.ts`、`delivery.ts`、`semantic.ts` | 位置不变 |
+
+落地时值得顺手收的两点：「用上下文包还是旧的会话上下文」这个判断在 PR 里写了三遍（`context` 命令、钩子、MCP），应该是 core 里的一个函数；它给 `hybridRecall` 加的 `accepts` 过滤，和本分支 `recall()` 里「先留下能交付的候选」是同一个需要，可以共用 `refusal()`。
 
 ## 行为变化
 

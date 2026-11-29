@@ -26,7 +26,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 0 基础 | `types` `layout` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 0 基础 | `types` `tools` `layout` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
 | 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` `config` | 记录和来源怎么读写、怎么判断成立 |
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
@@ -51,6 +51,8 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | `.zhiwo/` 这个目录名、写锁的路径 | `statePath()` / `writeLockPath()`（`layout.ts`） | 所有读写状态文件的模块 |
 | 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`）。改配置的函数不对包外导出 | 只有 `Vault.policy` / `setTrust` / `setCapture`（加写锁、记活动日志） |
 | 先写临时文件再改名的原子写入 | `atomicWrite()`（`fsutil.ts`） | 记录、来源、采集队列、配置 |
+| 本机有哪些工具（`connect` 的目标、可采集的客户端、默认可信的客户端） | `LOCAL_TOOLS`（`core/tools.ts`） | `cli/connect.ts`、`core/transcripts.ts`、`core/guard.ts` |
+| 每个工具的目录在哪 | `toolHome` / `ANTIGRAVITY_DIRS`（`core/tools.ts`） | `cli/connect.ts`、`core/transcripts.ts`、dsh 插件 |
 | CLI 自己在磁盘上的位置 | `selfLaunch()`（`cli/command.ts`） | 钩子、后台进程、`connect` |
 | `connect all` 包括哪些工具 | `installedTargets()`（`cli/connect.ts`） | `connect` |
 | 命令行选项 | `FLAGS`（`cli/command.ts`） | 所有命令 |
@@ -102,7 +104,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | 一种读取方式 | 在 core 第 5 层写一个用例函数，内部调用 `deliver()`；CLI 和 server 只调用它 |
 | 一条写入路径 | 走 `Vault.remember` / `extract`，不可信的调用方必须传 `heldFor` |
 | 一种对话导出格式 | `core/exports.ts` 里加解析函数 |
-| 一个要接入的工具 | `cli/connect.ts` 加一个 target；会话文件解析加在 `core/transcripts.ts` |
+| 一个要接入的工具 | 先把名字加进 `core/tools.ts` 的 `LOCAL_TOOLS`，然后按编译器指出的三处补：`core/transcripts.ts` 的解析器和会话查找、`cli/connect.ts` 的配置写入。目录写进 `toolHome` |
 | `.zhiwo/` 下的一个新文件 | 先在上面的表里写清归属和能否重建，再写代码；路径用 `statePath(root, '文件名')` |
 
 治理的进度、任务池和等你定的事在 [plans/entropy-progress.md](plans/entropy-progress.md)。
