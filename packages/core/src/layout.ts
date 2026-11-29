@@ -18,6 +18,11 @@ export function dshTranscriptsPath(root: string): string {
   return statePath(root, 'transcripts', 'dsh');
 }
 
+/** The file one dsh session's turns go to. */
+export function dshTranscriptFile(root: string, sessionId: string): string {
+  return join(dshTranscriptsPath(root), `${sessionId.replace(/[^A-Za-z0-9._-]/g, '-')}.jsonl`);
+}
+
 /** The lock every mutation of the vault holds (see lock.ts). One path, so every writer contends on the same file. */
 export function writeLockPath(root: string): string {
   return statePath(root, 'write.lock');

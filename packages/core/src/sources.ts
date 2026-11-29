@@ -9,7 +9,7 @@ import { withFileLock } from './lock.js';
 import { parseFrontmatter } from './markdown.js';
 import { mergeRedactions, redact, type Redaction } from './redact.js';
 import { isVisibility, type Visibility } from './types.js';
-import { dshTranscriptsPath, writeLockPath } from './layout.js';
+import { dshTranscriptFile, dshTranscriptsPath, writeLockPath } from './layout.js';
 
 /**
  * The sources layer (L0, plan step 1 M1): what was actually said, kept apart
@@ -420,7 +420,7 @@ export class SourceStore {
       if (s.conversation) this.conversations?.get(s.client)?.get(s.conversation)?.delete(s.id);
       if (s.client === 'dsh') {
         const dshDir = dshTranscriptsPath(this.root);
-        rmSync(join(dshDir, `${s.id.replace(/[^A-Za-z0-9._-]/g, '-')}.jsonl`), { force: true });
+        rmSync(dshTranscriptFile(this.root, s.id), { force: true });
         rmSync(join(dshDir, `${safeSourceName(s.id)}.jsonl`), { force: true });
       }
       return s;

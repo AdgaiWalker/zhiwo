@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Turn } from './sources.js';
+import { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from './tools.js';
 
 /**
  * Parsers for the session files AI coding tools leave on disk. Both read line
@@ -368,7 +369,8 @@ function parseDsh(path: string): ParsedSession {
   };
 }
 
-export const TRANSCRIPT_CLIENTS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'antigravity', 'dsh'] as const;
+/** Tools whose sessions can be read. Today that is every local tool: each has a parser below. */
+export const TRANSCRIPT_CLIENTS = LOCAL_TOOLS;
 export type TranscriptClient = (typeof TRANSCRIPT_CLIENTS)[number];
 
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
@@ -380,8 +382,6 @@ export function parseTranscript(client: TranscriptClient, path: string): Promise
 }
 
 export interface TranscriptFile { client: TranscriptClient; path: string; mtime: number; bytes: number }
-
-const codexBase = (home?: string) => (home ? join(home, '.codex') : (process.env.CODEX_HOME || join(homedir(), '.codex')));
 
 /** Session files on this machine, newest first. Only top-level session files, not sub-agent logs. */
 export function findTranscripts(client: TranscriptClient, opts: { since?: number; home?: string } = {}): TranscriptFile[] {
@@ -395,7 +395,7 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
     } catch { /* vanished */ }
   };
   if (client === 'claude-code') {
-    const base = join(home, '.claude', 'projects');
+    const base = join(toolHome.claude(home), 'projects');
     let dirs: string[] = [];
     try { dirs = readdirSync(base); } catch { return []; }
     for (const d of dirs) {
@@ -406,7 +406,7 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
   } else if (client === 'dsh') {
     return out; // its transcripts live in the vault and are queued by the plugin itself
   } else if (client === 'cursor') {
-    const base = join(home, '.cursor', 'projects');
+    const base = join(toolHome.cursor(home), 'projects');
     let dirs: string[] = [];
     try { dirs = readdirSync(base); } catch { return []; }
     for (const d of dirs) {
@@ -422,7 +422,7 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       }
     }
   } else if (client === 'gemini-cli') {
-    const base = join(home, '.gemini', 'tmp');
+    const base = join(toolHome.gemini(home), 'tmp');
     let dirs: string[] = [];
     try { dirs = readdirSync(base); } catch { return []; }
     for (const d of dirs) {
@@ -431,8 +431,8 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
       for (const f of files) if (/\.jsonl?$/.test(f)) add(join(base, d, 'chats', f));
     }
   } else if (client === 'antigravity') {
-    for (const variant of ['antigravity', 'antigravity-cli', 'antigravity-ide']) {
-      const base = join(home, '.gemini', variant, 'brain');
+    for (const variant of ANTIGRAVITY_DIRS) {
+      const base = join(toolHome.gemini(home), variant, 'brain');
       let dirs: string[] = [];
       try { dirs = readdirSync(base); } catch { continue; }
       for (const d of dirs) {
@@ -453,7 +453,7 @@ export function findTranscripts(client: TranscriptClient, opts: { since?: number
         else if (e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith('.jsonl')) add(p);
       }
     };
-    walk(join(codexBase(opts.home), 'sessions'), 0);
+    walk(join(toolHome.codex(opts.home), 'sessions'), 0);
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }

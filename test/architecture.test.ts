@@ -160,6 +160,13 @@ describe('one implementation per rule', () => {
       piece: (s) => s === 'write.lock' || s.endsWith('/write.lock'),
       homes: ['packages/core/src/layout.ts'],
     },
+    { rule: 'the list of local tools → LOCAL_TOOLS', pattern: /'claude-code', 'codex'/, homes: ['packages/core/src/tools.ts'] },
+    {
+      rule: 'where each tool keeps its files → toolHome / ANTIGRAVITY_DIRS',
+      piece: (s) => ['.claude', '.codex', '.cursor', '.gemini', '.dsh', 'antigravity-cli', 'antigravity-ide'].includes(s),
+      homes: ['packages/core/src/tools.ts'],
+    },
+    { rule: 'a tool\'s own home override → toolHome', pattern: /env\.(CODEX_HOME|DSH_HOME)/, homes: ['packages/core/src/tools.ts'] },
     { rule: 'the capture kill switch → captureOffByEnv', pattern: /env\.ZHIWO_CAPTURE_OFF/, homes: ['packages/core/src/config.ts'] },
     { rule: 'write-then-rename → atomicWrite', piece: (s) => s === '.tmp', homes: ['packages/core/src/fsutil.ts'] },
     {

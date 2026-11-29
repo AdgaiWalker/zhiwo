@@ -1,3 +1,4 @@
+import { LOCAL_TOOLS } from './tools.js';
 import { scanForInjection, type InjectionFinding } from './lib/skillMd.js';
 import type { ClientPolicy } from './types.js';
 
@@ -35,9 +36,7 @@ export interface Permissions {
 }
 
 /** Tools `zhiwo connect` sets up on the user's own machine, plus the CLI itself. */
-export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set([
-  'cli', 'claude-code', 'codex', 'cursor', 'gemini-cli', 'dsh', 'antigravity',
-]);
+export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', ...LOCAL_TOOLS]);
 
 
 export interface ClientConfig {

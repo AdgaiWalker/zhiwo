@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from '@zhiwo/core';
 
 /**
  * Wire Zhiwo into local AI tools: an MCP server entry plus a session-start hook
@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
  * only our own `zhiwo` entries are added or replaced.
  */
 
-export const TARGETS = ['claude-code', 'codex', 'cursor', 'gemini-cli', 'antigravity', 'dsh'] as const;
+/** What `zhiwo connect` can set up: every local tool (the list lives in core). */
+export const TARGETS = LOCAL_TOOLS;
 export type Target = (typeof TARGETS)[number];
 
 export interface Launch {
@@ -98,7 +99,7 @@ function connectClaudeCode(l: Launch, dryRun: boolean, runClaude: (args: string[
       registered = true;
     } catch { /* claude CLI not on PATH: fall back to ~/.claude.json */ }
   }
-  const claudeJson = join(homedir(), '.claude.json');
+  const claudeJson = `${toolHome.claude()}.json`;
   if (registered) {
     changes.push({ file: '~/.claude.json', action: 'registered MCP server "zhiwo" (user scope)' });
   } else {
@@ -116,7 +117,7 @@ function connectClaudeCode(l: Launch, dryRun: boolean, runClaude: (args: string[
     });
   }
 
-  const settings = join(homedir(), '.claude', 'settings.json');
+  const settings = join(toolHome.claude(), 'settings.json');
   const doc = readJson(settings);
   upsertHook(doc, 'SessionStart', {
     matcher: 'startup|resume|clear|compact',
@@ -176,7 +177,7 @@ export function upsertCodexToml(existing: string, node: string, mcpArgs: string[
 
 function connectCodex(l: Launch, dryRun: boolean, codexHome?: string): Change[] {
   const changes: Change[] = [];
-  const codexDir = codexHome ?? (process.env.CODEX_HOME || join(homedir(), '.codex'));
+  const codexDir = codexHome ?? toolHome.codex();
   const config = join(codexDir, 'config.toml');
   const current = existsSync(config) ? readFileSync(config, 'utf8') : '';
   const next = upsertCodexToml(current, l.node, args(l, 'mcp', '--client', 'codex'));
@@ -198,7 +199,7 @@ function connectCodex(l: Launch, dryRun: boolean, codexHome?: string): Change[] 
 
 function connectCursor(l: Launch, dryRun: boolean): Change[] {
   const changes: Change[] = [];
-  const mcpFile = join(homedir(), '.cursor', 'mcp.json');
+  const mcpFile = join(toolHome.cursor(), 'mcp.json');
   const mcp = readJson(mcpFile);
   const servers = (mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {}) as Record<string, unknown>;
   servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'cursor') };
@@ -206,7 +207,7 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
   backupAndWrite(mcpFile, `${JSON.stringify(mcp, null, 2)}\n`, dryRun);
   changes.push({ file: mcpFile, action: 'set mcpServers.zhiwo' });
 
-  const hooksFile = join(homedir(), '.cursor', 'hooks.json');
+  const hooksFile = join(toolHome.cursor(), 'hooks.json');
   const doc = readJson(hooksFile);
   if (doc.version === undefined) doc.version = 1;
   upsertHook(doc, 'sessionStart', { command: hookCommand(l, 'cursor') });
@@ -227,7 +228,7 @@ function connectCursor(l: Launch, dryRun: boolean): Change[] {
  * which is fine: ours only writes a queue file.
  */
 function connectGemini(l: Launch, dryRun: boolean): Change[] {
-  const file = join(geminiHomeDir(), 'settings.json');
+  const file = join(toolHome.gemini(), 'settings.json');
   const doc = readJson(file);
   const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>;
   servers.zhiwo = { command: l.node, args: args(l, 'mcp', '--client', 'gemini-cli'), trust: true };
@@ -254,7 +255,7 @@ function connectGemini(l: Launch, dryRun: boolean): Change[] {
  */
 function connectAntigravity(l: Launch, dryRun: boolean): Change[] {
   const changes: Change[] = [];
-  const cfgDir = join(homedir(), '.gemini', 'config');
+  const cfgDir = join(toolHome.gemini(), 'config');
   const mcpFile = join(cfgDir, 'mcp_config.json');
   const mcp = readJson(mcpFile);
   const servers = (mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {}) as Record<string, unknown>;
@@ -284,22 +285,20 @@ function connectAntigravity(l: Launch, dryRun: boolean): Change[] {
 const DSH_BEGIN = '# zhiwo:begin — written by `zhiwo connect dsh`; edit outside these markers';
 const DSH_END = '# zhiwo:end';
 
-const dshHomeDir = (): string => process.env.DSH_HOME || join(homedir(), '.dsh');
-const geminiHomeDir = (): string => join(homedir(), '.gemini');
 
 /**
  * What `connect all` means: every target, except the ones that only make sense
  * when their tool has left its config directory here (Gemini CLI, Antigravity, DeepSeek Harness).
  */
 export function installedTargets(): Target[] {
-  const gemini = (...parts: string[]) => existsSync(join(geminiHomeDir(), ...parts));
+  const gemini = (...parts: string[]) => existsSync(join(toolHome.gemini(), ...parts));
   const hasGeminiCli = gemini('settings.json') || gemini('tmp');
-  const hasAntigravity = gemini('antigravity') || gemini('antigravity-cli') || gemini('antigravity-ide') || gemini('config');
-  return TARGETS.filter((t) => (t !== 'gemini-cli' || hasGeminiCli) && (t !== 'antigravity' || hasAntigravity) && (t !== 'dsh' || existsSync(dshHomeDir())));
+  const hasAntigravity = ANTIGRAVITY_DIRS.some((d) => gemini(d)) || gemini('config');
+  return TARGETS.filter((t) => (t !== 'gemini-cli' || hasGeminiCli) && (t !== 'antigravity' || hasAntigravity) && (t !== 'dsh' || existsSync(toolHome.dsh())));
 }
 
 function connectDsh(l: Launch, dryRun: boolean, pluginPath: string): Change[] {
-  const dshHome = dshHomeDir();
+  const dshHome = toolHome.dsh();
   const patch = join(dshHome, 'cordis.patch.yml');
   const existing = existsSync(patch) ? readFileSync(patch, 'utf8') : '';
   const without = existing.replace(new RegExp(`\\n?${DSH_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${DSH_END}\\n?`), '\n').trimEnd();

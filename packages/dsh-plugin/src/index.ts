@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { captureConfigAt, dshTranscriptsPath, redact, spaceForCwd } from '@zhiwo/core';
+import { captureConfigAt, dshTranscriptFile, dshTranscriptsPath, redact, spaceForCwd, toolHome } from '@zhiwo/core';
 
 /**
  * Zhiwo for DeepSeek Harness (roadmap E9) — a native Cordis plugin.
@@ -58,7 +58,7 @@ export interface Deps {
 
 function defaultDeps(): Deps {
   let file: { home?: string; bin?: string; node?: string } = {};
-  try { file = JSON.parse(readFileSync(join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'zhiwo.json'), 'utf8')); } catch { /* none */ }
+  try { file = JSON.parse(readFileSync(join(toolHome.dsh(), 'zhiwo.json'), 'utf8')); } catch { /* none */ }
   const home = process.env.ZHIWO_HOME || file.home || join(homedir(), 'zhiwo');
   const bin = process.env.ZHIWO_BIN || file.bin || 'zhiwo';
   const node = process.env.ZHIWO_NODE || file.node;
@@ -110,7 +110,7 @@ export function createPlugin(deps: Deps) {
   /** The assistant's latest reply in the turn being played, per session. */
   const pendingReply = new Map<string, { text: string; at: number }>();
   const dir = dshTranscriptsPath(deps.home);
-  const fileOf = (sessionId: string) => join(dir, `${sessionId.replace(/[^A-Za-z0-9._-]/g, '-')}.jsonl`);
+  const fileOf = (sessionId: string) => dshTranscriptFile(deps.home, sessionId);
   const captureAllowed = (cwd?: string): boolean => {
     try {
       // The same switches the capture hook obeys: ZHIWO_CAPTURE_OFF, `capture.enabled`, excluded projects.
