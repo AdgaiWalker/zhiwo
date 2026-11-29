@@ -51,7 +51,8 @@ export function initConfig(root: string): string | null {
 export function readConfig(root: string): VaultConfig {
   try {
     const raw = JSON.parse(readFileSync(configPath(root), 'utf8'));
-    return { ...DEFAULT_CONFIG, ...raw, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy } };
+    // Nothing of DEFAULT_CONFIG is handed out by reference: a caller changing what it got must not change the defaults.
+    return { ...DEFAULT_CONFIG, ...raw, clients: { ...raw.clients }, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy } };
   } catch {
     return structuredClone(DEFAULT_CONFIG);
   }
@@ -81,7 +82,7 @@ export function captureConfigOf(cfg: VaultConfig): CaptureConfig {
   const c = cfg.capture ?? {};
   return {
     enabled: !captureOffByEnv() && c.enabled !== false,
-    excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : DEFAULT_CAPTURE.excludeProjects,
+    excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : [...DEFAULT_CAPTURE.excludeProjects],
   };
 }
 

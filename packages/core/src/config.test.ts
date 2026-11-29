@@ -44,6 +44,14 @@ describe('config.ts', () => {
     expect(captureConfigOf(readConfig(root))).toEqual({ enabled: true, excludeProjects: [] });
   });
 
+  it('a valid config without `clients` does not hand out the shared default either', () => {
+    writeFileSync(configPath(root), JSON.stringify({ version: 1 }));
+    readConfig(root).clients.leak = { trust: 'trusted' };
+    captureConfigOf(readConfig(root)).excludeProjects.push('leak');
+    expect(readConfig(root).clients).toEqual({});
+    expect(captureConfigOf(readConfig(root)).excludeProjects).toEqual([]);
+  });
+
   it('the vault adds the lock and the activity log on top', () => {
     const vault = Vault.open(root);
     try {

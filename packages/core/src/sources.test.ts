@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { redact, type SourceInput, type Turn } from './index.js';
 import { SourceStore, parseSource, renderForExtraction, serializeSource, windowsOf } from './sources.js';
-import { cleanUserText, findCodexSession, findTranscripts, parseAntigravity, parseClaudeCode, parseCodex, parseCursor, parseGemini } from './transcripts.js';
+import { cleanUserText, findCodexSession, findTranscripts, parseAntigravity, parseClaudeCode, parseCodex, parseCursor, parseGemini, parseTranscript } from './transcripts.js';
 
 let root: string;
 let store: SourceStore;
@@ -296,5 +296,11 @@ describe('transcript parsers', () => {
       if (saved === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = saved;
     }
+  });
+});
+
+describe('parseTranscript', () => {
+  it('names a client it has no parser for, instead of failing somewhere inside', async () => {
+    await expect(parseTranscript('windsurf' as never, '/nonexistent')).rejects.toThrow('unknown client windsurf');
   });
 });

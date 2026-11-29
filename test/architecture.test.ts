@@ -62,7 +62,9 @@ describe('package layering', () => {
     core: [],
     server: ['core'],
     cli: ['core', 'server', 'dsh-plugin'],
-    'dsh-plugin': ['core'], // runs inside another tool's process; uses core for redaction and types only
+    // Runs inside another tool's process. From core: redaction, the capture switches (it reads config.json
+    // through captureConfigAt on every turn), and where its files go (toolHome, dshTranscriptFile).
+    'dsh-plugin': ['core'],
   };
   /** npm name → package directory, from the package.json files (the CLI's name is plain `zhiwo`). */
   const NAME = new Map(PACKAGES.map((pkg) => [JSON.parse(read(`packages/${pkg}/package.json`)).name as string, pkg] as const));
@@ -312,11 +314,6 @@ describe('module interfaces stay as small as their users need', () => {
      * An entry here needs a reason.
      */
     const ALLOWED = new Set<string>([
-      // The work half of FACETS; exported next to SELF_FACETS so the pair stays together.
-      'packages/core/src/types.ts: WORK_KINDS',
-      // One of the per-tool session parsers; its siblings parseClaudeCode / parseCodex are tested directly, and
-      // a direct test for this one exists in work not merged yet. Drop this entry when that lands.
-      'packages/core/src/transcripts.ts: parseGemini',
       // Part of @zhiwo/server's documented interface (packages/server/README.md).
       'packages/server/src/mcp.ts: SERVER_INSTRUCTIONS',
     ]);
@@ -328,9 +325,10 @@ describe('module interfaces stay as small as their users need', () => {
       .filter((f) => !f.endsWith('/index.ts') && !f.includes('/lib/'))
       .flatMap((f) => exportedValues(f).map((name) => ({ f, name })))
       .filter(({ f, name }) => !users.some((o) => o.f !== f && o.names.has(name)))
-      .map(({ f, name }) => `${f}: ${name}`)
-      .filter((x) => !ALLOWED.has(x));
-    expect(orphans).toEqual([]);
+      .map(({ f, name }) => `${f}: ${name}`);
+    // An entry that has gained a user is stale: it would hide the export becoming an orphan again.
+    expect([...ALLOWED].filter((x) => !orphans.includes(x))).toEqual([]);
+    expect(orphans.filter((x) => !ALLOWED.has(x))).toEqual([]);
   });
 });
 

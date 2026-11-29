@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
 import { atomicWrite } from './fsutil.js';
 import { resolveProject, slugFromRemote } from './project.js';
@@ -168,7 +168,7 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
           renameSync(file, join(queueDir(vault.root), 'failed', basename(file)));
           vault.activity({ action: 'capture-failed', actor: `capture:${req.client}`, via: 'hook', detail: `${req.client}:${req.sessionId}：${reason}` });
         } else {
-          writeFileSync(file, JSON.stringify({ ...req, attempts }), 'utf8');
+          atomicWrite(file, JSON.stringify({ ...req, attempts }));
         }
       } catch { /* the request vanished meanwhile */ }
     }

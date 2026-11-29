@@ -17,7 +17,7 @@ Zhiwo 的内核：资料库、记录模型、索引、可信度规则、统一�
 | `src/lib/` | 从 Rememly 移植的模块，见 [src/lib/README.md](src/lib/README.md) |
 
 ```ts
-import { Vault, compileSession, hybridRecall, deliver, servedFilter, embedderFromEnv } from '@zhiwo/core';
+import { Vault, compileSession, recall, embedderFromEnv } from '@zhiwo/core';
 
 const vault = Vault.open();                     // 默认 ~/zhiwo，或 ZHIWO_HOME
 const policy = vault.policy('my-client');
@@ -26,8 +26,7 @@ vault.remember({ body: '回答先给结论', facet: 'preference', space: 'person
 
 const session = compileSession(vault, policy, { cwd: process.cwd() });   // 会话开始时给 AI 的内容
 
-const found = await hybridRecall(vault, '怎么跟我沟通', servedFilter(policy, { limit: 8 }), embedderFromEnv());
-const out = deliver(vault, policy, found.hits, { tool: 'recall', query: '怎么跟我沟通' });
+const out = await recall(vault, policy, '怎么跟我沟通', { limit: 8, embedder: embedderFromEnv() });   // out.items：交给 AI 的记录
 ```
 
 给 AI 的任何内容都必须经过 `deliver()`。约定见仓库根目录的 [AGENTS.md](../../AGENTS.md)，字段和行为见 [docs/reference.md](../../docs/reference.md)。

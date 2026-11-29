@@ -384,6 +384,8 @@ const PARSERS: Record<TranscriptClient, (path: string) => ParsedSession | Promis
 };
 
 export function parseTranscript(client: TranscriptClient, path: string): Promise<ParsedSession> {
+  // A request can name a tool this version does not know (a queue file from a newer one): say so plainly.
+  if (!Object.hasOwn(PARSERS, client)) return Promise.reject(new Error(`unknown client ${String(client)}`));
   return Promise.resolve(PARSERS[client](path));
 }
 

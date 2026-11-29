@@ -273,6 +273,8 @@ export async function hybridRecall(
   query: string,
   filter: SearchFilter,
   embedder: Embedder | null,
+  /** Pass the same object to several calls for one query: the query is embedded once and the vector kept here. */
+  memo?: { queryVector?: Float32Array },
 ): Promise<RecallResult> {
   const limit = filter.limit ?? 10;
   const wide = { ...filter, limit: limit * 3 };
@@ -286,7 +288,8 @@ export async function hybridRecall(
   try {
     const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => embeddable(h.item));
     pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), 20)).pending;
-    const [q] = await embedder.embed([query]);
+    const [q] = memo?.queryVector ? [memo.queryVector] : await embedder.embed([query]);
+    if (memo && q) memo.queryVector = q;
     const scoreCandidates = (vec: Float32Array) => candidates
       .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
       .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)

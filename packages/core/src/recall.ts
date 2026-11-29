@@ -45,7 +45,8 @@ export async function recall(vault: Vault, policy: ClientPolicy, rawQuery: strin
   const filter = servedFilter(policy, { facets: opts.facets, spaces: opts.spaces, limit });
   const embedder = opts.embedder ?? null;
   const admissible = (h: Hit) => !refusal(policy, h.item, { context: opts.context });
-  const r = await hybridRecall(vault, q.query, filter, embedder);
+  const memo = {}; // the query is embedded at most once, however many searches follow
+  const r = await hybridRecall(vault, q.query, filter, embedder, memo);
   let hits = r.hits;
   // A candidate `deliver` will refuse (wrong situation, held, expired) must not use up a place a deliverable
   // record could have had. Only then look further down the ranking, and only to fill those places: when
@@ -53,7 +54,7 @@ export async function recall(vault: Vault, policy: ClientPolicy, rawQuery: strin
   // `deliver` still records why each was not given.
   const lost = hits.filter((h) => !admissible(h)).length;
   if (lost) {
-    const wider = await hybridRecall(vault, q.query, { ...filter, limit: limit * 3 }, embedder);
+    const wider = await hybridRecall(vault, q.query, { ...filter, limit: limit * 3 }, embedder, memo);
     const have = new Set(hits.map((h) => h.item.id));
     hits = [...hits, ...wider.hits.filter((h) => !have.has(h.item.id) && admissible(h)).slice(0, lost)];
   }

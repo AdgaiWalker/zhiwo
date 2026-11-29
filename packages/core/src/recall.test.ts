@@ -36,6 +36,19 @@ describe('recall()', () => {
     expect(d.dropped).toEqual([expect.objectContaining({ reason: 'not_applicable' })]);
   });
 
+  it('embeds the query once even when it has to search further down', async () => {
+    vault.remember({ body: '评审语气 评审语气 评审语气', facet: 'voice', space: 'personal', source: 'user', appliesTo: ['writing'] });
+    vault.remember({ body: `仓库约定。${'其他说明。'.repeat(20)}关于评审语气：直接说问题。`, facet: 'convention', space: 'personal', source: 'user' });
+    const queries: string[] = [];
+    const embedder = {
+      id: 'fake:3',
+      embed: async (texts: string[]) => texts.map((t) => { if (t === '评审语气') queries.push(t); return new Float32Array([1, 0, 0]); }),
+    };
+    const d = await recall(vault, vault.policy('cli'), '评审语气', { limit: 1, context: 'coding', embedder });
+    expect(d.items).toHaveLength(1);
+    expect(queries).toHaveLength(1);
+  });
+
   it('an empty query delivers nothing and writes no receipt', async () => {
     const d = await recall(vault, vault.policy('cli'), '   ', { embedder: null });
     expect(d.items).toEqual([]);

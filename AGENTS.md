@@ -89,7 +89,8 @@ adding a file. In short:
   themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
   command bodies; `connect.ts` rewrites other tools' configs.
 - `packages/dsh-plugin` — DeepSeek Harness (`dsh`) Cordis plugin for turn-1/async context injection and
-  per-turn capture. Uses `@zhiwo/core` for redaction and types; talks to `zhiwo` as a subprocess.
+  per-turn capture. From `@zhiwo/core` it takes redaction, the capture switches (it reads `config.json` through
+  `captureConfigAt` on every turn) and the paths of its files; it talks to `zhiwo` as a subprocess.
 
 The lists of commands, MCP tools and environment variables are in [docs/reference.md](docs/reference.md) and
 nowhere else; a test fails if one is missing there.

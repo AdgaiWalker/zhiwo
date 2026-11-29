@@ -64,7 +64,7 @@ function trustCmd({ rest, home }: Ctx): void {
     return;
   }
   if (name) fail('zhiwo trust <客户端> trusted|untrusted');
-  const names = new Set([...BUILTIN_TRUSTED, 'gemini-cli', 'dsh', 'claude-ai', 'chatgpt', 'grok', ...Object.keys(vault.config().clients)]);
+  const names = new Set([...BUILTIN_TRUSTED, 'claude-ai', 'chatgpt', 'grok', ...Object.keys(vault.config().clients)]);
   console.log('客户端的信任等级（没列出的客户端一律 untrusted）：\n');
   for (const n of names) {
     const p = vault.policy(n);
