@@ -27,9 +27,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
                                      预览「你是谁」「当下」「个人词汇表」；now 支持从近期活跃记录生成和写入工作集草案
   zhiwo pin [<id>|rm <id>|on|off|list] [--context 场合]
                                      管理 L5 上下文包置顶（每个场合最多 5 条）及默认开关
-  zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--applies-to 场合] [--tag t] [--supersedes id]
+  zhiwo remember <内容> --facet <f> [--space s] [--basis b] [--kind k] [--proficiency expert|familiar|learning] [--applies-to 场合] [--tag t] [--supersedes id]
   zhiwo recall <关键词> [--facet f] [--space s] [--context 场合] [--as-of 日期]
   zhiwo timeline <主题>              一个主题随时间的变化（包括被替代的旧说法）
+  zhiwo journal [YYYY-MM-DD] [--days n] [--space s] [--write]
+                                     按日期查看或生成 L1 日记视图（journal/yyyy/mm/dd.md）
   zhiwo reads [--client c] [--since 日期] [--id id]   AI 读了你的什么
   zhiwo show <id>                    查看一条记录的依据、可信度和状态
   zhiwo inbox [-i|--interactive]     待你处理的：待放行、假设、冲突、待复核（-i 进入单键交互式审阅）
@@ -41,10 +43,11 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo retract <id>                 这条记录是错的
   zhiwo forget <id> [--hard]
   zhiwo extract <文件|-> [--space s] [--date YYYY-MM-DD] [--dry-run]   用 LLM 从对话或文字里抽取记录
-  zhiwo import <文件|-> --from chatgpt|claude|text [--space s] [--dry-run]   导入其他 AI 工具里的记忆
+  zhiwo import <文件|目录|-> [--from chatgpt|claude|muse|mem0|rules|text] [--space s] [--applies-to 场合] [--dry-run]
+                                     导入记忆 / 规则文件（支持 Mem0 JSON 与目录扫描 CLAUDE.md/.cursorrules/USER.md 等）
   zhiwo status                       查看 LLM 和嵌入模型的配置
-  zhiwo voice [--from 客户端,…] [--write] [--accept 1,3,…]
-                                     从你自己写的话统计语言风格；--write 存成风格卡，--accept 把选中的原句作为样本给 AI
+  zhiwo voice [--from 客户端,…] [--context 场合] [--all-contexts] [--write] [--accept 1,3,…]
+                                     从你自己写的话统计语言风格（支持按场合分卡）；--write 存成风格卡与派生页，--accept 把选中的原句作为样本给 AI
   zhiwo skill [list|proposed|show|add|approve|reject|rm|search] [名字|文件|目录]
                                      技能库：你做某类事的固定步骤（SKILL.md）。AI 写的只是提议，你批准后才生效
   zhiwo entity [list|add <名字> [--kind person|project|tool|place|org|topic] [--alias 别名]|show <名字> [--write]|rm|suggest|consolidate [名字] [--force]]
@@ -71,9 +74,13 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo capture [on|off] [--project slug]   查看或开关会话自动采集
   zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract] [--local-only]
                                      把磁盘上的历史会话存进来源层（默认最近 30 天，只存不抽取）
-  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--local-only] [--from muse|meta-ai | --format generic] [--client c] [--me 你的名字]
-                                     导入 ChatGPT / Claude 官方导出、Google Takeout 的 Gemini 记录（默认只存不抽取）；
-                                     Meta Muse 等没有格式说明的导出按结构识别，Memory.md 作为记忆导入
+  zhiwo import-chats <导出文件> [--since 日期] [--dry-run] [--extract] [--local-only] [--from deepseek|grok|markdown-chat|twitter|wechat|muse|meta-ai | --format generic] [--client c] [--me 你的名字]
+                                     导入 ChatGPT / Claude / Gemini / DeepSeek / Grok / Markdown / Twitter(X) / 微信对话导出（微信默认仅本地模型）；
+                                     Meta Muse 等按结构识别，Memory.md 作为记忆导入
+  zhiwo import-docs <文件|目录|zip> [--from auto|feishu|notion|obsidian|minutes] [--space s] [--team] [--me 你的名字] [--local-only] [--extract] [--dry-run]
+                                     导入飞书 Docx/MD/妙记(.txt/.srt)、Notion 导出（去 UUID 后缀/嵌套 zip）与 Obsidian Vault
+  zhiwo feishu [status|config|sync] [--app-id id] [--app-secret s] [--user-token t] [--wiki id] [--folder tok] [--doc url] [--space s] [--team] [--me 你的名字] [--dry-run] [--force]
+                                     配置并增量同步飞书开放平台知识库、云盘目录、文档与妙记（支持断点续传与定时运行）
   zhiwo internalize [--dry-run] [--budget token数] [--min-score n] [--from chatgpt,gemini] [--consolidate-only] [--force]
                                      消化导入的对话：挑出值得读的、按时间抽取、跨对话归纳特征
   zhiwo watch [目录…] [--once] [--interval 秒] [--internalize --budget n] [--local-only]

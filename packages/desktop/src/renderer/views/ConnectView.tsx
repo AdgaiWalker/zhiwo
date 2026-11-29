@@ -45,11 +45,53 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
   const [bfExtract, setBfExtract] = useState(false);
   const [bfPreview, setBfPreview] = useState<any>(null);
   const [importPath, setImportPath] = useState('');
+  const [importFrom, setImportFrom] = useState('auto');
+  const [importMe, setImportMe] = useState('');
   const [importLocalOnly, setImportLocalOnly] = useState(false);
   const [importExtract, setImportExtract] = useState(false);
   const [importPreview, setImportPreview] = useState<any>(null);
   const [intBudget, setIntBudget] = useState('40000');
   const [intPreview, setIntPreview] = useState<any>(null);
+
+  // Memory & rule files import state
+  const [memSource, setMemSource] = useState<'text' | 'chatgpt' | 'claude' | 'muse' | 'mem0' | 'rules'>('rules');
+  const [memPath, setMemPath] = useState('');
+  const [memText, setMemText] = useState('');
+  const [memSpace, setMemSpace] = useState('');
+  const [memAppliesTo, setMemAppliesTo] = useState('');
+  const [memPreview, setMemPreview] = useState<any>(null);
+
+  // Local doc / Feishu / Notion / Obsidian import state
+  const [docPath, setDocPath] = useState('');
+  const [docFrom, setDocFrom] = useState<'auto' | 'feishu' | 'notion' | 'obsidian' | 'minutes'>('auto');
+  const [docSpace, setDocSpace] = useState('');
+  const [docAuthoredBy, setDocAuthoredBy] = useState<'me' | 'team'>('me');
+  const [docMe, setDocMe] = useState('');
+  const [docLocalOnly, setDocLocalOnly] = useState(false);
+  const [docExtract, setDocExtract] = useState(false);
+  const [docPreview, setDocPreview] = useState<any>(null);
+
+  // Feishu Open Platform sync state
+  const [feishuStatus, setFeishuStatus] = useState<any>(null);
+  const [fsHydrated, setFsHydrated] = useState(false);
+  const [fsBaseUrl, setFsBaseUrl] = useState('https://open.feishu.cn');
+  const [fsAppId, setFsAppId] = useState('');
+  const [fsAppSecret, setFsAppSecret] = useState('');
+  const [fsUserToken, setFsUserToken] = useState('');
+  const [fsWikis, setFsWikis] = useState('');
+  const [fsFolders, setFsFolders] = useState('');
+  const [fsDocs, setFsDocs] = useState('');
+  const [fsSpace, setFsSpace] = useState('work');
+  const [fsAuthoredBy, setFsAuthoredBy] = useState<'me' | 'team'>('me');
+  const [fsMe, setFsMe] = useState('');
+  const [fsLocalOnly, setFsLocalOnly] = useState(true);
+  const [fsExtract, setFsExtract] = useState(false);
+  const [fsSyncResult, setFsSyncResult] = useState<any>(null);
+
+  // Export download watcher state
+  const [watchInfo, setWatchInfo] = useState<any>(null);
+  const [watchDirInput, setWatchDirInput] = useState('');
+
   const [srcQuery, setSrcQuery] = useState('');
   const [srcHits, setSrcHits] = useState<any[] | null>(null);
   const [srcDetail, setSrcDetail] = useState<any>(null);
@@ -80,11 +122,36 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
 
   const loadSources = useCallback(async () => {
     try {
-      setSources(await rpc('listSources', { limit: 80 }));
+      const [srcRes, fsRes, watchRes] = await Promise.all([
+        rpc('listSources', { limit: 80 }),
+        rpc<any>('getFeishuStatus').catch(() => null),
+        rpc<any>('getWatchOverview').catch(() => null),
+      ]);
+      setSources(srcRes);
+      if (fsRes) {
+        setFeishuStatus(fsRes);
+        if (!fsHydrated) {
+          setFsBaseUrl(fsRes.baseUrl || 'https://open.feishu.cn');
+          setFsAppId(fsRes.appId || '');
+          setFsWikis((fsRes.wikiSpaces ?? []).join(', '));
+          setFsFolders((fsRes.folderTokens ?? []).join(', '));
+          setFsDocs((fsRes.docUrls ?? []).join('\n'));
+          setFsSpace(fsRes.space || 'work');
+          setFsAuthoredBy(fsRes.authoredBy === 'team' ? 'team' : 'me');
+          setFsMe(fsRes.me || '');
+          setFsLocalOnly(Boolean(fsRes.localOnly));
+          setFsExtract(Boolean(fsRes.extract));
+          setFsHydrated(true);
+        }
+      }
+      if (watchRes) {
+        setWatchInfo(watchRes);
+        setWatchDirInput((prev) => prev || watchRes.watchDir || '');
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [fsHydrated]);
 
   useEffect(() => {
     if (subTab === 'agents') void loadAgents();
@@ -447,29 +514,56 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
               </div>
 
               <div className="card col">
-                <strong>导入 ChatGPT / Claude / Gemini 导出包</strong>
+                <strong>全平台聊天与社交归档</strong>
                 <div className="row">
-                  <input className="input" style={{ flex: 1 }} placeholder="导出 zip / folder / json 路径" value={importPath} onChange={(e) => setImportPath(e.target.value)} />
-                  <button
-                    className="btn sm"
-                    onClick={() => void window.zhiwo?.pickPath('file').then((p) => { if (p) setImportPath(p); })}
-                  >选择文件</button>
+                  <select className="input" style={{ width: 150 }} value={importFrom} onChange={(e) => setImportFrom(e.target.value)}>
+                    <option value="auto">自动识别格式</option>
+                    <option value="chatgpt">ChatGPT 导出</option>
+                    <option value="claude">Claude 导出</option>
+                    <option value="gemini">Google Takeout (Gemini)</option>
+                    <option value="deepseek">DeepSeek chat_history</option>
+                    <option value="grok">Grok 导出</option>
+                    <option value="markdown-chat">Markdown 对话文件</option>
+                    <option value="twitter">Twitter / X (tweets.js)</option>
+                    <option value="wechat">微信导出 (默认仅本地)</option>
+                    <option value="muse">Meta Muse / Agent 导出</option>
+                  </select>
+                  <input className="input" style={{ flex: 1 }} placeholder="导出 zip / folder / json / js / md / csv" value={importPath} onChange={(e) => setImportPath(e.target.value)} />
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('file').then((p) => { if (p) setImportPath(p); })}>文件</button>
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('dir').then((p) => { if (p) setImportPath(p); })}>目录</button>
                 </div>
-                <label className="row"><input type="checkbox" checked={importLocalOnly} onChange={(e) => setImportLocalOnly(e.target.checked)} /><span className="muted">仅允许本地模型读取</span></label>
+                <input className="input" placeholder="你的显示名字（微信/群聊/姓名导出区分本人，相当于 --me，可留空）" value={importMe} onChange={(e) => setImportMe(e.target.value)} />
+                <label className="row"><input type="checkbox" checked={importLocalOnly} onChange={(e) => setImportLocalOnly(e.target.checked)} /><span className="muted">强制仅本地模型读取（微信导出默认开启）</span></label>
                 <label className="row"><input type="checkbox" checked={importExtract} onChange={(e) => setImportExtract(e.target.checked)} /><span className="muted">立即参与抽取</span></label>
                 <div className="row">
                   <button
                     className="btn sm"
                     disabled={busy || !importPath.trim()}
-                    onClick={() => void rpc('previewChatImport', { filePath: importPath.trim() }).then(setImportPreview).catch((e) => setErr(String(e)))}
+                    onClick={() => void rpc('previewChatImport', {
+                      filePath: importPath.trim(),
+                      from: importFrom === 'auto' ? undefined : importFrom,
+                      me: importMe.trim() || undefined,
+                    }).then(setImportPreview).catch((e) => setErr(String(e)))}
                   >预览导出</button>
                   <button
                     className="btn pri sm"
                     disabled={busy || !importPath.trim()}
-                    onClick={() => void runConnAction('后台导入任务已启动', () => rpc('runChatImportNow', { filePath: importPath.trim(), localOnly: importLocalOnly, extract: importExtract }))}
+                    onClick={() => void runConnAction('后台导入任务已启动', () => rpc('runChatImportNow', {
+                      filePath: importPath.trim(),
+                      from: importFrom === 'auto' ? undefined : importFrom,
+                      me: importMe.trim() || undefined,
+                      localOnly: importFrom === 'wechat' && !importLocalOnly ? undefined : importLocalOnly || undefined,
+                      extract: importExtract,
+                      importAgentDocs: importFrom === 'muse',
+                    }))}
                   >开始导入</button>
                 </div>
-                {importPreview && <div className="muted">格式：{importPreview.formats?.join(', ')} · {importPreview.conversations} 段对话 · {importPreview.turns} 轮</div>}
+                {importPreview && (
+                  <div className="muted">
+                    格式：{importPreview.formats?.join(', ') || '无对话'} · {importPreview.conversations} 段对话 · {importPreview.turns} 轮
+                    {importPreview.agentDocs?.length ? ` · 含 Agent 文档 (${importPreview.agentDocs.join(', ')})` : ''}
+                  </div>
+                )}
               </div>
 
               <div className="card col">
@@ -492,6 +586,277 @@ export function ConnectView({ onRefreshPulse }: ConnectViewProps) {
                   >启动内化</button>
                 </div>
                 {intPreview && <div className="muted">选中 {intPreview.selected?.length ?? 0} 段 · 约 {intPreview.tokens ?? 0} tokens</div>}
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="card col">
+                <strong>已存记忆与 AI 项目规则导入</strong>
+                <div className="muted">支持 Mem0 JSON、Claude Projects、ChatGPT/Claude 记忆导出及项目根目录规则文件（CLAUDE.md / .cursorrules / AGENTS.md / USER.md）。</div>
+                <div className="row">
+                  <select className="input" style={{ width: 170 }} value={memSource} onChange={(e) => setMemSource(e.target.value as any)}>
+                    <option value="rules">项目规则文件 / 目录</option>
+                    <option value="mem0">Mem0 / JSON 记忆导出</option>
+                    <option value="chatgpt">ChatGPT 记忆文本</option>
+                    <option value="claude">Claude 记忆 / projects.json</option>
+                    <option value="muse">Meta Muse Memory.md</option>
+                    <option value="text">纯文本按条导入</option>
+                  </select>
+                  <input className="input" style={{ flex: 1 }} placeholder="规则文件或项目目录路径（可选）" value={memPath} onChange={(e) => setMemPath(e.target.value)} />
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('file').then((p) => { if (p) setMemPath(p); })}>文件</button>
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('dir').then((p) => { if (p) setMemPath(p); })}>项目目录</button>
+                </div>
+                <textarea
+                  className="input"
+                  rows={3}
+                  placeholder="或者直接在此粘贴记忆文本 / Mem0 JSON / Markdown 规则内容…"
+                  value={memText}
+                  onChange={(e) => setMemText(e.target.value)}
+                />
+                <div className="row">
+                  <input className="input" style={{ flex: 1 }} placeholder="目标空间（留空自动识别，如 personal / projects/app）" value={memSpace} onChange={(e) => setMemSpace(e.target.value)} />
+                  <input className="input" style={{ flex: 1 }} placeholder="适用场景逗号分隔（如 coding, writing）" value={memAppliesTo} onChange={(e) => setMemAppliesTo(e.target.value)} />
+                </div>
+                <div className="row">
+                  <button
+                    className="btn sm"
+                    disabled={busy || (!memPath.trim() && !memText.trim())}
+                    onClick={() => void rpc('previewMemoryImport', {
+                      source: memSource,
+                      filePath: memPath.trim() || undefined,
+                      rawText: memText || undefined,
+                      space: memSpace.trim() || undefined,
+                      appliesTo: memAppliesTo.split(',').map((s) => s.trim()).filter(Boolean),
+                    }).then(setMemPreview).catch((e) => setErr(String(e)))}
+                  >预览草稿</button>
+                  <button
+                    className="btn pri sm"
+                    disabled={busy || (!memPath.trim() && !memText.trim())}
+                    onClick={() => void runConnAction('已完成记忆/规则导入', () => rpc('runMemoryImport', {
+                      source: memSource,
+                      filePath: memPath.trim() || undefined,
+                      rawText: memText || undefined,
+                      space: memSpace.trim() || undefined,
+                      appliesTo: memAppliesTo.split(',').map((s) => s.trim()).filter(Boolean),
+                    }))}
+                  >确认导入</button>
+                </div>
+                {memPreview && (
+                  <div className="card-flat col">
+                    <div className="muted">
+                      解析方式：{memPreview.parsedBy === 'llm' ? 'LLM 拆分' : '确定性规则拆分'} · 共 {memPreview.totalDrafts} 条
+                      {memPreview.files?.length ? ` · 发现 ${memPreview.files.length} 个文件 (${memPreview.files.map((f: any) => f.name).join(', ')})` : ''}
+                    </div>
+                    {(memPreview.drafts ?? []).slice(0, 4).map((d: any, i: number) => (
+                      <div key={i} className="muted">· 〔{d.facet}〕{d.title}</div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card col">
+                <strong>文档与知识库导入（飞书本地 Docx/MD/妙记 · Notion · Obsidian）</strong>
+                <div className="muted">支持 .docx / .md、飞书妙记 (.txt/.srt)、Notion 导出（去 UUID 后缀与嵌套 zip）及 Obsidian Vault 目录。</div>
+                <div className="row">
+                  <select className="input" style={{ width: 150 }} value={docFrom} onChange={(e) => setDocFrom(e.target.value as any)}>
+                    <option value="auto">自动识别类型</option>
+                    <option value="feishu">飞书 Docx / MD</option>
+                    <option value="minutes">飞书妙记 (.txt/.srt)</option>
+                    <option value="notion">Notion 导出</option>
+                    <option value="obsidian">Obsidian Vault</option>
+                  </select>
+                  <input className="input" style={{ flex: 1 }} placeholder="文件 / zip / 文件夹路径" value={docPath} onChange={(e) => setDocPath(e.target.value)} />
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('file').then((p) => { if (p) setDocPath(p); })}>文件</button>
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('dir').then((p) => { if (p) setDocPath(p); })}>文件夹</button>
+                </div>
+                <div className="row">
+                  <select className="input" style={{ width: 170 }} value={docAuthoredBy} onChange={(e) => setDocAuthoredBy(e.target.value as any)}>
+                    <option value="me">本人文档 / 笔记 (verbatim)</option>
+                    <option value="team">团队文档仅作参考 (reported)</option>
+                  </select>
+                  <input className="input" style={{ flex: 1 }} placeholder="目标空间（如 work / personal）" value={docSpace} onChange={(e) => setDocSpace(e.target.value)} />
+                  <input className="input" style={{ flex: 1 }} placeholder="妙记说话人我的名字（--me）" value={docMe} onChange={(e) => setDocMe(e.target.value)} />
+                </div>
+                <div className="row">
+                  <label className="row"><input type="checkbox" checked={docLocalOnly} onChange={(e) => setDocLocalOnly(e.target.checked)} /><span className="muted">仅本地模型抽取（妙记默认开启）</span></label>
+                  <label className="row"><input type="checkbox" checked={docExtract} onChange={(e) => setDocExtract(e.target.checked)} /><span className="muted">立即抽取</span></label>
+                </div>
+                <div className="row">
+                  <button
+                    className="btn sm"
+                    disabled={busy || !docPath.trim()}
+                    onClick={() => void rpc('previewDocImport', {
+                      targetPath: docPath.trim(),
+                      from: docFrom,
+                      space: docSpace.trim() || undefined,
+                      authoredBy: docAuthoredBy,
+                      me: docMe.trim() || undefined,
+                      localOnly: docLocalOnly || undefined,
+                    }).then(setDocPreview).catch((e) => setErr(String(e)))}
+                  >预览文档</button>
+                  <button
+                    className="btn pri sm"
+                    disabled={busy || !docPath.trim()}
+                    onClick={() => void runConnAction('文档导入任务已启动', () => rpc('runDocImportNow', {
+                      targetPath: docPath.trim(),
+                      from: docFrom,
+                      space: docSpace.trim() || undefined,
+                      authoredBy: docAuthoredBy,
+                      me: docMe.trim() || undefined,
+                      localOnly: docLocalOnly || undefined,
+                      extract: docExtract,
+                    }))}
+                  >开始导入</button>
+                </div>
+                {docPreview && (
+                  <div className="muted">
+                    来源：{docPreview.clients?.join(', ') || '—'} · {docPreview.count} 篇文档 · 约 {docPreview.tokens?.input ?? 0} 输入 tokens
+                    {docPreview.skipped ? `（跳过 ${docPreview.skipped} 个）` : ''}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="card col">
+                <div className="between">
+                  <strong>飞书开放平台增量同步（Wiki / 云盘 / Docx / 妙记）</strong>
+                  <span className={`pill ${feishuStatus?.configured ? 'ok' : 'muted'}`}>
+                    {feishuStatus?.configured ? `已配置 · 游标 ${feishuStatus.cursorCount ?? 0}` : '未配置凭据'}
+                  </span>
+                </div>
+                <div className="row">
+                  <input className="input" style={{ flex: 1 }} placeholder="API 地址，默认 https://open.feishu.cn" value={fsBaseUrl} onChange={(e) => setFsBaseUrl(e.target.value)} />
+                  <input className="input" style={{ flex: 1 }} placeholder="App ID (cli_...)" value={fsAppId} onChange={(e) => setFsAppId(e.target.value)} />
+                </div>
+                <div className="row">
+                  <input
+                    className="input"
+                    type="password"
+                    style={{ flex: 1 }}
+                    placeholder={feishuStatus?.hasAppSecret ? `App Secret 已保存 (${feishuStatus.secretHint})，留空不变` : 'App Secret（存进 .zhiwo/.env）'}
+                    value={fsAppSecret}
+                    onChange={(e) => setFsAppSecret(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    type="password"
+                    style={{ flex: 1 }}
+                    placeholder={feishuStatus?.hasUserToken ? `User Token 已保存 (${feishuStatus.userTokenHint})` : '或直接填 User Access Token'}
+                    value={fsUserToken}
+                    onChange={(e) => setFsUserToken(e.target.value)}
+                  />
+                </div>
+                <div className="row">
+                  <input className="input" style={{ flex: 1 }} placeholder="知识库 Space ID（多个逗号分隔）" value={fsWikis} onChange={(e) => setFsWikis(e.target.value)} />
+                  <input className="input" style={{ flex: 1 }} placeholder="云盘 Folder Token（多个逗号分隔）" value={fsFolders} onChange={(e) => setFsFolders(e.target.value)} />
+                </div>
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder="单篇飞书文档 / Wiki / 妙记链接或 Token（每行一个或逗号分隔）"
+                  value={fsDocs}
+                  onChange={(e) => setFsDocs(e.target.value)}
+                />
+                <div className="row">
+                  <input className="input" style={{ width: 120 }} placeholder="空间 work" value={fsSpace} onChange={(e) => setFsSpace(e.target.value)} />
+                  <select className="input" style={{ width: 140 }} value={fsAuthoredBy} onChange={(e) => setFsAuthoredBy(e.target.value as any)}>
+                    <option value="me">本人文档</option>
+                    <option value="team">团队参考</option>
+                  </select>
+                  <input className="input" style={{ flex: 1 }} placeholder="妙记中我的姓名" value={fsMe} onChange={(e) => setFsMe(e.target.value)} />
+                </div>
+                <div className="row">
+                  <label className="row"><input type="checkbox" checked={fsLocalOnly} onChange={(e) => setFsLocalOnly(e.target.checked)} /><span className="muted">仅本地模型处理</span></label>
+                  <label className="row"><input type="checkbox" checked={fsExtract} onChange={(e) => setFsExtract(e.target.checked)} /><span className="muted">同步后参与抽取</span></label>
+                </div>
+                <div className="row">
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction('已保存飞书同步配置', async () => {
+                      const saved = await rpc<any>('saveFeishuSettings', {
+                        baseUrl: fsBaseUrl,
+                        appId: fsAppId,
+                        appSecret: fsAppSecret || undefined,
+                        userToken: fsUserToken || undefined,
+                        wikiSpaces: fsWikis.split(',').map((s) => s.trim()).filter(Boolean),
+                        folderTokens: fsFolders.split(',').map((s) => s.trim()).filter(Boolean),
+                        docUrls: fsDocs.split(/[\n,]/).map((s) => s.trim()).filter(Boolean),
+                        space: fsSpace.trim() || 'work',
+                        authoredBy: fsAuthoredBy,
+                        me: fsMe.trim() || undefined,
+                        localOnly: fsLocalOnly,
+                        extract: fsExtract,
+                      });
+                      setFeishuStatus(saved);
+                      setFsAppSecret('');
+                      setFsUserToken('');
+                      return saved;
+                    })}
+                  >保存配置</button>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void rpc('runFeishuSync', { dryRun: true }).then(setFsSyncResult).catch((e) => setErr(String(e)))}
+                  >预览变更</button>
+                  <button
+                    className="btn pri sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction('飞书后台增量同步已启动', () => rpc('runFeishuSync', { force: false }))}
+                  >立即增量同步</button>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction('飞书全量重拉已启动', () => rpc('runFeishuSync', { force: true }))}
+                  >强制重拉</button>
+                </div>
+                {fsSyncResult && (
+                  <div className="muted">
+                    发现 {fsSyncResult.targetsTotal} 项：待拉取/新增 {fsSyncResult.fetched} · 更新 {fsSyncResult.updated} · 跳过未改 {fsSyncResult.skippedUnchanged}
+                  </div>
+                )}
+              </div>
+
+              <div className="card col">
+                <div className="between">
+                  <strong>下载 / 导出目录自动监听（Watch）</strong>
+                  <span className={`pill ${watchInfo?.enabled ? 'ok' : 'muted'}`}>
+                    {watchInfo?.enabled ? '监听已开启' : '未开启'}
+                  </span>
+                </div>
+                <div className="muted">自动监视下载目录里的 ChatGPT / Claude / Gemini / DeepSeek / Grok 导出包并存入来源层，无需手动触发。</div>
+                <div className="row">
+                  <input className="input" style={{ flex: 1 }} placeholder="监听目录（默认 ~/Downloads）" value={watchDirInput} onChange={(e) => setWatchDirInput(e.target.value)} />
+                  <button className="btn sm" onClick={() => void window.zhiwo?.pickPath('dir').then((p) => { if (p) setWatchDirInput(p); })}>选目录</button>
+                </div>
+                <div className="row">
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction(watchInfo?.enabled ? '已关闭目录自动监听' : '已开启目录自动监听', () => rpc('configureExportWatch', {
+                      enabled: !watchInfo?.enabled,
+                      watchDir: watchDirInput,
+                    }))}
+                  >{watchInfo?.enabled ? '暂停监听' : '保存并开启监听'}</button>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction('已完成目录变更配置', () => rpc('configureExportWatch', {
+                      enabled: Boolean(watchInfo?.enabled),
+                      watchDir: watchDirInput,
+                    }))}
+                  >更新目录</button>
+                  <button
+                    className="btn pri sm"
+                    disabled={busy}
+                    onClick={() => void runConnAction('已启动导出目录扫描', () => rpc('runExportWatchNow', { dir: watchDirInput || undefined }))}
+                  >立即扫描导入</button>
+                </div>
+                <div className="muted">
+                  当前目录下未导入导出包：{watchInfo?.pendingExports?.length ?? 0} 个
+                  {watchInfo?.pendingExports?.length ? ` (${watchInfo.pendingExports.slice(0, 3).map((e: any) => e.path.split('/').pop()).join(', ')})` : ''}
+                </div>
               </div>
             </div>
 

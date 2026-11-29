@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FACET_LABELS, VISIBILITY_LABELS, fmtTime, rpc } from '../api';
+import { FACET_LABELS, PROFICIENCY_LABELS, VISIBILITY_LABELS, fmtTime, rpc } from '../api';
 
 interface MemoryViewProps {
   onRefreshPulse: () => void;
 }
 
 export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
-  const [subTab, setSubTab] = useState<'portrait' | 'timeline'>('portrait');
+  const [subTab, setSubTab] = useState<'portrait' | 'journal' | 'timeline'>('portrait');
   const [spaces, setSpaces] = useState<string[]>(['personal', 'work']);
   const [space, setSpace] = useState('');
   const [facet, setFacet] = useState('');
@@ -16,6 +16,9 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
   const [degraded, setDegraded] = useState('');
 
   const [portrait, setPortrait] = useState<any>(null);
+  const [journalData, setJournalData] = useState<any>(null);
+  const [journalDate, setJournalDate] = useState('');
+  const [voiceContext, setVoiceContext] = useState('');
   const [items, setItems] = useState<any[]>([]);
   const [pins, setPins] = useState<Record<string, string[]>>({});
   const [docName, setDocName] = useState<'me' | 'now' | 'glossary'>('me');
@@ -32,6 +35,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
   const [newFacet, setNewFacet] = useState('preference');
+  const [newProficiency, setNewProficiency] = useState('');
   const [newSpace, setNewSpace] = useState('');
   const [newVis, setNewVis] = useState('agents');
 
@@ -40,6 +44,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
   const [editBody, setEditBody] = useState('');
   const [editVis, setEditVis] = useState('agents');
   const [editFacet, setEditFacet] = useState('note');
+  const [editProficiency, setEditProficiency] = useState('');
 
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -54,14 +59,28 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
 
   const loadPortrait = useCallback(async () => {
     try {
-      const p = await rpc<any>('getPortrait');
+      const p = await rpc<any>('getPortrait', { voiceContext: voiceContext || undefined });
       setPortrait(p);
       setPins(p.pins ?? {});
       setDocDraft(p.docs?.[docName] ?? '');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
-  }, [docName]);
+  }, [docName, voiceContext]);
+
+  const loadJournal = useCallback(async (targetDate?: string) => {
+    try {
+      const d = await rpc<any>('getJournalOverview', {
+        date: (targetDate ?? journalDate) || undefined,
+        space: space || undefined,
+        days: 60,
+      });
+      setJournalData(d);
+      if (!targetDate && !journalDate && d.selectedDate) setJournalDate(d.selectedDate);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, [journalDate, space]);
 
   const loadItems = useCallback(async () => {
     try {
@@ -87,8 +106,9 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
 
   useEffect(() => {
     if (subTab === 'portrait') void loadPortrait();
+    else if (subTab === 'journal') void loadJournal();
     else void loadItems();
-  }, [subTab, loadPortrait, loadItems]);
+  }, [subTab, loadPortrait, loadJournal, loadItems]);
 
   useEffect(() => {
     if (portrait?.docs) setDocDraft(portrait.docs[docName] ?? '');
@@ -105,6 +125,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
       setEditBody(d.item.body ?? '');
       setEditVis(d.item.visibility ?? 'agents');
       setEditFacet(d.item.facet ?? 'note');
+      setEditProficiency(d.item.proficiency ?? '');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -118,6 +139,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
       const res = await fn();
       setNotice(msg);
       if (subTab === 'portrait') await loadPortrait();
+      else if (subTab === 'journal') await loadJournal();
       else await loadItems();
       await loadSpaces();
       onRefreshPulse();
@@ -136,11 +158,12 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
         <div className="between">
           <div>
             <h2 className="title-lg">记忆 · 画像与时间流</h2>
-            <div className="muted">编辑个人档案、管理实体/技能/语言风格，或检索与回溯任意一天的记忆版本。</div>
+            <div className="muted">编辑个人档案、管理实体/技能/语言风格，查看 L1 每日经历视图，或检索任意一天的记忆版本。</div>
           </div>
           <div className="row">
             <div className="tabs">
               <button className={`tab-btn ${subTab === 'portrait' ? 'active' : ''}`} onClick={() => setSubTab('portrait')}>画像</button>
+              <button className={`tab-btn ${subTab === 'journal' ? 'active' : ''}`} onClick={() => setSubTab('journal')}>日记 (L1)</button>
               <button className={`tab-btn ${subTab === 'timeline' ? 'active' : ''}`} onClick={() => setSubTab('timeline')}>时间流</button>
             </div>
             <button className="btn pri sm" onClick={() => setCreateOpen(true)}>+ 记一条</button>
@@ -238,7 +261,12 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                             <span
                               style={{ cursor: 'pointer', flex: 1 }}
                               onClick={() => { setSubTab('timeline'); void openDetail(item.id); }}
-                            >{item.title}</span>
+                            >
+                              {item.title}
+                              {item.proficiency && (
+                                <span className="pill muted" style={{ marginLeft: 6 }}>{PROFICIENCY_LABELS[item.proficiency] ?? item.proficiency}</span>
+                              )}
+                            </span>
                             <button
                               className="btn sm"
                               onClick={() => void runMemAction(pinnedSet.has(item.id) ? '已取消置顶' : '已置顶', () => rpc('pinMemory', { id: item.id, unpin: pinnedSet.has(item.id) }))}
@@ -256,15 +284,40 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
               <div className="between">
                 <div>
                   <strong>语言风格卡（Voice）</strong>
-                  <div className="muted">仅统计你自己输入的消息：已测 {portrait.voice?.messages ?? 0} 条发言 · {portrait.voice?.conversations ?? 0} 段对话</div>
+                  <div className="muted">
+                    仅统计你自己输入的消息{voiceContext ? `（场合：${voiceContext}）` : '（全局）'}：已测 {portrait.voice?.messages ?? 0} 条发言 · {portrait.voice?.conversations ?? 0} 段对话
+                  </div>
                 </div>
-                <button
-                  className="btn sm"
-                  disabled={busy}
-                  onClick={() => void runMemAction('已生成并更新风格统计卡', () => rpc('generateVoiceCard'))}
-                >分析并写入风格卡</button>
+                <div className="row">
+                  <select
+                    className="input"
+                    value={voiceContext}
+                    onChange={(e) => { setVoiceContext(e.target.value); setSelectedSamples({}); }}
+                  >
+                    <option value="">全部对话（全局风格卡）</option>
+                    {Array.from(new Set([
+                      ...((portrait.voiceContexts ?? []).map((c: any) => c.context as string)),
+                      'writing/twitter', 'chat/wechat', 'work/meeting', 'writing/doc', 'coding',
+                    ])).map((ctx) => {
+                      const stat = (portrait.voiceContexts ?? []).find((c: any) => c.context === ctx);
+                      return (
+                        <option key={ctx} value={ctx}>
+                          {ctx}{stat ? ` (${stat.messages} 条)` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runMemAction(
+                      voiceContext ? `已生成「${voiceContext}」风格卡与派生页` : '已生成并更新全局风格卡',
+                      () => rpc('generateVoiceCard', { context: voiceContext || undefined }),
+                    )}
+                  >分析并写入风格卡</button>
+                </div>
               </div>
-              {portrait.voice?.text ? <pre className="code">{portrait.voice.text}</pre> : <div className="muted">原话样本还不够统计。</div>}
+              {portrait.voice?.text ? <pre className="code">{portrait.voice.text}</pre> : <div className="muted">当前场合的原话样本还不够统计（需要至少 {voiceContext ? 5 : 20} 条用户消息）。</div>}
               {portrait.voice?.samples?.length > 0 && (
                 <div className="col">
                   <div className="between">
@@ -275,7 +328,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                       onClick={() => {
                         const chosen = portrait.voice.samples.filter((_: any, i: number) => selectedSamples[i]);
                         void runMemAction(`已批准 ${chosen.length} 条原句样本`, async () => {
-                          await rpc('acceptVoiceCardSamples', chosen);
+                          await rpc('acceptVoiceCardSamples', { samples: chosen, context: voiceContext || undefined });
                           setSelectedSamples({});
                         });
                       }}
@@ -426,6 +479,45 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
           </>
         )}
 
+        {subTab === 'journal' && (
+          <div className="card col">
+            <div className="between">
+              <div>
+                <strong>L1 每日经历视图（Journal · {(journalData?.days ?? []).length} 天）</strong>
+                <div className="muted">按发生日期（event_date）汇总 episode 经历与带日期决定；可一键同步派生到 journal/yyyy/mm/dd.md。</div>
+              </div>
+              <button
+                className="btn sm"
+                disabled={busy}
+                onClick={() => void runMemAction('已刷新并写入 journal/yyyy/mm/dd.md 文件', () => rpc('exportJournalFiles', { space: space || undefined }))}
+              >生成/刷新 journal 文件</button>
+            </div>
+            {(journalData?.days ?? []).length === 0 ? (
+              <div className="card-flat">还没有按日期归档的经历或带日期的决定。导入对话、会议记录或记录带日期的事件后会自动出现。</div>
+            ) : (
+              <>
+                <div className="row" style={{ flexWrap: 'wrap' }}>
+                  {(journalData?.days ?? []).map((d: any) => (
+                    <button
+                      key={d.date}
+                      className={`btn sm ${journalData?.selectedDate === d.date ? 'pri' : ''}`}
+                      onClick={() => {
+                        setJournalDate(d.date);
+                        void loadJournal(d.date);
+                      }}
+                    >{d.date} ({d.count})</button>
+                  ))}
+                </div>
+                {journalData?.active?.text ? (
+                  <pre className="code">{journalData.active.text}</pre>
+                ) : (
+                  <div className="muted">选择上方日期查看当日经 Delivery 权限过滤后的 L1 经历视图。</div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {subTab === 'timeline' && (
           <div className="card col">
             <div className="between">
@@ -467,6 +559,9 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                         {pinnedSet.has(item.id) && <span className="pill">已置顶</span>}
                         <span className="pill muted">{item.space}</span>
                         <span className="pill muted">{FACET_LABELS[item.facet] ?? item.facet}</span>
+                        {item.proficiency && (
+                          <span className="pill">{PROFICIENCY_LABELS[item.proficiency] ?? item.proficiency}</span>
+                        )}
                         <span className={`pill ${item.visibility === 'vault' ? 'warn' : 'muted'}`}>
                           {VISIBILITY_LABELS[item.visibility] ?? item.visibility}
                         </span>
@@ -501,6 +596,12 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                 {Object.entries(VISIBILITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </div>
+            {newFacet === 'knowledge' && (
+              <select className="input" value={newProficiency} onChange={(e) => setNewProficiency(e.target.value)}>
+                <option value="">知识熟练度（可选，默认未标注）</option>
+                {Object.entries(PROFICIENCY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            )}
             <div className="row">
               <button
                 className="btn pri"
@@ -510,11 +611,13 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                     title: newTitle.trim() || undefined,
                     body: newBody.trim(),
                     facet: newFacet,
+                    proficiency: newFacet === 'knowledge' && newProficiency ? newProficiency : undefined,
                     space: newSpace.trim() || undefined,
                     visibility: newVis,
                   });
                   setNewTitle('');
                   setNewBody('');
+                  setNewProficiency('');
                   setCreateOpen(false);
                 })}
               >保存记忆</button>
@@ -545,12 +648,25 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                   {Object.entries(VISIBILITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select>
               </div>
+              {editFacet === 'knowledge' && (
+                <select className="input" value={editProficiency} onChange={(e) => setEditProficiency(e.target.value)}>
+                  <option value="">知识熟练度（未标注）</option>
+                  {Object.entries(PROFICIENCY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              )}
               <div className="row">
                 <button
                   className="btn pri sm"
                   disabled={busy}
                   onClick={() => void runMemAction('修改已保存（旧版已进历史）', async () => {
-                    await rpc('updateMemory', { id: detail.item.id, title: editTitle, body: editBody, facet: editFacet, visibility: editVis });
+                    await rpc('updateMemory', {
+                      id: detail.item.id,
+                      title: editTitle,
+                      body: editBody,
+                      facet: editFacet,
+                      proficiency: editFacet === 'knowledge' ? (editProficiency || null) : null,
+                      visibility: editVis,
+                    });
                     await openDetail(detail.item.id);
                   })}
                 >保存修改</button>

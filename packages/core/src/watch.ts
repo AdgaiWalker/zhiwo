@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { exportFiles } from './exports.js';
+import { exportFiles, type ExportFileKind } from './exports.js';
 import { statePath } from './layout.js';
 
 /**
@@ -15,16 +15,15 @@ export interface FoundExport {
   /** `size:mtime`, to notice a re-downloaded or grown file. */
   stamp: string;
   /** Empty: looked at, not an export (remember it so it is never opened again). */
-  kinds: ('conversations' | 'gemini' | 'generic')[];
+  kinds: ExportFileKind[];
 }
 
 /** A file still being written (a browser download in progress) is left for the next scan. */
 const SETTLE_MS = 15_000;
 
-const hasConversationsJson = (dir: string): boolean => {
-  if (existsSync(join(dir, 'conversations.json'))) return true;
+const hasKnownExportFile = (dir: string): boolean => {
   try {
-    return readdirSync(dir).some((f) => /^conversations(?:-\d+)?\.json$/i.test(f));
+    return readdirSync(dir).some((f) => /^(?:conversations(?:-\d+)?|chat_history|deepseek.*|grok.*|prod-grok-backend.*)\.json$/i.test(f));
   } catch {
     return false;
   }
@@ -41,14 +40,14 @@ export function findExports(dir: string, opts: { now?: number; seen?: (path: str
     const isZip = e.isFile() && /\.zip$/i.test(e.name);
     if (!isZip && !e.isDirectory()) continue;
     // Folders: only an unpacked export, never a walk through every project in Downloads.
-    if (!isZip && !/^takeout/i.test(e.name) && !hasConversationsJson(p) && !existsSync(join(p, 'Takeout'))) continue;
+    if (!isZip && !/^takeout/i.test(e.name) && !hasKnownExportFile(p) && !existsSync(join(p, 'Takeout')) && !existsSync(join(p, 'data', 'tweets.js'))) continue;
     let st;
     try { st = statSync(p); } catch { continue; }
     if (now - st.mtimeMs < SETTLE_MS) continue;
     const stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
     // Checked BEFORE opening anything: a big unrelated zip is read once, not every minute.
     if (opts.seen?.(p, stamp)) continue;
-    let files: { kind: 'conversations' | 'gemini' | 'generic' }[] = [];
+    let files: { kind: ExportFileKind }[] = [];
     try { files = exportFiles(p); } catch { /* not a zip after all, unreadable folder */ }
     out.push({ path: p, stamp, kinds: [...new Set(files.map((f) => f.kind))] });
   }

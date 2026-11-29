@@ -1,17 +1,21 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
 import { deliver, policyCoversSpace, type Delivery } from './delivery.js';
 import { servedFilter } from './compile.js';
-import { extractArray, type LlmCall } from './extract.js';
+import { scanMemoryText } from './guard.js';
 import type { Hit } from './index-db.js';
 import { completeJSON, isLlmConfigured } from './lib/llmClient.js';
 import { whenOf } from './time.js';
-import { PROCESSABLE, type ClientPolicy, type Item } from './types.js';
+import {
+  ENTITY_KINDS, PROCESSABLE, extractArray, isEntityKind, type ClientPolicy, type EntityKind, type Item, type LlmCall,
+} from './types.js';
 import type { Vault } from './vault.js';
 import { withFileLock } from './lock.js';
 import { nameSlug } from './skills.js';
 import { writeLockPath } from './layout.js';
+
+export { ENTITY_KINDS, type EntityKind };
 
 /**
  * Entities and pages (roadmap C2): the people, projects, tools and places the
@@ -28,8 +32,7 @@ import { writeLockPath } from './layout.js';
  *    finds records that use its other names.
  */
 
-export const ENTITY_KINDS = ['person', 'project', 'tool', 'place', 'org', 'topic'] as const;
-export type EntityKind = (typeof ENTITY_KINDS)[number];
+export type { EntityKind as CoreEntityKind }; // preserve local file layout
 
 export interface Entity {
   slug: string;
@@ -150,7 +153,10 @@ export function entityPage(
   if (entity.notes && notesVisible) lines.push(entity.notes, '');
   for (const [facet, items] of byFacet) {
     lines.push(`## ${facet}`);
-    for (const i of items) lines.push(`- ${whenOf(i).slice(0, 10)} ${i.body.replace(/\s+/g, ' ').slice(0, 300)} (${i.id})`);
+    for (const i of items) {
+      const prof = i.proficiency === 'expert' ? '〔精通〕' : i.proficiency === 'familiar' ? '〔了解〕' : i.proficiency === 'learning' ? '〔正在学〕' : '';
+      lines.push(`- ${whenOf(i).slice(0, 10)} ${prof}${i.body.replace(/\s+/g, ' ').slice(0, 300)} (${i.id})`);
+    }
     lines.push('');
   }
   if (!d.items.length) lines.push('（还没有提到它的记录。）');
@@ -186,6 +192,30 @@ export function entityNeighbours(vault: Vault, query: string, filter: Parameters
 
 export interface EntitySuggestion { name: string; kind: EntityKind; aliases: string[]; records: number }
 
+const COMMON_ENTITY_STOP = new Set(['I', 'The', 'This', 'It', 'AI', 'OK', 'API', 'UI', 'URL', 'JSON', 'MCP', 'LLM', 'CLI', 'PR', 'CI']);
+
+export interface CandidateEntityMention { name: string; kind: EntityKind }
+
+/** Deterministically detect recurring proper-noun tools and relation-prefixed people in text. */
+function scanTextEntityMentions(text: string): CandidateEntityMention[] {
+  const found = new Map<string, CandidateEntityMention>();
+  const add = (name: string, kind: EntityKind) => {
+    const clean = name.trim();
+    if (!clean || clean.length > 40 || COMMON_ENTITY_STOP.has(clean)) return;
+    const key = clean.toLowerCase();
+    if (!found.has(key)) found.set(key, { name: clean, kind });
+  };
+  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9]+(?:[ .-][A-Z][A-Za-z0-9]+)?)\b/g)) {
+    const first = m[1]!.split(/[ .-]/)[0]!;
+    add(m[1]!, 'tool');
+    if (first !== m[1]) add(first, 'tool'); // "Cloudflare Workers" also counts for Cloudflare
+  }
+  for (const m of text.matchAll(/(?:同事|朋友|老板|领导|老婆|老公|女朋友|男朋友|妈妈|爸爸|我妈|我爸|哥哥|姐姐|弟弟|妹妹|儿子|女儿|导师|客户)([一-鿿]{2,3}?)(?=[，。、和跟说的是在要会也都开发去来看讲问提一]|$)/g)) {
+    add(m[1]!, 'person');
+  }
+  return [...found.values()];
+}
+
 /**
  * Names the records keep mentioning that are not entities yet. Without an LLM:
  * recurring Latin proper names (tools, products) and people named after a
@@ -211,30 +241,117 @@ export async function suggestEntities(vault: Vault, opts: { llm?: LlmCall | null
       const aliases = (Array.isArray(o.aliases) ? o.aliases : []).map(String).filter((a) => a && !known.has(a.toLowerCase()));
       const count = records.filter((r) => mentions(r.body, [name, ...aliases])).length;
       if (count < Math.min(min, 2)) return [];
-      const kind = (ENTITY_KINDS as readonly string[]).includes(String(o.kind)) ? o.kind as EntityKind : 'topic';
+      const kind = isEntityKind(o.kind) ? o.kind : 'topic';
       return [{ name, kind, aliases, records: count }];
     }).sort((a, b) => b.records - a.records);
   }
   const counts = new Map<string, { kind: EntityKind; records: Set<string> }>();
-  const note = (name: string, kind: EntityKind, id: string) => {
-    if (known.has(name.toLowerCase())) return;
-    const c = counts.get(name) ?? { kind, records: new Set<string>() };
-    c.records.add(id);
-    counts.set(name, c);
-  };
-  const COMMON = new Set(['I', 'The', 'This', 'It', 'AI', 'OK', 'API', 'UI', 'URL', 'JSON', 'MCP', 'LLM', 'CLI', 'PR', 'CI']);
   for (const r of records) {
-    for (const m of r.body.matchAll(/\b([A-Z][A-Za-z0-9]+(?:[ .-][A-Z][A-Za-z0-9]+)?)\b/g)) {
-      const first = m[1]!.split(/[ .-]/)[0]!;
-      if (!COMMON.has(m[1]!)) note(m[1]!, 'tool', r.id);
-      if (first !== m[1] && !COMMON.has(first)) note(first, 'tool', r.id); // "Cloudflare Workers" also counts for Cloudflare
-    }
-    for (const m of r.body.matchAll(/(?:同事|朋友|老板|领导|老婆|老公|女朋友|男朋友|妈妈|爸爸|我妈|我爸|哥哥|姐姐|弟弟|妹妹|儿子|女儿|导师|客户)([一-鿿]{2,3}?)(?=[，。、和跟说的是在要会也都开发去来看讲问提一]|$)/g)) {
-      note(m[1]!, 'person', r.id);
+    for (const c of scanTextEntityMentions(r.body)) {
+      if (known.has(c.name.toLowerCase())) continue;
+      const entry = counts.get(c.name) ?? { kind: c.kind, records: new Set<string>() };
+      entry.records.add(r.id);
+      counts.set(c.name, entry);
     }
   }
   return [...counts].filter(([, c]) => c.records.size >= min)
     .map(([name, c]) => ({ name, kind: c.kind, aliases: [], records: c.records.size }))
     .sort((a, b) => b.records - a.records).slice(0, 30);
+}
+
+/**
+ * Pipeline ④ (automatic entity linking):
+ *  - auto-create entity skeletons (`entities/<slug>.md`) for explicit stated `people`
+ *    or recurring (`>= 2` live records) safe mentions from LLM / deterministic scan;
+ *  - attach `entity:<slug>` tags to newly extracted processable items;
+ *  - refresh any already-rendered L4 page (`pages/<slug>.md`).
+ */
+export function linkExtractedEntities(
+  vault: Vault,
+  entries: { item: Item; entities?: CandidateEntityMention[] }[],
+  opts: { heldFor?: string } = {},
+): { linkedItems: number; createdEntities: Entity[]; refreshedPages: string[]; updatedItems: Map<string, Item> } {
+  if (opts.heldFor || !entries.length) {
+    return { linkedItems: 0, createdEntities: [], refreshedPages: [], updatedItems: new Map() };
+  }
+
+  const store = new EntityStore(vault);
+  let entities = store.list();
+  const known = new Set(entities.flatMap((e) => [e.name, ...e.aliases].map((n) => n.toLowerCase())));
+  const allLive = vault.list({ statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE], limit: 10_000 })
+    .map((h) => h.item)
+    .filter((i) => !i.heldFor);
+
+  const createdEntities: Entity[] = [];
+  const touchedEntities = new Map<string, Entity>();
+  const itemTagsToAdd = new Map<string, { item: Item; tags: Set<string> }>();
+
+  const queueTag = (item: Item, e: Entity) => {
+    const tag = `entity:${e.slug}`;
+    touchedEntities.set(e.slug, e);
+    if (item.tags.includes(tag)) return;
+    const entry = itemTagsToAdd.get(item.id) ?? { item, tags: new Set(item.tags) };
+    entry.tags.add(tag);
+    itemTagsToAdd.set(item.id, entry);
+  };
+
+  for (const { item, entities: hinted = [] } of entries) {
+    if (item.heldFor || !PROCESSABLE.has(item.visibility)) continue;
+    const text = `${item.title}\n${item.body}`;
+
+    for (const e of entities) {
+      if (mentions(text, [e.name, ...e.aliases])) queueTag(item, e);
+    }
+
+    const candidates = new Map<string, CandidateEntityMention>();
+    for (const c of [...hinted, ...scanTextEntityMentions(text)]) {
+      const clean = c.name.trim();
+      if (!clean || clean.length > 40 || COMMON_ENTITY_STOP.has(clean)) continue;
+      if (scanMemoryText(clean).length) continue;
+      const key = clean.toLowerCase();
+      if (!candidates.has(key)) candidates.set(key, { name: clean, kind: c.kind });
+    }
+
+    for (const cand of candidates.values()) {
+      const existing = entities.find((e) => [e.name, ...e.aliases].some((a) => a.toLowerCase() === cand.name.toLowerCase()));
+      if (existing) {
+        queueTag(item, existing);
+        continue;
+      }
+      if (known.has(cand.name.toLowerCase())) continue;
+      const statedPerson = cand.kind === 'person' && item.facet === 'people'
+        && (item.basis === 'stated' || item.basis === 'corrected');
+      const mentionCount = allLive.filter((r) => mentions(`${r.title}\n${r.body}`, [cand.name])).length;
+      if (statedPerson || mentionCount >= 2) {
+        const created = store.save({ name: cand.name, kind: cand.kind });
+        createdEntities.push(created);
+        entities = [...entities, created];
+        known.add(cand.name.toLowerCase());
+        queueTag(item, created);
+      }
+    }
+  }
+
+  let linkedItems = 0;
+  const updatedItems = new Map<string, Item>();
+  for (const { item, tags } of itemTagsToAdd.values()) {
+    const nextItem = vault.updateItem(item.id, { tags: [...tags] });
+    updatedItems.set(item.id, nextItem);
+    linkedItems += 1;
+  }
+
+  const refreshedPages: string[] = [];
+  if (touchedEntities.size) {
+    const cliPolicy = vault.policy('cli');
+    for (const e of touchedEntities.values()) {
+      if (existsSync(join(vault.root, 'pages', `${e.slug}.md`))) {
+        const page = entityPage(vault, cliPolicy, e, { receipt: false });
+        writeEntityPage(vault, e, page.text);
+        refreshedPages.push(e.slug);
+      }
+    }
+  }
+
+  return { linkedItems, createdEntities, refreshedPages, updatedItems };
 }
 

@@ -1,27 +1,63 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, consolidateEntities, entityPage, isLlmConfigured, writeEntityPage, suggestEntities, analyzeVoice, writeVoiceCard, acceptVoiceSamples } from '@zhiwo/core';
+import { SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, consolidateEntities, entityPage, isLlmConfigured, writeEntityPage, suggestEntities, analyzeVoice, listVoiceContexts, writeVoiceCard, writeVoicePage, acceptVoiceSamples } from '@zhiwo/core';
 import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
 
 function voiceCmd({ o, home }: Ctx): void {
   const vault = openVault(home);
-  const card = analyzeVoice(vault, { clients: typeof o.from === 'string' ? o.from.split(',') : undefined });
-  if (card.messages < 20) { console.log(`只找到 ${card.messages} 条你自己写的消息，太少了。先导入或采集更多对话。`); return; }
+  const clients = typeof o.from === 'string' ? o.from.split(',') : undefined;
+  if (o['all-contexts']) {
+    const contexts = listVoiceContexts(vault).filter((c) => c.messages >= 5);
+    if (!contexts.length) {
+      console.log('未发现可按场合切分的对话（每个场合至少需要 5 条你自己写的消息）。');
+      return;
+    }
+    for (const entry of contexts) {
+      const card = analyzeVoice(vault, { clients, context: entry.context });
+      console.log(`\n=== 场合：${entry.context}（${card.messages} 条消息，${card.conversations} 段对话）===`);
+      console.log(card.text);
+      if (o.write) {
+        const item = writeVoiceCard(vault, card);
+        const page = writeVoicePage(vault, card);
+        console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设'}），派生页 ${page}`);
+      }
+    }
+    return;
+  }
+  const context = typeof o.context === 'string' ? o.context : undefined;
+  const card = analyzeVoice(vault, { clients, context });
+  const minMessages = context ? 5 : 20;
+  if (card.messages < minMessages) {
+    console.log(`只找到 ${card.messages} 条${context ? `「${context}」场合` : ''}你自己写的消息，太少了。先导入或采集更多对话。`);
+    if (!context) {
+      const contexts = listVoiceContexts(vault);
+      if (contexts.length) console.log(`可用场合：${contexts.map((c) => `${c.context}(${c.messages})`).join(' · ')}`);
+    }
+    return;
+  }
   console.log(card.text);
   if (o.write) {
     const item = writeVoiceCard(vault, card);
-    console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设：对话跨度还不够，旧的风格卡（如果有）仍然有效；zhiwo confirm 后生效'}）。`);
+    const page = writeVoicePage(vault, card);
+    console.log(`\n已存成风格卡 ${item.id}（${item.status === 'active' ? '已生效' : '假设：对话跨度还不够，旧的风格卡（如果有）仍然有效；zhiwo confirm 后生效'}），派生页 ${page}。`);
   }
   if (typeof o.accept === 'string') {
     const picks = o.accept.split(',').map((x) => Number.parseInt(x, 10)).filter((x) => x >= 1 && x <= card.samples.length);
-    const items = acceptVoiceSamples(vault, picks.map((i) => card.samples[i - 1]!));
+    const items = acceptVoiceSamples(vault, picks.map((i) => card.samples[i - 1]!), undefined, { context });
     console.log(`\n已加入 ${items.length} 条原句样本，AI 会看到它们。`);
     return;
   }
   if (card.samples.length) {
     console.log('\n候选原句（你自己写的，只有你选中的才会给 AI）：');
     card.samples.forEach((x, i) => console.log(`  ${String(i + 1).padStart(2)}. ${x.text}`));
-    console.log('\n选中：zhiwo voice --accept 1,4,7（顺序不变，前提是期间没有新的对话进来）');
+    console.log(`\n选中：zhiwo voice${context ? ` --context ${context}` : ''} --accept 1,4,7（顺序不变，前提是期间没有新的对话进来）`);
+  }
+  if (!context) {
+    const contexts = listVoiceContexts(vault);
+    if (contexts.length) {
+      console.log(`\n已识别场合：${contexts.map((c) => `${c.context}(${c.messages}条)`).join(' · ')}`);
+      console.log('按场合生成风格卡：zhiwo voice --context <场合> --write（或 --all-contexts --write）');
+    }
   }
 }
 

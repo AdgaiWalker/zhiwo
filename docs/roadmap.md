@@ -22,7 +22,9 @@
 | 第二、三步的一批（E9、B5、W5、C1、C2、C4、C6、A8、Muse 导入） | DeepSeek Harness 原生插件（`@zhiwo/dsh-plugin` + `zhiwo connect dsh`）；`SOUL.md` 和导出自动同步；日志代理 `zhiwo proxy`；技能库（AI 写的只是提议）；实体与页面、recall 的实体邻居；语言风格卡和原句样本（选中才给 AI）；`zhiwo doctor`；sqlite-vec 近邻查询（可选依赖）；Meta Muse 等无格式说明导出的按结构导入 | 自动化测试，包括用假的 dsh 事件总线测插件、用假的上游 API 测代理（含流式）、sqlite-vec 与 JS 两条路径结果对比。**没在真实的 DeepSeek Harness 里跑过插件**；Muse 导出格式没有公开说明也没样例；C3 归纳仍没用真实模型跑过 |
 | 记忆与隐私能力补齐（C5 / M8、F8、C3 按实体归纳、`glossary.md`、`write_like_me`、D1–D7 治理决定） | L5 上下文包（`compilePack` / `compileTaskPack`）、工作集三层模板（`now.md`）与 `zhiwo pin` 置顶（最多 5 条）；个人词汇表 `glossary.md` / `zhiwo glossary`；MCP prompt `write_like_me`；每份来源的云端处理逐项同意（`--local-only` / `zhiwo sources local-only\|allow-cloud`，未配本地 `ZHIWO_LLM_BASE_URL` 时跳过云端抽取与云端嵌入，仅保留本人引句）；按实体归纳特征 `consolidateEntities` / `zhiwo entity consolidate`（`person` 类仅归纳与用户的关系）；D1–D7 治理决定落地（删 `lib/serving.ts`、`ZHIWO_GUARD_*`、`/v1/ingest` 统一归一化与截空、损坏 `config.json` 报错停下） | 自动化测试全部通过（含架构规则守护、MCP/CLI 端到端与 1 万条基准）。**尚未对本地/真实多厂商模型跑归纳调优** |
 | 记忆新陈代谢、治理体验与跨端同步补全 | `now.md` 半自动新陈代谢（`zhiwo now --propose` / `--apply`，保留私有块与备份）；同义去重与冲突配对归并（`zhiwo compact`、`mergeDuplicate` / `resolveConflictPair`）；交互式冷启动向导（`zhiwo onboard`）与单键收件箱（`zhiwo inbox -i`）；本地仅回环控制台（`zhiwo ui`）；`zhiwo sync` 跨设备 HTTP 增量同步（`/v1/sync/pull`、`/v1/sync/push`，排除 `vault` 与 `local-only`）；`recall --as-of` 从 `history.sqlite` 还原历史正文与修订号；`extract.ts` 多点分段探测上下文；`compileSession` 统一支持 `pin` 且 `compilePack` 显式截断提示；MCP `forget` 防越权静默删改（非同会话新建即进收件箱待复核）；`sources/` 懒更新 SQLite FTS5 索引、`entityPage` 走全文索引与单字中文词边界、向量批量读取与 `ZHIWO_EMBED_ON_READ` 上限、`batch` 写锁让渡与 JSONL 按大小轮换 | 自动化单元测试、HTTP/UI 安全测试、CLI 端到端测试及 1 万条基准全部通过 |
+| 记忆架构缺口补齐（团队文档分拣、分场合风格卡、L1 日记视图、知识熟练度与自动实体链接） | `internalize` 支持团队文档（`kind: doc`）与无 `--me` 会议妙记（`reported` / `pasted`）按工程与决策信号打分进 `work` / `task` 档参与预算分拣；语言风格卡（`zhiwo voice --context / --all-contexts`）支持按 `applies_to` 场合独立成卡与采样并生成 `pages/voice/<场合>.md`，`write_like_me` 按场合优先匹配；`journal.ts` 与 `zhiwo journal [--write]` 提供 `journal/<yyyy>/<mm>/<dd>.md` L1 经历/带日期决定视图（抽取自动增量刷新）；`knowledge` 记录支持 `proficiency`（`expert`/`familiar`/`learning`）并在统一出口与实体页输出解释深浅标记；`extract()` 抽取期自动建档实体骨架、打 `entity:<slug>` 标签并同步刷新已有 `pages/<实体>.md` | 自动化单元测试、架构守卫测试、CLI 与 App API 端到端测试全部通过 |
 | 桌面客户端应用（D5，`M0～M6`） | `@zhiwo/app-api`（无 UI 依赖应用层）+ `@zhiwo/desktop`（Electron + React 19 + Vite 6）：对话首页与无 LLM 笔记/检索降级、引用记忆抽屉与行内确认/撤回卡片、6 合 1 待办与维护 + 运行与审计（Receipts/Activity/队列重试）、画像/实体/技能/风格/时间流/`--as-of`、7 款本机 AI 工具自动检测（含 `claude-desktop`）与单工具独立通道抽屉、方式 A 内网穿透（Tailscale/Cloudflare）与方式 B 云端同步的 Claude/ChatGPT Connector 向导、OAuth 2.1 一键授权提醒条、`ELECTRON_RUN_AS_NODE=1` CLI 垫片与 `utilityProcess` 后台作业 | 自动化单测 + `ELECTRON_RUN_AS_NODE=1` CLI 与 `node:sqlite` 验证 + 无头 Electron 沙箱预加载 IPC/HTTP/watcher 端到端测试。**未打包签名 `.dmg`/Windows 安装包，未实网验证 Cloudflare/Tailscale 与真实 claude.ai/ChatGPT 网页端** |
+| 多来源扩展导入与飞书同步（D3 线下+开放平台） | 新增零依赖 `.docx` XML→Markdown、飞书妙记 `.txt`/`.srt` 按 `--me` 隔离他人发言（默认 `local-only`）、Notion（剥离 UUID 后缀 + 嵌套 ZIP）与 Obsidian Vault 导入（`zhiwo import-docs`）；新增飞书开放平台增量同步（Wiki 知识库、云盘目录、Docx、妙记断点游标 `.zhiwo/feishu.json`，`zhiwo feishu`）；扩展聊天与社交导出支持 DeepSeek（`chat_history.json`，剔除 `THINK`）、Grok、Markdown 对话、Twitter/X（`tweets.js` 按月合并）与微信 JSON/CSV/TXT（默认 `local-only`）；扩展 `zhiwo import` 支持 Mem0 JSON、Claude `projects.json` 与目录级 AI 规则文件自动扫描（`CLAUDE.md`/`.cursorrules`/`AGENTS.md`/`USER.md`）；桌面端补齐导入面板与 `~/Downloads` 自动监听（`ExportDirWatcher`） | 本地与 `fetchImpl` 模拟测试全覆盖（含合成 ZIP/Docx、嵌套 ZIP、飞书游标跳过与 `--force`）。**尚无各平台真实用户完整归档包及线上真实飞书开放平台联调样本** |
 
 ## 接下来（按顺序）
 
@@ -62,7 +64,7 @@ C1、C2、C3（跨对话 + 按实体归纳）、C4、C6、`glossary.md`、`write
 
 | 编号 | 内容 |
 | --- | --- |
-| D3 | 推特归档、飞书知识库、微信导出文件 |
+| ~~D3~~ | **已落地核心与桌面导入/同步**（Twitter/X、微信、DeepSeek/Grok/Markdown 对话、飞书 Docx/妙记与开放平台增量同步、Notion/Obsidian、Mem0/规则文件扫描与 `Downloads` 监听），**仍缺真实平台导包与线上飞书联调样本** |
 | E7 | 浏览器扩展 |
 | D4 | 落盘加密 |
 | D2 | 完整评测 |
@@ -71,7 +73,7 @@ C1、C2、C3（跨对话 + 按实体归纳）、C4、C6、`glossary.md`、`write
 
 ## 已知的不足
 
-- **官方导出的导入没用真实导出包验证过。** 两家都没有公开格式说明，解析器按社区记录的格式和已知变体写成；Grok 导出还不支持。
+- **官方导出的导入没用真实导出包验证过。** 两家及扩展格式（DeepSeek、Grok、Twitter/X、微信、Notion、飞书开放平台）均按公开/社区格式或文档写成，尚缺真实账号导出与实网企业飞书样本验证。
 - **会话采集只在真实的 Claude Code 里跑过一次，且没装进你自己的配置。** 用 `claude -p` 加临时 `--settings` 验证了采集 → 抽取 → 下次注入的全流程；Codex 没在真实工具里跑过，它的钩子是否带会话文件路径没核实（不带时按会话 id 去找）。
 - **会话原文没加密。** 脱敏只认得出格式明显的密钥和个人信息，随口说出的密码认不出来。来源层默认不进 git。
 - **自动抽取不设 token 上限。** 每次会话结束都会调用 LLM；需要时用 `zhiwo process --max-tokens`。

@@ -87,6 +87,7 @@ zhiwo remember "回答先给结论，再给理由" --facet preference
 zhiwo remember "接口统一返回 camelCase" --facet convention   # 在 git 仓库里默认记到当前项目
 zhiwo remember "默认用 pnpm" --facet preference --space work --supersedes <旧 id>
 zhiwo remember "推特上用短句和反问" --facet voice --applies-to writing/twitter
+zhiwo remember "熟悉 Tokio 调度机制，正在学 Pin" --facet knowledge --proficiency learning
 zhiwo remember "写代码时先跑通再重构" --facet behavior --kind trait --basis observed   # 先作为假设
 zhiwo recall "结论" [--context coding] [--as-of 2026-03-01]
 zhiwo show <id>                # 依据、可信度、状态、替代关系
@@ -121,6 +122,7 @@ zhiwo history <id>             # 查看一条记录的所有修订版本
 zhiwo undo <id> [--to 版本]    # 回到某一版（也能恢复 --hard 删除的文件）
 zhiwo reads                    # 各个 AI 实际读过哪些记录（含版本号）
 zhiwo timeline 包管理器        # 一个主题随时间怎么变化的
+zhiwo journal [--write]        # 按日期查看 L1 经历/带日期决定（--write 派生 journal/yyyy/mm/dd.md）
 zhiwo recall 包管理器 --as-of 2026-03-01   # 还原那天成立的记录与历史文字
 zhiwo log --security           # 查看被扣住的写入、被拒绝的操作、信任等级变更
 zhiwo doctor [--fix]           # 健康检查：积压、冲突、断链、失败队列、模型与配置
@@ -144,8 +146,10 @@ zhiwo doctor [--fix]           # 健康检查：积压、冲突、断链、失�
 ```bash
 zhiwo backfill --dry-run [--local-only]           # 预览磁盘上最近 30 天历史会话与估算 token
 zhiwo backfill [--local-only]                     # 存进来源层（默认只存不抽取）
-zhiwo import-chats chatgpt-export.zip --dry-run   # 导入 ChatGPT / Claude 官方导出、Takeout Gemini（JSON）、Muse
-zhiwo watch [--internalize --budget 2000000]      # 监听 ~/Downloads 新导出包自动导入
+zhiwo import-chats chatgpt-export.zip --dry-run   # 导入 ChatGPT / Claude / Gemini / DeepSeek / Grok / Twitter(X) / 微信 / Muse
+zhiwo import-docs ./notion-or-feishu --dry-run    # 导入飞书 .docx/妙记(.txt/.srt)、Notion（嵌套 zip/去 UUID）、Obsidian
+zhiwo feishu status | config | sync               # 配置并增量同步飞书开放平台知识库、云盘目录、文档与妙记
+zhiwo watch [--internalize --budget 2000000]      # 监听 ~/Downloads 新导出包自动导入（桌面端同步支持开关与目录监听）
 zhiwo process --include-backfill [--status]       # 处理采集队列与来源抽取
 zhiwo internalize --budget 2000000 [--dry-run]    # 分拣、按时间顺序抽取、跨对话归纳特征
 zhiwo capture off [--project 项目]                # 关闭全局或某项目的会话采集
@@ -165,8 +169,8 @@ zhiwo sources share <来源> | unshare <来源>        # 显式开关 AI 能否�
 ## 自我模型：语言风格、实体与技能
 
 ```bash
-zhiwo voice --write                               # 仅从你本人原话统计语言风格卡（不含粘贴与助手回复）
-zhiwo voice --accept 1,3                          # 挑选确认后的原句样本，才会在 write_like_me 等场景交给 AI
+zhiwo voice --write [--context writing/twitter]   # 仅从本人原话统计风格卡（支持按场合独立分卡并输出 pages/voice/）
+zhiwo voice --accept 1,3 [--context writing/twitter]   # 挑选确认后的原句样本，才会在 write_like_me 等场景交给 AI
 zhiwo entity add "张三" --kind person --alias 张工 # 合并同一实体别名
 zhiwo entity suggest                              # 发现记录里反复出现的人、项目与工具
 zhiwo entity show "张三" [--write]                # 汇总跨空间的所有相关记录并生成实体页
@@ -211,7 +215,8 @@ zhiwo embed        # 查看向量路径（JS / sqlite-vec）并为缺失记录�
 
 ```bash
 zhiwo extract 对话.txt [--space work] [--date 2026-11-20] [--dry-run]   # 也可以用 - 从标准输入读
-zhiwo import chatgpt-memory.txt --from chatgpt                          # 或 claude / text
+zhiwo import chatgpt-memory.txt --from chatgpt                          # 或 claude / mem0 / rules / text
+zhiwo import ./my-repo --from rules --dry-run                           # 扫描 CLAUDE.md / .cursorrules / AGENTS.md / USER.md / Memory.md
 ```
 
 抽取时每条候选必须带一句原文引句：模型标为「用户说过」但在本人原话中引不出原句的，自动降级为推断（假设）。替代旧记录必须同时满足**四道门禁**：模型判定为更新、引句能在原文中找到、引句带纠正措辞、且确定与旧记录在说同一件事；否则只记为冲突由你裁决。每个空间可放一份 `spaces/<空间>/guide.md` 指导抽取重点。

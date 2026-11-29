@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import {
-  applyProposedNow, compileContext, compileMe, compileSessionOrPack, confidence,
-  embedderFromEnv, parseAsOf, policyCovers, proposeNow, recall, recallAsOf,
-  renderItem, resolveProject, sanitizeQuery, standing, timeline, whenOf, type Item,
+  applyProposedNow, compileContext, compileJournalDay, compileMe, compileSessionOrPack, confidence,
+  embedderFromEnv, listJournalDays, parseAsOf, policyCovers, proposeNow, recall, recallAsOf,
+  renderItem, resolveProject, sanitizeQuery, standing, timeline, whenOf, writeJournalViews, type Item,
 } from '@zhiwo/core';
 import { historyCommand, logCommand, readsCommand } from '../ops.js';
 import { fail, openVault, print, type Command, type Ctx } from '../command.js';
@@ -104,6 +104,7 @@ function showCmd({ rest, home }: Ctx): void {
   console.log(`层 / 维度 ${i.kind} / ${i.facet}（${i.space}）`);
   console.log(`依据类型  ${i.basis}${i.confirmedAt ? `，已于 ${i.confirmedAt.slice(0, 10)} 确认` : ''}`);
   console.log(`状态      ${standing(i, now)}，可信度 ${confidence(i, now)}，稳定性 ${i.stability}`);
+  if (i.proficiency) console.log(`熟练度    ${i.proficiency}`);
   if (i.appliesTo.length) console.log(`适用场合  ${i.appliesTo.join(', ')}`);
   if (i.heldFor) console.log(`待放行    ${i.heldFor}`);
   console.log(`写入者    ${i.source}`);
@@ -146,6 +147,33 @@ function logCmd({ o, home }: Ctx): void {
   logCommand(openVault(home), o, print);
 }
 
+function journalCmd({ o, rest, home, client }: Ctx): void {
+  const vault = openVault(home);
+  const policy = vault.policy(client);
+  const date = rest[0];
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) fail('日期格式应为 YYYY-MM-DD');
+  const daysNum = o.days ? Number(o.days) : undefined;
+  if (o.days !== undefined && (!Number.isInteger(daysNum) || daysNum! <= 0)) fail('--days 需要正整数');
+  const since = daysNum ? new Date(Date.now() - daysNum * 86_400_000).toISOString().slice(0, 10) : undefined;
+  if (o.write) {
+    const written = writeJournalViews(vault, { date, since, space: o.space });
+    console.log(written.written.length
+      ? `已写入 ${written.written.length} 份 L1 日记视图（覆盖 ${written.days} 天）：\n${written.written.map((p) => `  ${p}`).join('\n')}`
+      : '没有匹配到可写入的日期视图。');
+    return;
+  }
+  if (date) {
+    const view = compileJournalDay(vault, policy, date, { space: o.space, receipt: false });
+    console.log(view.text || `${date} 没有可见的经历或带日期的决定。`);
+    return;
+  }
+  const days = listJournalDays(vault, policy, { space: o.space, since, limit: 30 });
+  if (!days.length) { console.log('还没有按日期归档的经历或带日期的决定。'); return; }
+  for (const d of days) {
+    console.log(`${d.date}（${d.count} 条：${d.spaces.join(', ')}）  ${d.titles.slice(0, 3).join(' · ')}`);
+  }
+}
+
 export const commands: Record<string, Command> = {
   context: contextCmd,
   me: meCmd,
@@ -153,6 +181,7 @@ export const commands: Record<string, Command> = {
   glossary: glossaryCmd,
   recall: recallCmd,
   timeline: timelineCmd,
+  journal: journalCmd,
   reads: readsCmd,
   show: showCmd,
   inbox: inboxCmd,

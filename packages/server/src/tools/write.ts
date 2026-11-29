@@ -1,5 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { BASES, FACETS, KINDS, VISIBILITIES, canServe, policyCovers, LlmNotConfiguredError, extract, isLlmConfigured, defaultSpaceFor, policyCoversSpace, redact, rememberSemantic, renderItem } from '@zhiwo/core';
+import { BASES, FACETS, KINDS, PROFICIENCIES, VISIBILITIES, canServe, policyCovers, LlmNotConfiguredError, extract, isLlmConfigured, defaultSpaceFor, policyCoversSpace, redact, rememberSemantic, renderItem } from '@zhiwo/core';
 import { z } from 'zod';
 import { cleanConversationId } from '../conversation.js';
 import { fail, text, type ToolContext } from './context.js';
@@ -22,6 +22,7 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
       kind: z.enum(KINDS).optional().describe('fact 一条陈述（默认）· episode 发生过的一件事 · trait 跨多次经历的稳定模式'),
       quote: z.string().max(500).optional().describe('用户的原话，作为依据'),
       applies_to: z.array(z.string()).optional().describe('只在这些场合成立，如 ["coding"]、["writing/twitter"]；不填表示通用'),
+      proficiency: z.enum(PROFICIENCIES).optional().describe('仅用于 knowledge 维度：expert 精通（免讲基础）· familiar 了解 · learning 正在学（请讲清原理）'),
       event_date: z.string().optional().describe('这件事发生的日期（YYYY-MM-DD），把「昨天」「上周」换算成绝对日期'),
       space: z.string().optional().describe('personal / work / projects/<slug>。不填：项目类（decision/convention/fact）在 git 仓库内默认当前项目，其余默认 personal'),
       tags: z.array(z.string()).optional(),
@@ -46,6 +47,7 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
         kind: args.kind,
         basis: args.basis,
         appliesTo: args.applies_to,
+        proficiency: args.proficiency,
         eventDate: args.event_date,
         // One conversation is one piece of evidence, however often it is cited.
         evidence: [{ ref: currentSessionRef(cwdNow, args.conversation_id), quote: args.quote }],

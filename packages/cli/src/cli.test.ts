@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connect, quoteArg, upsertCodexToml } from '@zhiwo/core';
+import { connect, quoteArg, upsertCodexToml, Vault } from '@zhiwo/core';
 
 /** These tests run the BUILT cli (npm run build first) with a fake HOME. */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -727,4 +727,70 @@ describe('governance, onboarding, compact & sync', () => {
       await new Promise((r) => srv.once('exit', r));
     }
   }, 30_000);
+});
+
+describe('expanded importers: rules, docs/minutes & feishu CLI', () => {
+  it('discovers and imports project rule files, local Notion/minutes docs, and configures feishu sync', () => {
+    const repo = join(tmp, 'rule-repo');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Style\n\nAlways validate inputs at the boundary.');
+    writeFileSync(join(repo, 'USER.md'), '我住在上海，每天早上喝黑咖啡。');
+
+    const dryRules = run(['import', repo, '--from', 'rules', '--dry-run']);
+    expect(dryRules).toContain('CLAUDE.md');
+    expect(dryRules).toContain('USER.md');
+    const doneRules = run(['import', repo, '--from', 'rules']);
+    expect(doneRules).toContain('总计导入 2 条');
+    expect(run(['recall', '黑咖啡'])).toContain('每天早上喝黑咖啡');
+
+    const docsDir = join(tmp, 'team-docs');
+    mkdirSync(docsDir, { recursive: true });
+    writeFileSync(join(docsDir, '设计评审 abcdef0123456789abcdef0123456789.md'), '# 设计评审\n\n服务端端口统一为 8787。');
+    writeFileSync(join(docsDir, '周会.txt'), '阿青 00:01\n周五封版不上线。\n同事 00:05\n好的。');
+
+    const previewDocs = run(['import-docs', docsDir, '--team', '--me', '阿青', '--dry-run']);
+    expect(previewDocs).toContain('设计评审');
+    expect(previewDocs).toContain('他人/团队参考 (reported)');
+    const importedDocs = run(['import-docs', docsDir, '--team', '--me', '阿青']);
+    expect(importedDocs).toContain('新增 2 篇');
+    expect(run(['sources'])).toContain('feishu:');
+    expect(run(['sources'])).toContain('notion:');
+
+    const cfgOut = run(['feishu', 'config', '--app-id', 'cli_123', '--app-secret', 'sec_456', '--wiki', 'sp_1', '--space', 'work']);
+    expect(cfgOut).toContain('cli_123');
+    expect(run(['feishu', 'status'])).toContain('知识库 1 个');
+  });
+
+  it('supports remember --proficiency, context-scoped voice cards, and L1 journal views', () => {
+    const remOut = run(['remember', '深入学习 Tokio 异步调度机制', '--facet', 'knowledge', '--proficiency', 'learning']);
+    const id = /(\d{8}-[0-9a-f]{8})/.exec(remOut)![1]!;
+    expect(run(['show', id])).toContain('熟练度    learning');
+
+    // Journal episode defaults to today's date
+    run(['remember', '完成 CLI 新特性集成联调', '--facet', 'fact', '--kind', 'episode', '--space', 'work']);
+    const today = new Date().toISOString().slice(0, 10);
+    const [yyyy, mm, dd] = today.split('-');
+    expect(run(['journal'])).toContain(today);
+    expect(run(['journal', today])).toContain('完成 CLI 新特性集成联调');
+    const jWrite = run(['journal', '--write']);
+    expect(jWrite).toContain(join('journal', yyyy!, mm!, `${dd!}.md`));
+    expect(readFileSync(join(vault, 'journal', yyyy!, mm!, `${dd!}.md`), 'utf8')).toContain('完成 CLI 新特性集成联调');
+
+    // Scoped voice card via imported twitter conversations
+    const v = Vault.open(vault);
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        v.sources.ingest({
+          id: `cli-tw-${i}`, client: 'twitter', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+          occurredAt: `2025-0${i + 1}-02T00:00:00Z`, space: 'personal', ended: true, extract: false,
+        }, [{ role: 'user', text: `第${i}条动态！简单直接一点吧 #开源` }]);
+      }
+    } finally {
+      v.close();
+    }
+    const vOut = run(['voice', '--context', 'writing/twitter', '--write']);
+    expect(vOut).toContain('已存成风格卡');
+    expect(vOut).toContain(join('pages', 'voice', 'writing-twitter.md'));
+    expect(readFileSync(join(vault, 'pages', 'voice', 'writing-twitter.md'), 'utf8')).toContain('writing/twitter');
+  });
 });

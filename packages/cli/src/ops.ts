@@ -3,9 +3,11 @@ import { basename } from 'node:path';
 import {
   captureOffByEnv,
   DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, captureEvent, drainCaptureQueue, failedCaptures, embedderFromEnv, enqueueCapture,
-  isCaptureClient, isLlmConfigured, isLlmLocal, OpsStore, pendingCaptures, pipelineStatus, planBackfill, processSources,
-  internalize, planInternalize, planChatImport, readAgentDocs, parseImport, importDrafts, readReceipts, READ_TOOLS, findExports, WatchState, readsByClient, renderItem, runBackfill, runChatImport, searchSources, tryLock,
-  type TranscriptClient, statePath,
+  importAgentDocsInVault, isCaptureClient, isLlmConfigured, isValidSpace, loadEnvFile, OpsStore, parseEnvEntries,
+  pendingCaptures, pipelineStatus, planBackfill, planChatImport, planDocImport, planInternalize,
+  processSources, internalize, readAgentDocs, readFeishuConfig, readReceipts, READ_TOOLS, findExports, WatchState,
+  readsByClient, renderItem, runBackfill, runChatImport, runDocImport, saveFeishuConfig, searchSources, syncFeishu,
+  tryLock, updateEnvFile, type DocSourceKind, type TranscriptClient, statePath,
 } from '@zhiwo/core';
 import type { Opts, Out } from './command.js';
 import { syncExports } from './remote.js';
@@ -328,11 +330,12 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
   if (since !== undefined && !Number.isFinite(since)) throw new Error('--since 需要日期，例如 2026-01-01');
   // Formats nobody documents (Meta Muse, Meta AI, …): read every JSON file by shape.
   const generic = o.format === 'generic' || o.from === 'muse' || o.from === 'meta-ai';
+  const explicitFrom = typeof o.from === 'string' && !['muse', 'meta-ai', 'generic'].includes(o.from) ? o.from : undefined;
   const client = typeof o.client === 'string' ? o.client : o.from === 'meta-ai' ? 'meta-ai' : o.from === 'muse' ? 'muse' : 'imported';
   const docs = await readAgentDocs(path);
   let plan;
   const me = typeof o.me === 'string' ? o.me : undefined;
-  try { plan = await planChatImport(path, { since, generic, me }); } catch (err) { if (!docs.length) throw err; plan = null; }
+  try { plan = await planChatImport(path, { since, generic, me, from: explicitFrom }); } catch (err) { if (!docs.length) throw err; plan = null; }
   if (docs.length) {
     // Only an agent export explicitly named as one: a Memory.md elsewhere (a Drive folder, a coding
     // workspace) is somebody's notes, not what an agent remembered about the user.
@@ -341,25 +344,30 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
     if (agentExport && !o['dry-run']) await importAgentDocs(vault, docs, client, out, o['local-only'] === true);
   }
   if (!plan || (!plan.conversations && !plan.empty && !plan.skipped)) {
-    if (!docs.length) out(`没有找到对话。支持 ChatGPT、Claude 的官方数据导出和 Google Takeout 的 Gemini 活动记录（zip、解压后的文件夹或 JSON 文件）。${generic ? '' : '\n其他格式（Meta Muse、Meta AI 等）加 --from muse / --format generic，按结构识别。'}`);
+    if (!docs.length) out(`没有找到对话。支持 ChatGPT、Claude、Gemini (Takeout)、DeepSeek、Grok、Markdown 对话、Twitter/X (tweets.js) 与微信导出（zip、文件夹或 JSON/CSV/TXT）。${generic ? '' : '\n其他未公开格式（Meta Muse、Meta AI 等）加 --from muse / --format generic，按结构识别。'}`);
     return;
   }
   if (generic) out('按结构识别（这类导出没有公开的格式说明，结果请先用 --dry-run 核对）。');
   if (plan.unknownSpeaker) out(`有 ${plan.unknownSpeaker} 条消息分不清是谁说的，没有导入。如果导出里用的是你的名字，加 --me <你在导出里的名字>。`);
-  const names = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', generic: '其他格式' } as const;
-  out(`${plan.formats.map((f) => names[f]).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
+  const names: Record<string, string> = {
+    chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek', grok: 'Grok',
+    'markdown-chat': 'Markdown 对话', twitter: 'Twitter/X', wechat: '微信', generic: '其他格式',
+  };
+  out(`${plan.formats.map((f) => names[f] ?? f).join(' + ') || '导出'}：${plan.conversations} 段对话，${plan.turns} 轮，${wan(plan.chars)} 字` +
     `${plan.range.from ? `（${plan.range.from.slice(0, 10)} ～ ${plan.range.to!.slice(0, 10)}）` : ''}`);
   if (plan.empty) out(`另有 ${plan.empty} 段没有可保留的文字（例如只有图片）。`);
   if (plan.skipped) out(`${plan.skipped} 段在 --since 之前，跳过。`);
   out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息。`);
   out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
   if (o['dry-run']) { out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。'); return; }
+  const localOnlyOpt = o['local-only'] !== undefined ? o['local-only'] === true : undefined;
   const r = await runChatImport(vault, path, {
-    since, extract: o.extract === true, localOnly: o['local-only'] === true, generic, client, me,
+    since, extract: o.extract === true, localOnly: localOnlyOpt, generic, client, me, from: explicitFrom,
   });
   const created = r.results.filter((x) => x.created).length;
   const appended = r.results.filter((x) => !x.created && (x.added || x.grew)).length;
-  out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。${o['local-only'] ? '（已标为仅本地模型处理。）' : ''}`);
+  const isWeChatDefaultLocal = localOnlyOpt === undefined && plan.formats.includes('wechat');
+  out(`\n已存入来源层：新增 ${created} 段，${appended} 段有新内容，其余已经在了。${o['local-only'] || isWeChatDefaultLocal ? '（已标为仅本地模型处理。）' : ''}`);
   // The imported conversations were just marked for extraction; parked sources from earlier runs stay parked.
   if (o.extract) { out('开始抽取……'); await processCommand(vault, {}, out); }
   else out('这些对话只存不抽取。下一步：zhiwo internalize --dry-run 看看会挑哪些对话、要花多少 token。');
@@ -367,9 +375,7 @@ export async function importChatsCommand(vault: Vault, path: string, o: Opts, ou
 
 /**
  * An agent's own files from its export: Memory.md is what the agent remembered
- * about the user (imported like ChatGPT's memory: you brought it in, you can
- * retract any of it); Soul.md / Identity.md describe the agent and its
- * boundaries with you — kept as a parked source, read only if you choose to.
+ * about the user; Soul.md / Identity.md stay parked in sources.
  */
 async function importAgentDocs(
   vault: Vault,
@@ -378,23 +384,103 @@ async function importAgentDocs(
   out: Out,
   localOnly = false,
 ): Promise<void> {
-  for (const d of docs) {
-    if (d.name === 'memory') {
-      const parsed = await parseImport('muse', d.text, localOnly && !isLlmLocal() ? null : undefined);
-      const envEmbed = embedderFromEnv();
-      const embedder = localOnly ? (envEmbed?.local ? envEmbed : null) : envEmbed;
-      const r = await importDrafts(vault, parsed.drafts, { source: 'muse', space: 'personal', embedder });
-      out(`  Memory.md：导入 ${r.created.length} 条记录（${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行拆分'}），跳过重复 ${r.duplicates}${r.held ? `，扣住 ${r.held}` : ''}`);
-    } else {
-      const now = new Date().toISOString();
-      const r = vault.sources.ingest({
-        id: d.name, client, channel: 'import', kind: 'doc', fidelity: 'reported', occurredAt: now, updatedAt: now,
-        space: 'personal', title: `${d.name === 'soul' ? 'Soul' : 'Identity'}.md`, ended: true, extract: false,
-        ...(localOnly ? { localOnly: true } : {}),
-      }, [{ role: 'pasted', text: d.text, at: now }]);
-      out(`  ${d.name === 'soul' ? 'Soul' : 'Identity'}.md：存进来源层 ${client}:${r.source.id}（只存不抽取；要用：zhiwo sources extract ${client}:${r.source.id}）`);
-    }
+  const res = await importAgentDocsInVault(vault, docs, { client, localOnly });
+  if (docs.some((d) => d.name === 'memory')) {
+    out(`  Memory.md：导入 ${res.imported} 条记录，跳过重复 ${res.duplicates}${res.held ? `，扣住 ${res.held}` : ''}`);
   }
+  for (const ref of res.parkedDocs) {
+    const label = ref.endsWith(':identity') ? 'Identity.md' : 'Soul.md';
+    out(`  ${label}：存进来源层 ${ref}（只存不抽取；要用：zhiwo sources extract ${ref}）`);
+  }
+}
+
+const DOC_SOURCES: DocSourceKind[] = ['auto', 'feishu', 'notion', 'obsidian', 'minutes'];
+const DOC_CLIENT_NAMES: Record<string, string> = { feishu: '飞书', notion: 'Notion', obsidian: 'Obsidian' };
+
+export async function importDocsCommand(vault: Vault, path: string, o: Opts, out: Out): Promise<void> {
+  const from = (typeof o.from === 'string' ? o.from : 'auto') as DocSourceKind;
+  if (!DOC_SOURCES.includes(from)) throw new Error(`--from 可选：${DOC_SOURCES.join(', ')}`);
+  const space = typeof o.space === 'string' ? o.space : undefined;
+  if (space && !isValidSpace(space)) throw new Error(`无效空间名称：${space}`);
+  const authoredBy = o.team ? 'team' : 'me';
+  const me = typeof o.me === 'string' ? o.me : undefined;
+  const localOnly = o['local-only'] !== undefined ? o['local-only'] === true : undefined;
+
+  const plan = await planDocImport(path, { from, space, authoredBy, me, localOnly });
+  if (!plan.docs.length) {
+    out(`没有找到可导入的文档。支持 .md、.docx、飞书妙记 (.txt/.srt)、Notion 导出 zip（含嵌套 zip）与 Obsidian 笔记目录。${plan.skipped ? `（跳过 ${plan.skipped} 个空文档或 Zhiwo 记录文件）` : ''}`);
+    return;
+  }
+  const clients = [...new Set(plan.docs.map((d) => DOC_CLIENT_NAMES[d.client] ?? d.client))].join(' + ');
+  out(`${clients}：${plan.docs.length} 篇文档，${wan(plan.chars)} 字${plan.skipped ? `（跳过 ${plan.skipped} 个）` : ''}`);
+  out(`会隐去 ${plan.redactions} 处密钥、凭据或个人信息；身份标记：${authoredBy === 'team' ? '他人/团队参考 (reported)' : '本人所写/发言 (verbatim)'}。`);
+  out(`如果全部抽取：${plan.windows} 个窗口，输入约 ${wan(plan.tokens.input)} token；连同模型输出约 ${wan(plan.tokens.low)}～${wan(plan.tokens.high)} token。`);
+  if (o['dry-run']) {
+    for (const d of plan.docs.slice(0, 12)) {
+      out(`  - [${DOC_CLIENT_NAMES[d.client] ?? d.client}] ${d.title} → ${d.space}${d.localOnly ? ' (仅本地)' : ''}`);
+    }
+    if (plan.docs.length > 12) out(`  … 共 ${plan.docs.length} 篇`);
+    out('\n预览，没有写入。去掉 --dry-run 执行；加 --extract 存入后也抽取。');
+    return;
+  }
+  const r = await runDocImport(vault, path, { from, space, authoredBy, me, localOnly, extract: o.extract === true });
+  out(`\n已存入来源层：新增 ${r.imported} 篇，更新 ${r.updated} 篇，未变 ${r.unchanged} 篇。`);
+  if (o.extract) { out('开始抽取……'); await processCommand(vault, {}, out); }
+  else out('这些文档只存不抽取。下一步：zhiwo internalize --dry-run 或 zhiwo sources list。');
+}
+
+export async function feishuCommand(vault: Vault, rest: string[], o: Opts, out: Out): Promise<void> {
+  const sub = rest[0] ?? 'status';
+  if (!['status', 'config', 'sync'].includes(sub)) {
+    throw new Error('用法：zhiwo feishu [status|config|sync]');
+  }
+  const envFile = statePath(vault.root, '.env');
+  loadEnvFile(envFile);
+
+  const envUpdates: Record<string, string | undefined> = {};
+  if (typeof o['app-id'] === 'string') envUpdates.ZHIWO_FEISHU_APP_ID = o['app-id'].trim();
+  if (typeof o['app-secret'] === 'string') envUpdates.ZHIWO_FEISHU_APP_SECRET = o['app-secret'].trim();
+  if (typeof o['user-token'] === 'string') envUpdates.ZHIWO_FEISHU_USER_TOKEN = o['user-token'].trim();
+  if (typeof o.url === 'string') envUpdates.ZHIWO_FEISHU_BASE_URL = o.url.trim();
+  if (Object.keys(envUpdates).length) updateEnvFile(vault.root, envUpdates);
+
+  const cfgPatch: Parameters<typeof saveFeishuConfig>[1] = {};
+  if (typeof o.url === 'string') cfgPatch.baseUrl = o.url.trim();
+  if (typeof o['app-id'] === 'string') cfgPatch.appId = o['app-id'].trim();
+  if (Array.isArray(o.wiki) && o.wiki.length) cfgPatch.wikiSpaces = o.wiki;
+  if (Array.isArray(o.folder) && o.folder.length) cfgPatch.folderTokens = o.folder;
+  if (Array.isArray(o.doc) && o.doc.length) cfgPatch.docUrls = o.doc;
+  if (typeof o.space === 'string') {
+    if (!isValidSpace(o.space)) throw new Error(`无效空间名称：${o.space}`);
+    cfgPatch.space = o.space;
+  }
+  if (o.team) cfgPatch.authoredBy = 'team';
+  if (typeof o.me === 'string') cfgPatch.me = o.me;
+  if (o['local-only'] !== undefined) cfgPatch.localOnly = o['local-only'] === true;
+  if (o.extract !== undefined) cfgPatch.extract = o.extract === true;
+  if (Object.keys(cfgPatch).length) saveFeishuConfig(vault.root, cfgPatch);
+
+  if (sub === 'status' || sub === 'config') {
+    const cfg = readFeishuConfig(vault.root);
+    const fileEnv = parseEnvEntries(envFile);
+    const hasSecret = Boolean(process.env.ZHIWO_FEISHU_APP_SECRET || fileEnv.get('ZHIWO_FEISHU_APP_SECRET'));
+    const hasUserToken = Boolean(process.env.ZHIWO_FEISHU_USER_TOKEN || fileEnv.get('ZHIWO_FEISHU_USER_TOKEN'));
+    const appId = process.env.ZHIWO_FEISHU_APP_ID || fileEnv.get('ZHIWO_FEISHU_APP_ID') || cfg.appId || '';
+    out(sub === 'config' ? '已保存飞书同步配置：' : '飞书开放平台同步状态：');
+    out(`  接口地址：${cfg.baseUrl}`);
+    out(`  凭据：${hasUserToken ? '已配置 User Token' : appId && hasSecret ? `App ID ${appId}（已配 Secret）` : '未配置凭据（需 --app-id + --app-secret 或 --user-token）'}`);
+    out(`  目标：知识库 ${cfg.wikiSpaces.length} 个 · 文件夹 ${cfg.folderTokens.length} 个 · 单文档/妙记 ${cfg.docUrls.length} 个`);
+    out(`  空间与隐私：${cfg.space} · ${cfg.authoredBy === 'team' ? '团队参考' : '本人主导'} · ${cfg.localOnly ? '仅本地模型' : '允许云端'} · ${cfg.extract ? '自动抽取' : '只存不抽取'}`);
+    out(`  增量游标：已记录 ${Object.keys(cfg.cursors).length} 篇文档版本时间戳`);
+    return;
+  }
+
+  const res = await syncFeishu(vault, { dryRun: o['dry-run'] === true, force: o.force === true });
+  out(`飞书发现 ${res.targetsTotal} 个条目：新增 ${res.fetched}，更新 ${res.updated}，跳过未改 ${res.skippedUnchanged}${o['dry-run'] ? '（预览，未写入）' : ''}`);
+  for (const item of res.items.slice(0, 15)) {
+    out(`  - [${item.status}] ${item.kind}:${item.token}  ${item.title}`);
+  }
+  if (res.items.length > 15) out(`  … 共 ${res.items.length} 条`);
 }
 
 const TIER_NAME = { self: '关于你', work: '工作', task: '任务' } as const;

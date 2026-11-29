@@ -1,9 +1,10 @@
 /// <reference types="vitest" />
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, acceptVoiceSamples, analyzeVoice, compileMe, compileWriteLikeMe, writeVoiceCard, type Turn } from './index.js';
+import { Vault, acceptVoiceSamples, analyzeVoice, compileMe, compileWriteLikeMe, listVoiceContexts, writeVoiceCard, writeVoicePage, type Turn } from './index.js';
+import { inferVoiceContext } from './voice.js';
 
 let root: string;
 let vault: Vault;
@@ -117,5 +118,70 @@ describe('voice card', () => {
     const blocked = compileWriteLikeMe(vault, { name: 'no-read', spaces: ['*'], facets: ['*'], write: false, can: { read: false, propose: false, write: false, delete: false } }, { receipt: false });
     expect(blocked.ids).toEqual([]);
     expect(blocked.text).not.toContain('极简流');
+  });
+
+  it('infers voice contexts, maintains independent per-context cards & pages, and prioritizes matching context in write_like_me', () => {
+    expect(inferVoiceContext({ client: 'twitter', id: 'tw-1', kind: 'chat', space: 'personal' })).toBe('writing/twitter');
+    expect(inferVoiceContext({ client: 'wechat', id: 'wc-1', kind: 'chat', space: 'personal' })).toBe('chat/wechat');
+    expect(inferVoiceContext({ client: 'feishu', id: 'minutes-standup', kind: 'doc', space: 'work' })).toBe('work/meeting');
+    expect(inferVoiceContext({ client: 'feishu', id: 'spec-doc', kind: 'doc', space: 'work' })).toBe('writing/doc');
+    expect(inferVoiceContext({ client: 'claude-code', id: 'cc-1', kind: 'session', space: 'projects/app' })).toBe('coding');
+
+    // Global card from existing chatgpt fixtures
+    const globalCard = analyzeVoice(vault);
+    const globalItem = writeVoiceCard(vault, globalCard);
+    const globalPage = writeVoicePage(vault, globalCard);
+    expect(existsSync(globalPage)).toBe(true);
+    expect(globalPage).toContain(join('pages', 'voice', 'general.md'));
+
+    // Add distinct twitter and coding verbatim conversations across months
+    for (let i = 0; i < 6; i += 1) {
+      vault.sources.ingest({
+        id: `tw-${i}`, client: 'twitter', channel: 'import', kind: 'chat', fidelity: 'verbatim',
+        occurredAt: `2025-0${i + 1}-05T00:00:00Z`, space: 'personal', ended: true, extract: false,
+      }, [{ role: 'user', text: `第${i}条推文！直白犀利一点吧！！ #开源 #效率`, at: `2025-0${i + 1}-05T10:00:00Z` }]);
+
+      vault.sources.ingest({
+        id: `cc-${i}`, client: 'claude-code', channel: 'backfill', kind: 'session', fidelity: 'verbatim',
+        occurredAt: `2025-0${i + 1}-06T00:00:00Z`, space: 'projects/zhiwo', ended: true, extract: false,
+      }, [{ role: 'user', text: `请排查第 ${i} 个模块的回归测试，只修最小边界。`, at: `2025-0${i + 1}-06T10:00:00Z` }]);
+    }
+
+    const contexts = listVoiceContexts(vault);
+    expect(contexts.map((c) => c.context)).toEqual(expect.arrayContaining(['writing/twitter', 'coding', 'chat']));
+
+    const twCard = analyzeVoice(vault, { context: 'writing/twitter' });
+    expect(twCard.context).toBe('writing/twitter');
+    expect(twCard.messages).toBe(6);
+    expect(twCard.text).toContain('〔场合：writing/twitter〕');
+    const twItem = writeVoiceCard(vault, twCard);
+    expect(twItem.appliesTo).toEqual(['writing/twitter']);
+    expect(twItem.status).toBe('active');
+    const twPage = writeVoicePage(vault, twCard);
+    expect(twPage).toContain(join('pages', 'voice', 'writing-twitter.md'));
+    expect(readFileSync(twPage, 'utf8')).toContain('语言风格 · writing/twitter');
+
+    const codeCard = analyzeVoice(vault, { context: 'coding' });
+    const codeItem = writeVoiceCard(vault, codeCard);
+    expect(codeItem.appliesTo).toEqual(['coding']);
+
+    // Global card and other-context card must still be active (scoped replacement only).
+    expect(vault.get(globalItem.id)!.item.status).toBe('active');
+    expect(vault.get(twItem.id)!.item.status).toBe('active');
+
+    // Re-writing twitter with updated content supersedes only the twitter card.
+    const twUpdated = writeVoiceCard(vault, { ...twCard, text: `${twCard.text}\n补充特征：多用感叹号。` });
+    expect(vault.get(twItem.id)!.item.status).toBe('superseded');
+    expect(vault.get(twItem.id)!.item.supersededBy).toBe(twUpdated.id);
+    expect(vault.get(codeItem.id)!.item.status).toBe('active');
+    expect(vault.get(globalItem.id)!.item.status).toBe('active');
+
+    const twSamples = acceptVoiceSamples(vault, [twCard.samples[0]!], new Date(), { context: 'writing/twitter' });
+    expect(twSamples[0]!.appliesTo).toEqual(['writing/twitter']);
+
+    const wlm = compileWriteLikeMe(vault, all, { context: 'writing/twitter', topic: '发版本', receipt: false });
+    expect(wlm.ids).toContain(twUpdated.id);
+    expect(wlm.ids).toContain(twSamples[0]!.id);
+    expect(wlm.text).not.toContain(codeItem.title);
   });
 });

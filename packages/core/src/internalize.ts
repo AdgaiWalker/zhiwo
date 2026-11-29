@@ -1,12 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { EntityStore, mentions, type Entity, type EntityKind } from './entities.js';
-import { extractArray, type LlmCall } from './extract.js';
 import { completeJSON, isLlmConfigured, isLlmLocal } from './lib/llmClient.js';
 import type { Embedder } from './lib/embedClient.js';
 import { OpsStore, processSources, remainingWork, sourceKey, type ProcessOptions, type ProcessResult } from './pipeline.js';
 import type { Source } from './sources.js';
-import { isValidContext, PROCESSABLE, SELF_FACETS, SERVABLE, type Facet, type Item } from './types.js';
+import { extractArray, isValidContext, PROCESSABLE, SELF_FACETS, SERVABLE, type Facet, type Item, type LlmCall } from './types.js';
 import type { Vault } from './vault.js';
 import { trustedEvidence, TRAIT_MIN_CONVERSATIONS } from './lifecycle.js';
 import { statePath } from './layout.js';
@@ -41,13 +40,36 @@ const SELF = /我(?:很|最|也|还|一直|平时|从来)?(?:喜欢|习惯|一�
 const CORRECTION = /不对|不是这样|纠正|不要|别(?!人|的|处)|以后|记住|改成|改用|换成|太长|太啰嗦|说重点|\bactually\b|\bdon'?t\b|\bdo not\b|\bstop (?:doing|using)\b|\bfrom now on\b|\bremember that\b|\bnever\b/gi;
 /** Decisions and choices, typically about work. */
 const DECISION = /决定|定了|我们用|我们选|选了|方案是|最终用|\bdecided\b|\bwe(?:'ll| will)? use\b|\bgoing with\b|\bwe chose\b/gi;
+/** Engineering conventions, specs, decisions and action items in team docs or meeting minutes. */
+const DOC_SIGNAL = /规范|约定|标准|原则|流程|架构|接口|严禁|必须|统一|禁止|复盘|纪要|决议|行动项|负责人|\b(?:convention|standard|architecture|guideline|must|never|action item|postmortem|rfc|adr)\b/gi;
 const CODE_LINE = /[{};]\s*$|^\s*(?:import|from|def|function|const|let|var|class|return|public|private|#include|SELECT|<\/?[a-z]+[ >])/i;
 
 const count = (re: RegExp, text: string) => (text.match(re) ?? []).length;
 
-/** Score one conversation by what the USER wrote. No LLM. */
+/** Score one conversation or imported doc/minutes source. No LLM. */
 export function triageSource(source: Source, work?: { windows: number; tokens: number }): Triage {
   const own = source.turns.filter((t) => t.role === 'user').map((t) => t.text).join('\n');
+  if (!own.trim() && (source.kind === 'doc' || source.fidelity === 'reported' || source.turns.some((t) => t.role === 'pasted'))) {
+    const pastedText = source.turns.filter((t) => t.role === 'pasted').map((t) => t.text).join('\n');
+    const refText = pastedText.trim() ? pastedText : source.turns.map((t) => t.text).join('\n');
+    if (refText.trim()) {
+      const refLines = refText.split('\n').filter((l) => l.trim());
+      const refCodeShare = refLines.length ? refLines.filter((l) => CODE_LINE.test(l)).length / refLines.length : 0;
+      const dec = count(DECISION, refText);
+      const docHits = count(DOC_SIGNAL, refText);
+      let refScore = Math.min(refText.length, 6000) / 800 + dec * 1.5 + docHits * 1.2;
+      if (source.kind === 'doc' && refText.trim().length >= 20 && refScore < 1.2) refScore = 1.2;
+      if (refCodeShare > 0.6) refScore *= 0.4;
+      const refTier: Tier = dec >= 1 || docHits >= 1 || source.kind === 'doc'
+        || source.space === 'work' || source.space.startsWith('projects/')
+        ? 'work' : 'task';
+      return {
+        source: sourceKey(source), title: source.title, occurredAt: source.occurredAt, tier: refTier,
+        score: Math.round(refScore * 10) / 10, ownChars: 0, signals: { self: 0, correction: 0, decision: dec },
+        tokens: work?.tokens ?? 0, windows: work?.windows ?? 0,
+      };
+    }
+  }
   const lines = own.split('\n').filter((l) => l.trim());
   const codeShare = lines.length ? lines.filter((l) => CODE_LINE.test(l)).length / lines.length : 0;
   const signals = { self: count(SELF, own), correction: count(CORRECTION, own), decision: count(DECISION, own) };

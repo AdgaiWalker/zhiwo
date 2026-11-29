@@ -1,5 +1,8 @@
 import { createReadStream, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
+import { importDrafts, parseImport } from './extract.js';
+import { embedderFromEnv } from './lib/embedClient.js';
+import { isLlmLocal } from './lib/llmClient.js';
 import { WINDOW_CHARS, estimateWindowTokens } from './pipeline.js';
 import { redact } from './redact.js';
 import { renderForExtraction, windowsOf, type IngestResult, type Turn } from './sources.js';
@@ -33,10 +36,29 @@ import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
  * Large files are streamed one conversation at a time.
  */
 
-export type ExportFormat = 'chatgpt' | 'claude' | 'gemini' | 'generic';
+export type ExportFormat =
+  | 'chatgpt'
+  | 'claude'
+  | 'gemini'
+  | 'deepseek'
+  | 'grok'
+  | 'markdown-chat'
+  | 'twitter'
+  | 'wechat'
+  | 'generic';
 
-/** Source client names for imported web chats. */
-const EXPORT_CLIENT: Record<ExportFormat, string> = { chatgpt: 'chatgpt', claude: 'claude-ai', gemini: 'gemini', generic: 'imported' };
+/** Source client names for imported web chats and archives. */
+const EXPORT_CLIENT: Record<ExportFormat, string> = {
+  chatgpt: 'chatgpt',
+  claude: 'claude-ai',
+  gemini: 'gemini',
+  deepseek: 'deepseek',
+  grok: 'grok',
+  'markdown-chat': 'imported-md',
+  twitter: 'twitter',
+  wechat: 'wechat',
+  generic: 'imported',
+};
 
 export interface ExportedConversation {
   format: ExportFormat;
@@ -66,9 +88,379 @@ function push(turns: Turn[], t: Turn): void {
 function detectFormat(conversation: unknown): ExportFormat | null {
   if (!conversation || typeof conversation !== 'object') return null;
   const c = conversation as Record<string, unknown>;
-  if (c.mapping && typeof c.mapping === 'object') return 'chatgpt';
+  if (c.conversation && typeof c.conversation === 'object' && Array.isArray(c.responses)) return 'grok';
+  if (c.mapping && typeof c.mapping === 'object') {
+    const nodes = Object.values(c.mapping as Record<string, Record<string, unknown>>);
+    const hasDeepSeekFragments = nodes.some((n) => Array.isArray((n?.message as Record<string, unknown> | undefined)?.fragments));
+    return hasDeepSeekFragments ? 'deepseek' : 'chatgpt';
+  }
+  if (Array.isArray(c.messages) && c.messages.some((m) => Array.isArray((m as Record<string, unknown>)?.fragments))) return 'deepseek';
   if (Array.isArray(c.chat_messages) || (Array.isArray(c.messages) && (c.uuid || c.name !== undefined))) return 'claude';
   return null;
+}
+
+export function parseDeepSeekExport(raw: unknown): ExportedConversation | null {
+  const c = raw as Record<string, any>;
+  if (!c || typeof c !== 'object') return null;
+  const turns: Turn[] = [];
+  const pushFragments = (frags: unknown[], at?: string) => {
+    for (const f of frags) {
+      if (!f || typeof f !== 'object') continue;
+      const frag = f as Record<string, unknown>;
+      const type = String(frag.type ?? '').toUpperCase();
+      const text = typeof frag.content === 'string' ? frag.content : '';
+      if (!text.trim()) continue;
+      if (type === 'REQUEST' || type === 'USER') {
+        for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+      } else if (type === 'RESPONSE' || type === 'ASSISTANT') {
+        push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });
+      }
+    }
+  };
+
+  if (c.mapping && typeof c.mapping === 'object') {
+    const mapping = c.mapping as Record<string, { message?: Record<string, any> | null; parent?: string | null; children?: string[] }>;
+    let node: string | null | undefined = c.current_node;
+    if (!node || !mapping[node]) {
+      const leaves = Object.entries(mapping).filter(([, n]) => !n.children?.length);
+      leaves.sort((a, b) => Date.parse(String(a[1].message?.inserted_at ?? 0)) - Date.parse(String(b[1].message?.inserted_at ?? 0)));
+      node = leaves.at(-1)?.[0];
+    }
+    const path: Record<string, any>[] = [];
+    const seen = new Set<string>();
+    while (node && mapping[node] && !seen.has(node)) {
+      seen.add(node);
+      if (mapping[node]!.message) path.push(mapping[node]!.message!);
+      node = mapping[node]!.parent ?? null;
+    }
+    if (path.length) path.reverse();
+    else {
+      // Fallback: walk BFS/DFS from root children when `parent` links are absent.
+      const queue = ['root', ...(mapping.root?.children ?? [])];
+      const visited = new Set<string>();
+      while (queue.length) {
+        const key = queue.shift()!;
+        if (visited.has(key) || !mapping[key]) continue;
+        visited.add(key);
+        if (mapping[key]!.message) path.push(mapping[key]!.message!);
+        for (const ch of mapping[key]!.children ?? []) queue.push(ch);
+      }
+    }
+    for (const m of path) {
+      const at = iso(m.inserted_at ?? m.create_time ?? m.created_at);
+      if (Array.isArray(m.fragments)) pushFragments(m.fragments, at);
+      else if (typeof m.content === 'string') {
+        const r = String(m.role ?? m.sender ?? '').toLowerCase();
+        if (r === 'user' || r === 'human') for (const t of cleanUserText(m.content)) push(turns, { ...t, ...(at ? { at } : {}) });
+        else if (r === 'assistant') push(turns, { role: 'assistant', text: m.content, ...(at ? { at } : {}) });
+      }
+    }
+  } else if (Array.isArray(c.messages)) {
+    for (const m of c.messages) {
+      const at = iso(m.inserted_at ?? m.create_time ?? m.created_at);
+      if (Array.isArray(m.fragments)) pushFragments(m.fragments, at);
+      else if (typeof m.content === 'string') {
+        const r = String(m.role ?? '').toLowerCase();
+        if (r === 'user') for (const t of cleanUserText(m.content)) push(turns, { ...t, ...(at ? { at } : {}) });
+        else if (r === 'assistant') push(turns, { role: 'assistant', text: m.content, ...(at ? { at } : {}) });
+      }
+    }
+  }
+  const id = String(c.id ?? c.chat_session_id ?? c.conversation_id ?? '');
+  if (!id || !turns.length) return null;
+  const startedAt = iso(c.inserted_at ?? c.create_time ?? c.created_at) ?? turns[0]?.at ?? new Date().toISOString();
+  return {
+    format: 'deepseek',
+    id,
+    title: typeof c.title === 'string' && c.title ? c.title : undefined,
+    startedAt,
+    updatedAt: iso(c.updated_at ?? c.update_time) ?? turns.at(-1)?.at ?? startedAt,
+    turns,
+  };
+}
+
+export function parseGrokExport(raw: unknown): ExportedConversation | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const root = raw as Record<string, any>;
+  const convMeta = (root.conversation && typeof root.conversation === 'object' ? root.conversation : root) as Record<string, any>;
+  const items = (Array.isArray(root.responses) ? root.responses : Array.isArray(root.messages) ? root.messages : []) as Record<string, any>[];
+  const msgs = items.map((x) => (x?.response && typeof x.response === 'object' ? x.response : x) as Record<string, any>);
+  msgs.sort((a, b) => (iso(a.create_time ?? a.created_at) ?? '').localeCompare(iso(b.create_time ?? b.created_at) ?? ''));
+  const turns: Turn[] = [];
+  for (const m of msgs) {
+    const who = String(m.sender ?? m.role ?? '').toLowerCase();
+    const text = typeof m.message === 'string' ? m.message : typeof m.text === 'string' ? m.text : typeof m.content === 'string' ? m.content : '';
+    const at = iso(m.create_time ?? m.created_at ?? m.timestamp);
+    if (!text.trim()) continue;
+    if (who === 'human' || who === 'user') {
+      for (const t of cleanUserText(text)) push(turns, { ...t, ...(at ? { at } : {}) });
+    } else if (who === 'grok' || who === 'assistant' || who === 'ai') {
+      push(turns, { role: 'assistant', text, ...(at ? { at } : {}) });
+    }
+  }
+  const id = String(convMeta.id ?? convMeta.conversation_id ?? '');
+  if (!id || !turns.length) return null;
+  const startedAt = iso(convMeta.create_time ?? convMeta.created_at) ?? turns[0]?.at ?? new Date().toISOString();
+  return {
+    format: 'grok',
+    id,
+    title: typeof convMeta.title === 'string' && convMeta.title ? convMeta.title : undefined,
+    startedAt,
+    updatedAt: iso(convMeta.modify_time ?? convMeta.update_time ?? convMeta.updated_at) ?? turns.at(-1)?.at ?? startedAt,
+    turns,
+  };
+}
+
+const MD_TURN_RE = /^(?:#{1,4}\s*|\*\*\s*)?(User|Human|You|Me|我|提问|Assistant|AI|ChatGPT|Claude|DeepSeek|Kimi|豆包|元宝|Grok|Gemini|Perplexity|Model)(?:\s*\*\*)?\s*[:：]?\s*(.*)$/i;
+const MD_USER_WHO = /^(user|human|you|me|我|提问)$/i;
+
+/** Parse exported chat Markdown (`## User` / `**ChatGPT:**` etc.). Returns null for ordinary prose Markdown. */
+export function parseMarkdownChat(rawText: string, fallbackId = 'markdown-chat'): ExportedConversation | null {
+  const clean = rawText.replace(/\r\n/g, '\n');
+  let title: string | undefined;
+  let dateHint: string | undefined;
+  let body = clean;
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(clean);
+  if (fm) {
+    const tMatch = /^title:\s*(.+)$/m.exec(fm[1]!);
+    if (tMatch) title = tMatch[1]!.replace(/^['"]|['"]$/g, '').trim();
+    const dMatch = /^(?:date|created|occurred_at):\s*(.+)$/m.exec(fm[1]!);
+    if (dMatch) dateHint = iso(dMatch[1]!.replace(/^['"]|['"]$/g, '').trim());
+    body = clean.slice(fm[0].length);
+  }
+  const lines = body.split('\n');
+  let curRole: 'user' | 'assistant' | null = null;
+  let curLines: string[] = [];
+  const rawTurns: { role: 'user' | 'assistant'; text: string }[] = [];
+  const sawRoles = new Set<string>();
+
+  const flush = () => {
+    if (!curRole) return;
+    const text = curLines.join('\n').trim();
+    if (text) rawTurns.push({ role: curRole, text });
+    curLines = [];
+  };
+
+  for (const line of lines) {
+    if (!title && /^#\s+(.+)/.test(line) && !MD_TURN_RE.test(line)) {
+      title = line.replace(/^#\s+/, '').trim();
+      continue;
+    }
+    const m = MD_TURN_RE.exec(line.trim());
+    // Require either heading `#` or `**` bold marker or explicit `:` separator on short single speaker tag lines.
+    const looksLikeSpeakerLine = m && (
+      line.trim().startsWith('#') || line.trim().startsWith('**') || line.trim().includes(':') || line.trim().includes('：') || !m[2]
+    );
+    if (m && looksLikeSpeakerLine) {
+      flush();
+      curRole = MD_USER_WHO.test(m[1]!) ? 'user' : 'assistant';
+      sawRoles.add(curRole);
+      if (m[2]?.trim()) curLines.push(m[2].trim());
+      continue;
+    }
+    if (curRole) curLines.push(line);
+  }
+  flush();
+
+  if (rawTurns.length < 2 || sawRoles.size < 2) return null;
+  const turns: Turn[] = [];
+  const ts = dateHint ?? new Date().toISOString();
+  for (const t of rawTurns) {
+    if (t.role === 'user') for (const p of cleanUserText(t.text)) push(turns, { ...p, at: ts });
+    else push(turns, { role: 'assistant', text: t.text, at: ts });
+  }
+  if (!turns.length) return null;
+  return { format: 'markdown-chat', id: fallbackId, title, startedAt: ts, updatedAt: ts, turns };
+}
+
+/** Parse X/Twitter `tweets.js` / `tweet.js` into monthly verbatim user journals. */
+export function parseTwitterArchive(rawText: string): ExportedConversation[] {
+  const stripped = rawText.trim().replace(/^window\.YTD\.[^\s=]+\s*=\s*/, '');
+  let arr: unknown;
+  try { arr = JSON.parse(stripped); } catch { return []; }
+  if (!Array.isArray(arr)) return [];
+
+  const rows: { id: string; at: string; text: string }[] = [];
+  for (const entry of arr) {
+    const t = ((entry as Record<string, any>)?.tweet ?? entry) as Record<string, any>;
+    if (!t || typeof t !== 'object') continue;
+    const text = String(t.full_text ?? t.text ?? '').trim();
+    if (!text || text.startsWith('RT @')) continue;
+    const at = iso(t.created_at) ?? new Date().toISOString();
+    rows.push({ id: String(t.id_str ?? t.id ?? ''), at, text });
+  }
+  rows.sort((a, b) => a.at.localeCompare(b.at));
+  const byMonth = new Map<string, { id: string; at: string; text: string }[]>();
+  for (const r of rows) {
+    const month = r.at.slice(0, 7);
+    byMonth.set(month, [...(byMonth.get(month) ?? []), r]);
+  }
+  return [...byMonth.entries()].map(([month, group]) => ({
+    format: 'twitter' as const,
+    id: `twitter-${month}`,
+    title: `Twitter 推文归档 (${month})`,
+    startedAt: group[0]!.at,
+    updatedAt: group.at(-1)!.at,
+    turns: group.map((g) => ({ role: 'user' as const, text: g.text, at: g.at })),
+  }));
+}
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuote = false;
+  const clean = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i]!;
+    if (inQuote) {
+      if (ch === '"' && clean[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (ch === '"') inQuote = false;
+      else cell += ch;
+    } else if (ch === '"') {
+      inQuote = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** Parse WeChat JSON / CSV / TXT exports while separating own messages via `IsSender` or `me`. */
+export function parseWeChatExport(rawText: string, fallbackId = 'wechat', me?: string): ExportedConversation[] {
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) return [];
+
+  interface WcMsg { conv: string; isUser: boolean | null; speaker: string; text: string; at?: string }
+  const msgs: WcMsg[] = [];
+  const parseSenderFlag = (v: unknown): boolean | null => (
+    v === 1 || v === '1' || v === true ? true : v === 0 || v === '0' || v === false ? false : null
+  );
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : ((parsed as Record<string, unknown>)?.messages ?? (parsed as Record<string, unknown>)?.records ?? []) as unknown[];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const m = item as Record<string, unknown>;
+          const text = String(m.StrContent ?? m.content ?? m.text ?? m.msg ?? '').trim();
+          if (!text) continue;
+          const speaker = String(m.NickName ?? m.senderName ?? m.sender ?? m.Talker ?? m.talker ?? '').trim();
+          const flag = parseSenderFlag(m.IsSender ?? m.is_sender ?? m.isSelf);
+          const isUser = flag !== null ? flag : me && speaker ? speaker.toLowerCase() === me.toLowerCase() : null;
+          msgs.push({
+            conv: String(m.talker ?? m.Talker ?? m.chat_id ?? fallbackId),
+            isUser,
+            speaker: speaker || (isUser ? '我' : '对方'),
+            text,
+            at: iso(m.CreateTime ?? m.create_time ?? m.timestamp ?? m.time),
+          });
+        }
+      }
+    } catch { /* fall through */ }
+  } else {
+    const csvRows = parseCsvRows(trimmed);
+    const header = csvRows[0]?.map((h) => h.trim().toLowerCase()) ?? [];
+    const findCol = (names: string[]): number => {
+      for (const n of names) {
+        const idx = header.indexOf(n);
+        if (idx >= 0) return idx;
+      }
+      return -1;
+    };
+    const colText = findCol(['strcontent', 'content', 'text', 'message', 'msg']);
+    if (csvRows.length >= 2 && colText >= 0) {
+      const colFlag = findCol(['issender', 'is_sender', 'is_self', 'isself']);
+      const colSpeaker = findCol(['nickname', 'sender_name', 'sender', 'from', 'talker']);
+      const colTime = findCol(['createtime', 'create_time', 'strtime', 'time', 'timestamp']);
+      const colTalker = findCol(['talker', 'talkerid', 'chat', 'room']);
+      for (const row of csvRows.slice(1)) {
+        const text = (row[colText] ?? '').trim();
+        if (!text) continue;
+        const speaker = colSpeaker >= 0 ? (row[colSpeaker] ?? '').trim() : '';
+        const flag = colFlag >= 0 ? parseSenderFlag(row[colFlag]?.trim()) : null;
+        const isUser = flag !== null ? flag : me && speaker ? speaker.toLowerCase() === me.toLowerCase() : null;
+        msgs.push({
+          conv: colTalker >= 0 && row[colTalker]?.trim() ? row[colTalker]!.trim() : fallbackId,
+          isUser,
+          speaker: speaker || (isUser ? '我' : '对方'),
+          text,
+          at: colTime >= 0 ? iso(row[colTime]?.trim()) : undefined,
+        });
+      }
+    } else {
+      // Plain text lines: `YYYY-MM-DD HH:mm:ss 发言人` followed by content lines
+      const headerRe = /^(\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/;
+      let cur: { at?: string; speaker: string; lines: string[] } | null = null;
+      const flushTxt = () => {
+        if (!cur) return;
+        const text = cur.lines.join('\n').trim();
+        if (text) {
+          const isUser = me ? cur.speaker.toLowerCase() === me.toLowerCase() : null;
+          msgs.push({ conv: fallbackId, isUser, speaker: cur.speaker, text, at: cur.at });
+        }
+        cur = null;
+      };
+      for (const line of trimmed.split('\n')) {
+        const m = headerRe.exec(line.trim());
+        if (m) {
+          flushTxt();
+          cur = { at: iso(m[1]!.replace(/\//g, '-')), speaker: m[2]!.trim(), lines: [] };
+        } else if (cur) {
+          cur.lines.push(line);
+        }
+      }
+      flushTxt();
+    }
+  }
+
+  if (!msgs.length) return [];
+  const groups = new Map<string, WcMsg[]>();
+  for (const m of msgs) groups.set(m.conv, [...(groups.get(m.conv) ?? []), m]);
+  const out: ExportedConversation[] = [];
+  for (const [conv, group] of groups) {
+    group.sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
+    const turns: Turn[] = [];
+    let skipped = 0;
+    for (const m of group) {
+      if (m.isUser === null) { skipped += 1; continue; }
+      if (m.isUser) {
+        for (const t of cleanUserText(m.text)) push(turns, { ...t, ...(m.at ? { at: m.at } : {}) });
+      } else {
+        push(turns, { role: 'assistant', text: `[${m.speaker}] ${m.text}`, ...(m.at ? { at: m.at } : {}) });
+      }
+    }
+    const startedAt = group.find((g) => g.at)?.at ?? new Date().toISOString();
+    const updatedAt = [...group].reverse().find((g) => g.at)?.at ?? startedAt;
+    if (turns.length || skipped) {
+      out.push({
+        format: 'wechat',
+        id: `wc-${conv.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 60)}`,
+        title: `微信对话 (${conv})`,
+        startedAt,
+        updatedAt,
+        turns,
+        ...(skipped ? { skipped } : {}),
+      });
+    }
+  }
+  return out;
 }
 
 /** Content types that are the assistant's working, not what it said. */
@@ -385,39 +777,60 @@ export async function readAgentDocs(path: string): Promise<AgentDoc[]> {
 
 // ---------------------------------------------------------------- files
 
-type ExportFile = { open: () => AsyncIterable<Buffer | string>; name: string; kind: 'conversations' | 'gemini' | 'generic' };
+export type ExportFileKind = 'conversations' | 'gemini' | 'deepseek' | 'grok' | 'markdown-chat' | 'twitter' | 'wechat' | 'generic';
+type ExportFile = { open: () => AsyncIterable<Buffer | string>; name: string; kind: ExportFileKind };
 
 const isConversationsFile = (n: string) => /(^|\/)conversations(-\d+)?\.json$/i.test(n);
+const isDeepSeekFile = (n: string) => /(^|\/)(?:chat_history|deepseek[^/]*)\.json$/i.test(n);
+const isGrokFile = (n: string) => /(^|\/)(?:prod-grok-backend[^/]*|grok[^/]*)\.json$/i.test(n);
+const isTwitterFile = (n: string) => /(^|\/)(?:data\/)?tweets?(?:-part\d+)?\.js$/i.test(n);
 /**
  * Takeout puts Gemini activity under …/My Activity/Gemini Apps/<name>.json; the
  * folder names are localized. Both levels are required, so a source archive
  * that merely has a `gemini-…` folder is not mistaken for one.
  */
 const isGeminiFile = (n: string) => /(^|\/)[^/]*(activity|活动|活動|アクティビティ|활동)[^/]*\/[^/]*(gemini|bard)[^/]*\/[^/]+\.json$/i.test(n);
-const knownKind = (n: string): ExportFile['kind'] | null => (isConversationsFile(n) ? 'conversations' : isGeminiFile(n) ? 'gemini' : null);
+const knownKind = (n: string): ExportFileKind | null => (
+  isConversationsFile(n) ? 'conversations'
+    : isDeepSeekFile(n) ? 'deepseek'
+      : isGrokFile(n) ? 'grok'
+        : isTwitterFile(n) ? 'twitter'
+          : isGeminiFile(n) ? 'gemini'
+            : null
+);
 
-function walkFiles(dir: string, depth = 0): string[] {
+function walkFiles(dir: string, depth = 0, includeDocs = false): string[] {
   if (depth > 6) return [];
   const out: string[] = [];
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...walkFiles(p, depth + 1));
-    else if (e.name.endsWith('.json')) out.push(p);
+    if (e.isDirectory()) out.push(...walkFiles(p, depth + 1, includeDocs));
+    else if (/\.(json|js)$/i.test(e.name) || (includeDocs && /\.(md|csv|txt)$/i.test(e.name))) out.push(p);
   }
   return out;
 }
 
 /**
- * The conversation files inside an export (zip, folder or a single JSON file).
+ * The conversation files inside an export (zip, folder or a single file).
  * `generic`: every other JSON file is read by shape too (Meta Muse, Meta AI…).
  */
-export function exportFiles(path: string, opts: { generic?: boolean } = {}): ExportFile[] {
+export function exportFiles(path: string, opts: { generic?: boolean; from?: string } = {}): ExportFile[] {
   const st = statSync(path);
-  const kindOf = (n: string): ExportFile['kind'] | null => knownKind(n) ?? (opts.generic && /\.json$/i.test(n) ? 'generic' : null);
+  const from = opts.from?.toLowerCase();
+  const kindOf = (n: string): ExportFileKind | null => {
+    if (from === 'wechat' && /\.(json|csv|txt)$/i.test(n)) return 'wechat';
+    if (from === 'markdown-chat' && /\.md$/i.test(n)) return 'markdown-chat';
+    if (from === 'twitter' && /\.(js|json)$/i.test(n)) return 'twitter';
+    if (from === 'grok' && /\.json$/i.test(n)) return 'grok';
+    if (from === 'deepseek' && /\.json$/i.test(n)) return 'deepseek';
+    return knownKind(n) ?? (opts.generic && /\.json$/i.test(n) ? 'generic' : null);
+  };
   if (st.isDirectory()) {
-    return walkFiles(path).map((p) => ({ p, name: relative(path, p).split('\\').join('/') }))
+    const includeDocs = from === 'wechat' || from === 'markdown-chat';
+    return walkFiles(path, 0, includeDocs).map((p) => ({ p, name: relative(path, p).split('\\').join('/') }))
       .flatMap(({ p, name }) => {
         // Judge Gemini by the full path too: the user may hand over the innermost "Gemini Apps" folder.
         const kind = kindOf(name) ?? (isGeminiFile(p.split('\\').join('/')) ? 'gemini' : null);
@@ -429,22 +842,49 @@ export function exportFiles(path: string, opts: { generic?: boolean } = {}): Exp
     return listZip(path).flatMap((e) => { const kind = kindOf(e.name); return kind ? [{ name: e.name, kind, open: () => openZipEntry(path, e) }] : []; })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
-  return [{ name: basename(path), kind: opts.generic ? 'generic' : /gemini|myactivity|activity/i.test(basename(path)) ? 'gemini' : 'conversations', open: () => createReadStream(path) }];
+  const base = basename(path);
+  const singleKind: ExportFileKind = from === 'wechat' ? 'wechat'
+    : from === 'twitter' || isTwitterFile(base) ? 'twitter'
+      : from === 'markdown-chat' || /\.md$/i.test(base) ? 'markdown-chat'
+        : from === 'grok' || /grok/i.test(base) ? 'grok'
+          : from === 'deepseek' || /deepseek|chat_history/i.test(base) ? 'deepseek'
+            : /\.(csv|txt)$/i.test(base) ? 'wechat'
+              : opts.generic ? 'generic'
+                : /gemini|myactivity|activity/i.test(base) ? 'gemini'
+                  : 'conversations';
+  return [{ name: base, kind: singleKind, open: () => createReadStream(path) }];
+}
+
+async function readStreamText(stream: AsyncIterable<Buffer | string>): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of stream) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /** Every conversation in an export, one at a time. */
-export async function* readExport(path: string, opts: { generic?: boolean; me?: string } = {}): AsyncGenerator<ExportedConversation> {
+export async function* readExport(path: string, opts: { generic?: boolean; me?: string; from?: string } = {}): AsyncGenerator<ExportedConversation> {
   const files = exportFiles(path, opts);
   if (!files.length) {
-    throw new Error('这里面没有聊天记录：需要 ChatGPT / Claude 导出包里的 conversations.json，或 Google Takeout「我的活动 → Gemini Apps」的 JSON（导出时把格式选为 JSON）');
+    throw new Error('这里面没有聊天记录：支持 ChatGPT / Claude / DeepSeek / Grok / Gemini Takeout / Markdown / Twitter / 微信导出文件');
   }
   for (const file of files) {
     if (file.kind === 'generic') {
-      const chunks: Buffer[] = [];
-      for await (const c of file.open()) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
       let doc: unknown;
-      try { doc = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { continue; }
+      try { doc = JSON.parse(await readStreamText(file.open())); } catch { continue; }
       yield* parseGenericChats(doc, basename(file.name, '.json'), opts.me);
+      continue;
+    }
+    if (file.kind === 'markdown-chat') {
+      const conv = parseMarkdownChat(await readStreamText(file.open()), `md-${basename(file.name, '.md')}`);
+      if (conv) yield conv;
+      continue;
+    }
+    if (file.kind === 'twitter') {
+      yield* parseTwitterArchive(await readStreamText(file.open()));
+      continue;
+    }
+    if (file.kind === 'wechat') {
+      yield* parseWeChatExport(await readStreamText(file.open()), basename(file.name).replace(/\.[^.]+$/, ''), opts.me);
       continue;
     }
     if (file.kind === 'gemini') {
@@ -455,11 +895,20 @@ export async function* readExport(path: string, opts: { generic?: boolean; me?: 
       yield* sessionizeGemini(prompts);
       continue;
     }
-    for await (const raw of jsonArrayElements(file.open())) {
-      const format = detectFormat(raw);
-      const conv = format === 'chatgpt' ? parseChatGPT(raw) : format === 'claude' ? parseClaudeExport(raw) : null;
-      if (conv) yield conv;
-      else if (isGeminiActivity(raw)) throw new Error('这是 Gemini 的活动记录：请传入 Takeout 的 zip 或解压后的文件夹');
+    for await (const element of jsonArrayElements(file.open())) {
+      const items = Array.isArray(element) ? element : [element];
+      for (const raw of items) {
+        const format = detectFormat(raw);
+        const conv = format === 'chatgpt' ? parseChatGPT(raw)
+          : format === 'claude' ? parseClaudeExport(raw)
+            : format === 'deepseek' ? parseDeepSeekExport(raw)
+              : format === 'grok' ? parseGrokExport(raw)
+                : file.kind === 'grok' ? parseGrokExport(raw)
+                  : file.kind === 'deepseek' ? parseDeepSeekExport(raw)
+                    : null;
+        if (conv) yield conv;
+        else if (isGeminiActivity(raw)) throw new Error('这是 Gemini 的活动记录：请传入 Takeout 的 zip 或解压后的文件夹');
+      }
     }
   }
 }
@@ -471,6 +920,8 @@ export interface ChatImportOptions {
   since?: number;
   /** Also read JSON files of unknown formats by shape (Meta Muse, Meta AI…). */
   generic?: boolean;
+  /** Explicit format/source hint (`deepseek`, `grok`, `twitter`, `wechat`, `markdown-chat`, `muse`, `meta-ai`). */
+  from?: string;
   /** Client name for conversations found that way. */
   client?: string;
   /** The user's display name in such exports (when messages carry names instead of roles). */
@@ -500,7 +951,7 @@ export async function planChatImport(path: string, opts: ChatImportOptions = {})
     formats: [], conversations: 0, empty: 0, skipped: 0, turns: 0, unknownSpeaker: 0, chars: 0, windows: 0, redactions: 0,
     tokens: { input: 0, low: 0, high: 0 }, range: {},
   };
-  for await (const c of readExport(path, { generic: opts.generic, me: opts.me })) {
+  for await (const c of readExport(path, { generic: opts.generic, me: opts.me, from: opts.from })) {
     plan.unknownSpeaker += c.skipped ?? 0;
     if (opts.since && Date.parse(c.updatedAt) < opts.since) { plan.skipped += 1; continue; }
     if (!c.turns.length) { plan.empty += 1; continue; }
@@ -532,12 +983,14 @@ export async function runChatImport(
 ): Promise<{ results: ChatImportResult[] }> {
   // Counts only: keeping every stored conversation's turns here would hold the whole export in memory.
   const results: ChatImportResult[] = [];
-  for await (const c of readExport(path, { generic: opts.generic, me: opts.me })) {
+  for await (const c of readExport(path, { generic: opts.generic, me: opts.me, from: opts.from })) {
     if (opts.since && Date.parse(c.updatedAt) < opts.since) continue;
     if (!c.turns.length) continue;
+    // WeChat exports carry multi-person chats by default, so protect them as localOnly unless opted out.
+    const localOnly = opts.localOnly !== undefined ? opts.localOnly : c.format === 'wechat';
     const r = vault.sources.ingest({
       id: c.id,
-      client: c.format === 'generic' && opts.client ? opts.client : EXPORT_CLIENT[c.format],
+      client: (c.format === 'generic' || c.format === 'wechat') && opts.client ? opts.client : EXPORT_CLIENT[c.format],
       channel: 'import',
       kind: 'chat',
       fidelity: 'verbatim',
@@ -548,11 +1001,51 @@ export async function runChatImport(
       conversation: c.id,
       ended: true,
       extract: opts.extract === true,
-      ...(opts.localOnly ? { localOnly: true } : {}),
+      ...(localOnly ? { localOnly: true } : {}),
     }, c.turns);
     results.push({ id: r.source.id, created: r.created, added: r.added, grew: r.grew, replaced: r.replaced });
   }
   const created = results.filter((r) => r.created).length;
   vault.activity({ action: 'import-chats', detail: `${basename(path)}：${results.length} 段对话（新增 ${created}），${opts.extract ? '会抽取' : '只存不抽取'}` });
   return { results };
+}
+
+/**
+ * Import an agent's own files from an export (`Memory.md` as stated memories,
+ * `Soul.md` / `Identity.md` as parked sources), shared across CLI & desktop.
+ */
+export async function importAgentDocsInVault(
+  vault: Vault,
+  docs: AgentDoc[],
+  opts: { client?: string; localOnly?: boolean } = {},
+): Promise<{ imported: number; duplicates: number; held: number; parkedDocs: string[] }> {
+  const client = opts.client ?? 'muse';
+  const localOnly = Boolean(opts.localOnly);
+  let imported = 0;
+  let duplicates = 0;
+  let held = 0;
+  const parkedDocs: string[] = [];
+
+  for (const d of docs) {
+    if (d.name === 'memory') {
+      // eslint-disable-next-line no-await-in-loop
+      const parsed = await parseImport('muse', d.text, localOnly && !isLlmLocal() ? null : undefined);
+      const envEmbed = embedderFromEnv();
+      const embedder = localOnly ? (envEmbed?.local ? envEmbed : null) : envEmbed;
+      // eslint-disable-next-line no-await-in-loop
+      const r = await importDrafts(vault, parsed.drafts, { source: 'muse', space: 'personal', embedder });
+      imported += r.created.length;
+      duplicates += r.duplicates;
+      held += r.held;
+    } else {
+      const now = new Date().toISOString();
+      const r = vault.sources.ingest({
+        id: d.name, client, channel: 'import', kind: 'doc', fidelity: 'reported', occurredAt: now, updatedAt: now,
+        space: 'personal', title: `${d.name === 'soul' ? 'Soul' : 'Identity'}.md`, ended: true, extract: false,
+        ...(localOnly ? { localOnly: true } : {}),
+      }, [{ role: 'pasted', text: d.text, at: now }]);
+      parkedDocs.push(`${client}:${r.source.id}`);
+    }
+  }
+  return { imported, duplicates, held, parkedDocs };
 }

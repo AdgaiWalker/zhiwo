@@ -74,6 +74,15 @@ export const FLAGS = {
   'include-sources': { type: 'boolean' },
   token: { type: 'string' },
   'no-open': { type: 'boolean' },
+  'app-id': { type: 'string' },
+  'app-secret': { type: 'string' },
+  'user-token': { type: 'string' },
+  wiki: { type: 'string', multiple: true },
+  folder: { type: 'string', multiple: true },
+  doc: { type: 'string', multiple: true },
+  team: { type: 'boolean' },
+  proficiency: { type: 'string' },
+  'all-contexts': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 

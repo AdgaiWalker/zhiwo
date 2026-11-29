@@ -36,7 +36,7 @@
 | E1 | **已完成**：`SourceStore.ingest`，按会话文件名幂等，只追加 | 通道会很多，落点只能有一个 | `captureIngressService.ts` 的入口思路 | A1 |
 | E2 | **已完成**：`zhiwo backfill`，默认 30 天、只存不抽取 | 把装 Zhiwo 之前的历史也补进来，全是原文 | `captureService.ts` 的 JSONL 解析 | A1 |
 | E3 | **`checkpoint` 工具 + HTTP 入口**（`POST /v1/ingest`、`GET /v1/context`） | 网页端和个人 agent 只能靠模型主动提交；自建 bot 没有 MCP | 旧项目的 `checkpoint` 工具 | B1 |
-| E4 | **已完成**：`zhiwo import-chats`：ChatGPT、Claude（Grok、Gemini 未做） | 网页端全部历史的原文，可靠 | 无（新写） | A1 |
+| E4 | **已完成**：`zhiwo import-chats`：ChatGPT、Claude、Gemini、DeepSeek、Grok、Markdown 对话、Twitter/X (`tweets.js`)、微信导出与 Muse | 网页端、社交与历史聊天原文，可靠 | 无（新写） | A1 |
 | E5 | **个人 agent 的技能和常驻指令模板**：Claude Duet、OpenAI Dots、Meta Muse、Grok Bot、豆包 | 这类 agent 常驻且能定时执行，写入不再靠模型临时想起来 | 无（新写） | E3 |
 | E6 | **日志代理**：OpenAI 兼容的本地代理，转发时记录对话 | 自建 bot 和所有能改接口地址的客户端，原文 | 无（新写） | A1 |
 | E7 | **浏览器扩展**：读网页端对话页面发给本机，也能注入上下文 | 网页端实时原文；覆盖不支持 connector 的产品 | 无（新写） | E3 |
@@ -74,7 +74,7 @@
 | --- | --- | --- |
 | D1 | 批量忘记（`forget_matching`）、标记有问题（`flag_memory`） | 小功能，导入一批不想要的内容后有用 |
 | D2 | 评测（`bench/`） | 采集和抽取接上真实模型后再搬，是开源时证明效果的依据 |
-| D3 | 外部数据来源：推特归档、飞书知识库、微信导出文件 | 依赖 A1、A3；微信只接受用户导出的文件 |
+| D3 | **已完成核心与桌面导入/同步**：推特归档（`tweets.js`）、微信导出（JSON/CSV/TXT，默认 `local_only`）、飞书（本地 `.docx`/妙记 `.txt`/`.srt` + 开放平台增量同步）、Notion（嵌套 ZIP / UUID 清洗）、Obsidian Vault 与 Mem0/AI 规则文件导入 | 依赖 A1、A3；微信及飞书妙记默认 `local_only` 仅本地模型处理 |
 | D4 | 落盘加密 | `sources/` 开始存聊天原文时再加；`encryption.ts` 可参考 |
 | D5 | 桌面客户端应用：默认首页是对话，左侧四工作区（对话 / 治理与观测 / 记忆 / 连接）配全局实时心跳与设置；支持本机多 Agent 自动探测与分项接入、Claude / ChatGPT 双通道远程 Connector | 交互设计见 [client-app.md](client-app.md)，实施架构与里程碑（M0～M6）见 [plans/desktop-app.md](plans/desktop-app.md)。需要流式输出 `streamChat` 及本机工具接耦 |
 

@@ -1,18 +1,20 @@
 import { listAppChats, getAppChat, streamAppChat } from './chat.js';
 import {
-  applyAgentConnect, createConnectorToken, disconnectAgent, getAgentsOverview, getConnectorOverview,
-  getSourceDetail, getStaticExportText, listSources, previewAgentConnect, previewAgentContext,
-  previewBackfill, previewChatImport, previewInternalizeNow, removeSource, resolveConnectorAuth,
-  revokeConnectorToken, runBackfillNow, runChatImportNow, runInternalizeNow, searchSourceTurns,
-  toggleGlobalCapture, updateAgentPolicy, updateSourceFlags,
+  applyAgentConnect, configureExportWatch, createConnectorToken, disconnectAgent, getAgentsOverview,
+  getConnectorOverview, getFeishuStatus, getSourceDetail, getStaticExportText, getWatchOverview, listSources,
+  previewAgentConnect, previewAgentContext, previewBackfill, previewChatImport, previewDocImport,
+  previewInternalizeNow, previewMemoryImport, removeSource, resolveConnectorAuth, revokeConnectorToken,
+  runBackfillNow, runChatImportNow, runDocImportNow, runExportWatchNow, runFeishuSync, runInternalizeNow,
+  runMemoryImport, saveFeishuSettings, scanRuleFiles, searchSourceTurns, toggleGlobalCapture, updateAgentPolicy,
+  updateSourceFlags,
 } from './connections.js';
 import {
   actGovernance, exportObservabilityLogs, getGovernance, getObservability, getPulse,
   remediateReceipt, retryFailedCaptures,
 } from './governance.js';
 import {
-  acceptVoiceCardSamples, createMemory, forgetMemory, generateVoiceCard, getEntityDetail,
-  getMemoryDetail, getPortrait, listSpaces, pinMemory, queryMemories, removeUserSkill,
+  acceptVoiceCardSamples, createMemory, exportJournalFiles, forgetMemory, generateVoiceCard, getEntityDetail,
+  getJournalOverview, getMemoryDetail, getPortrait, listSpaces, pinMemory, queryMemories, removeUserSkill,
   runConsolidateEntities, saveDoc, saveEntity, saveUserSkill, undoMemory, updateMemory,
 } from './memories.js';
 import {
@@ -46,8 +48,10 @@ export function createAppApi(hooks: AppRuntimeHooks = {}) {
     getEntityDetail: (name: string) => getEntityDetail(hooks, name),
     saveEntity: (input: Parameters<typeof saveEntity>[1]) => saveEntity(hooks, input),
     runConsolidateEntities: (opts?: Parameters<typeof runConsolidateEntities>[1]) => runConsolidateEntities(hooks, opts),
-    generateVoiceCard: () => generateVoiceCard(hooks),
+    generateVoiceCard: (opts?: Parameters<typeof generateVoiceCard>[1]) => generateVoiceCard(hooks, opts),
     acceptVoiceCardSamples: (samples: Parameters<typeof acceptVoiceCardSamples>[1]) => acceptVoiceCardSamples(hooks, samples),
+    getJournalOverview: (opts?: Parameters<typeof getJournalOverview>[1]) => getJournalOverview(hooks, opts),
+    exportJournalFiles: (opts?: Parameters<typeof exportJournalFiles>[1]) => exportJournalFiles(hooks, opts),
     saveUserSkill: (markdown: string) => saveUserSkill(hooks, markdown),
     removeUserSkill: (slug: string) => removeUserSkill(hooks, slug),
 
@@ -80,6 +84,17 @@ export function createAppApi(hooks: AppRuntimeHooks = {}) {
     runBackfillNow: (opts?: Parameters<typeof runBackfillNow>[1]) => runBackfillNow(hooks, opts),
     previewChatImport: (opts: Parameters<typeof previewChatImport>[1]) => previewChatImport(hooks, opts),
     runChatImportNow: (opts: Parameters<typeof runChatImportNow>[1]) => runChatImportNow(hooks, opts),
+    scanRuleFiles: (opts: Parameters<typeof scanRuleFiles>[1]) => scanRuleFiles(hooks, opts),
+    previewMemoryImport: (opts: Parameters<typeof previewMemoryImport>[1]) => previewMemoryImport(hooks, opts),
+    runMemoryImport: (opts: Parameters<typeof runMemoryImport>[1]) => runMemoryImport(hooks, opts),
+    previewDocImport: (opts: Parameters<typeof previewDocImport>[1]) => previewDocImport(hooks, opts),
+    runDocImportNow: (opts: Parameters<typeof runDocImportNow>[1]) => runDocImportNow(hooks, opts),
+    getFeishuStatus: () => getFeishuStatus(hooks),
+    saveFeishuSettings: (opts: Parameters<typeof saveFeishuSettings>[1]) => saveFeishuSettings(hooks, opts),
+    runFeishuSync: (opts?: Parameters<typeof runFeishuSync>[1]) => runFeishuSync(hooks, opts),
+    getWatchOverview: () => getWatchOverview(hooks),
+    configureExportWatch: (opts: Parameters<typeof configureExportWatch>[1]) => configureExportWatch(hooks, opts),
+    runExportWatchNow: (opts?: Parameters<typeof runExportWatchNow>[1]) => runExportWatchNow(hooks, opts),
     previewInternalizeNow: (opts?: Parameters<typeof previewInternalizeNow>[1]) => previewInternalizeNow(hooks, opts),
     runInternalizeNow: (opts?: Parameters<typeof runInternalizeNow>[1]) => runInternalizeNow(hooks, opts),
 

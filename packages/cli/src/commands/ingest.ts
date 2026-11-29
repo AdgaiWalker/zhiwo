@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Vault, isLlmConfigured, compileSessionOrPack, pendingCaptures, hasPendingWork } from '@zhiwo/core';
-import { backfillCommand, captureCommand, hookCapture, importChatsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
+import { backfillCommand, captureCommand, feishuCommand, hookCapture, importChatsCommand, importDocsCommand, internalizeCommand, watchCommand, processCommand, sourcesCommand, spawnWorker } from '../ops.js';
 import { fail, openVault, readStdin, selfLaunch, print, type Command, type Ctx } from '../command.js';
 
 async function importchatsCmd({ o, rest, home }: Ctx): Promise<void> {
@@ -10,6 +10,20 @@ async function importchatsCmd({ o, rest, home }: Ctx): Promise<void> {
   const vault = openVault(home);
   vault.via = 'import';
   await importChatsCommand(vault, resolve(src), o, print);
+}
+
+async function importdocsCmd({ o, rest, home }: Ctx): Promise<void> {
+  const src = rest[0];
+  if (!src) fail('zhiwo import-docs <文件|文件夹|zip> [--from auto|feishu|notion|obsidian|minutes] [--space s] [--team] [--me 你的名字] [--local-only] [--extract] [--dry-run]');
+  const vault = openVault(home);
+  vault.via = 'import';
+  await importDocsCommand(vault, resolve(src), o, print);
+}
+
+async function feishuCmd({ o, rest, home }: Ctx): Promise<void> {
+  const vault = openVault(home);
+  vault.via = 'import';
+  await feishuCommand(vault, rest, o, print);
 }
 
 async function watchCmd({ o, rest, home }: Ctx): Promise<void> {
@@ -86,6 +100,8 @@ function hookCmd({ rest, home, client }: Ctx): void {
 
 export const commands: Record<string, Command> = {
   'import-chats': importchatsCmd,
+  'import-docs': importdocsCmd,
+  feishu: feishuCmd,
   watch: watchCmd,
   internalize: internalizeCmd,
   sources: sourcesCmd,

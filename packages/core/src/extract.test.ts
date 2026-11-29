@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LlmNotConfiguredError, Vault, extract, importDrafts, parseImport, type ClientPolicy, type LlmCall } from './index.js';
+import { LlmNotConfiguredError, Vault, discoverRuleFiles, extract, importDrafts, parseImport, renderItem, type ClientPolicy, type LlmCall } from './index.js';
 import { servedFilter } from './compile.js';
-import { buildExtractionPrompt, heuristicParse, normalizeCandidates } from './extract.js';
+import { buildExtractionPrompt, heuristicParse, inferProficiency, normalizeCandidates } from './extract.js';
 
 let root: string;
 let vault: Vault;
@@ -243,5 +243,123 @@ describe('import', () => {
     expect(r.created).toHaveLength(1);
     expect(r.created[0]).toMatchObject({ basis: 'stated', status: 'active', source: 'import:chatgpt' });
     expect(r.created[0]!.evidence[0]!.ref).toMatch(/^import:chatgpt:/);
+  });
+
+  it('imports Mem0 JSON, Claude projects.json, Markdown rule files, and discovers rule files in a repo', async () => {
+    const mem0 = JSON.stringify([
+      { memory: 'Always use strict TypeScript and avoid any', categories: ['coding'] },
+      { memory: 'Prefer concise answers first, details later', facet: 'preference' },
+    ]);
+    const parsedMem0 = await parseImport('mem0', mem0, null);
+    expect(parsedMem0.parsedBy).toBe('heuristic');
+    expect(parsedMem0.drafts).toHaveLength(2);
+    expect(parsedMem0.drafts[0]!.facet).toBe('convention');
+    expect(parsedMem0.drafts[1]!.facet).toBe('preference');
+
+    const projectsJson = JSON.stringify([
+      { uuid: 'p1', name: 'zhiwo', prompt_template: 'Never commit .env secrets', docs: [{ filename: 'spec.md', content: 'Markdown is the source of truth' }] },
+    ]);
+    const parsedProj = await parseImport('claude', projectsJson, null);
+    expect(parsedProj.drafts).toHaveLength(2);
+
+    const mdcRule = [
+      '---',
+      'description: TypeScript rules',
+      'globs: **/*.ts',
+      '---',
+      '## Coding Conventions',
+      'Always use kebab-case filenames and snake_case SQL columns.',
+      '',
+      '## Communication Preference',
+      'I prefer direct bullet summaries.',
+    ].join('\n');
+    const ruleDrafts = heuristicParse(mdcRule, { source: 'rules', appliesTo: ['coding'] });
+    expect(ruleDrafts).toHaveLength(2);
+    expect(ruleDrafts[0]).toMatchObject({ facet: 'convention', appliesTo: ['coding'] });
+    expect(ruleDrafts[1]).toMatchObject({ facet: 'preference', appliesTo: ['coding'] });
+
+    const repoDir = join(root, 'sample-repo');
+    mkdirSync(join(repoDir, '.git'), { recursive: true });
+    mkdirSync(join(repoDir, '.cursor', 'rules'), { recursive: true });
+    writeFileSync(join(repoDir, 'CLAUDE.md'), '# Rules\n\nAlways run npm test before push.');
+    writeFileSync(join(repoDir, '.cursor', 'rules', 'ts.mdc'), 'Prefer readonly arrays.');
+    writeFileSync(join(repoDir, 'USER.md'), 'I work out of San Francisco.');
+    writeFileSync(join(repoDir, 'Memory.md'), '- Drinks pour-over coffee');
+
+    const found = discoverRuleFiles(repoDir);
+    expect(found.map((f) => f.name)).toEqual(['CLAUDE.md', 'ts.mdc', 'USER.md', 'Memory.md']);
+    expect(found.find((f) => f.name === 'CLAUDE.md')!.appliesTo).toEqual(['coding']);
+    expect(found.find((f) => f.name === 'USER.md')!.suggestedSpace).toBe('personal');
+  });
+
+  it('calibrates knowledge proficiency, injects known entities, auto-links entities, and refreshes journal views on extract()', async () => {
+    expect(inferProficiency('正在学 Rust 生命周期')).toBe('learning');
+    expect(inferProficiency('精通 TypeScript 类型体操')).toBe('expert');
+    expect(inferProficiency('之前了解过 GraphQL')).toBe('familiar');
+    expect(inferProficiency('喜欢简洁输出')).toBeUndefined();
+
+    const expertRec = vault.remember({
+      body: '熟悉 Node.js 事件循环底层机制',
+      facet: 'knowledge',
+      proficiency: 'expert',
+      space: 'personal',
+      source: 'user',
+    }).item;
+    expect(vault.get(expertRec.id)!.item.proficiency).toBe('expert');
+    expect(renderItem(expertRec)).toContain('熟练度：精通·免讲基础');
+
+    const cleared = vault.updateItem(expertRec.id, { proficiency: null });
+    expect(cleared.proficiency).toBeUndefined();
+
+    // Seed journal directory so extract() incrementally updates L1 journal views.
+    mkdirSync(join(root, 'journal'), { recursive: true });
+
+    const seen: { prompt?: string } = {};
+    const llm = llmReturning([
+      {
+        title: '正在学 Rust 所有权',
+        content: '正在系统学习 Rust 的所有权和生命周期',
+        facet: 'knowledge',
+        proficiency: 'learning',
+        kind: 'fact',
+        basis: 'stated',
+        entities: [{ name: 'Rust', kind: 'tool' }],
+        relation: 'new',
+        source_excerpt: '我最近刚开始学 Rust 所有权',
+      },
+      {
+        title: '和林涛做上线复盘',
+        content: '和林涛完成网关切流复盘并发现慢查询问题',
+        facet: 'people',
+        kind: 'episode',
+        basis: 'stated',
+        entities: [{ name: '林涛', kind: 'person' }],
+        eventDate: '2026-05-12',
+        relation: 'new',
+        source_excerpt: '今天和林涛做网关切流复盘',
+      },
+    ], seen);
+
+    const r = await extract(
+      vault,
+      '今天和林涛做网关切流复盘。我最近刚开始学 Rust 所有权，还不太熟练。',
+      { ...base, llm },
+    );
+
+    expect(seen.prompt).toContain('proficiency');
+    expect(r.created).toBe(2);
+    const createdItems = r.outcomes.map((o) => o.item!).filter(Boolean);
+    const kItem = createdItems.find((i) => i.facet === 'knowledge')!;
+    expect(kItem.proficiency).toBe('learning');
+    expect(renderItem(kItem)).toContain('熟练度：正在学·请讲清原理');
+
+    expect(r.createdEntities).toContain('林涛');
+    expect(r.linkedEntities).toBeGreaterThanOrEqual(1);
+    const pItem = vault.get(createdItems.find((i) => i.facet === 'people')!.id)!.item;
+    expect(pItem.tags.some((t) => t.startsWith('entity:'))).toBe(true);
+
+    const jFile = join(root, 'journal', '2026', '05', '12.md');
+    expect(existsSync(jFile)).toBe(true);
+    expect(readFileSync(jFile, 'utf8')).toContain('林涛完成网关切流复盘');
   });
 });

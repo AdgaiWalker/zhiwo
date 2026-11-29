@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
-  BASES, FACETS, KINDS, SELF_FACETS, SkillStore, EntityStore, VISIBILITIES,
-  acceptVoiceSamples, analyzeVoice, compileSessionOrPack, consolidateEntities, defaultSpaceFor,
-  embedderFromEnv, entityPage, parseAsOf, readProposedNow, readReceipts, recall, recallAsOf,
-  resolveProject, statePath, suggestEntities, timeline, writeEntityPage, writeVoiceCard,
-  type Basis, type EntityKind, type Facet, type Item, type Kind, type Status, type Visibility,
+  BASES, FACETS, KINDS, PROFICIENCIES, SELF_FACETS, SkillStore, EntityStore, VISIBILITIES,
+  acceptVoiceSamples, analyzeVoice, compileJournalDay, compileSessionOrPack, consolidateEntities, defaultSpaceFor,
+  embedderFromEnv, entityPage, listJournalDays, listVoiceContexts, parseAsOf, readProposedNow, readReceipts, recall, recallAsOf,
+  resolveProject, statePath, suggestEntities, timeline, writeEntityPage, writeJournalViews, writeVoiceCard, writeVoicePage,
+  type Basis, type EntityKind, type Facet, type Item, type Kind, type Proficiency, type Status, type Visibility,
   type VoiceSample,
 } from '@zhiwo/core';
 import { readRawDoc, withVault } from './context.js';
@@ -131,6 +131,7 @@ export async function createMemory(
     visibility?: Visibility;
     tags?: string[];
     appliesTo?: string[];
+    proficiency?: Proficiency;
     supersedes?: string;
     cwd?: string;
   },
@@ -147,6 +148,7 @@ export async function createMemory(
       visibility: input.visibility ?? 'agents',
       tags: input.tags,
       appliesTo: input.appliesTo,
+      proficiency: input.proficiency,
       supersedes: input.supersedes,
       source: 'user',
       scan: false,
@@ -158,7 +160,7 @@ export async function createMemory(
 export async function updateMemory(
   hooks: AppRuntimeHooks,
   id: string,
-  patch: { body?: string; title?: string; visibility?: Visibility; facet?: Facet; tags?: string[]; appliesTo?: string[] },
+  patch: { body?: string; title?: string; visibility?: Visibility; facet?: Facet; tags?: string[]; appliesTo?: string[]; proficiency?: Proficiency | null },
 ) {
   return withVault(hooks, (vault) => vault.updateItem(id, patch));
 }
@@ -184,7 +186,7 @@ export async function forgetMemory(hooks: AppRuntimeHooks, opts: { id: string; h
   return withVault(hooks, (vault) => vault.forget(opts.id, { hard: opts.hard }));
 }
 
-export async function getPortrait(hooks: AppRuntimeHooks, opts: { context?: string; client?: string } = {}) {
+export async function getPortrait(hooks: AppRuntimeHooks, opts: { context?: string; client?: string; voiceContext?: string } = {}) {
   return withVault(hooks, async (vault) => {
     const policy = vault.policy(opts.client ?? 'cli');
     const preview = compileSessionOrPack(vault, policy, { context: opts.context, receipt: false });
@@ -199,7 +201,8 @@ export async function getPortrait(hooks: AppRuntimeHooks, opts: { context?: stri
     }
 
     const cfg = vault.config();
-    const voice = analyzeVoice(vault);
+    const voiceContexts = listVoiceContexts(vault);
+    const voice = analyzeVoice(vault, { context: opts.voiceContext });
     const entities = new EntityStore(vault).list();
     const entitySuggestions = (await suggestEntities(vault, { llm: null })).slice(0, 20);
     const skills = new SkillStore(vault).list('all');
@@ -211,16 +214,19 @@ export async function getPortrait(hooks: AppRuntimeHooks, opts: { context?: stri
       pins: cfg.contextPacks?.pins ?? {},
       contextPacksEnabled: Boolean(cfg.contextPacks?.enabled),
       voice: {
+        context: voice.context,
         messages: voice.messages,
         conversations: voice.conversations,
         text: voice.text,
         samples: voice.samples,
       },
+      voiceContexts,
       entities,
       entitySuggestions,
       skills,
       facets: FACETS,
       selfFacets: SELF_FACETS,
+      proficiencies: PROFICIENCIES,
       visibilities: VISIBILITIES,
       bases: BASES,
       kinds: KINDS,
@@ -268,17 +274,43 @@ export async function runConsolidateEntities(hooks: AppRuntimeHooks, opts: { nam
   return withVault(hooks, async (vault) => consolidateEntities(vault, { entity: opts.name, force: opts.force }));
 }
 
-export async function generateVoiceCard(hooks: AppRuntimeHooks) {
+export async function generateVoiceCard(hooks: AppRuntimeHooks, opts: { context?: string } = {}) {
   return withVault(hooks, (vault) => {
-    const card = analyzeVoice(vault);
-    if (!card.messages) return { card, item: null };
+    const card = analyzeVoice(vault, { context: opts.context });
+    if (!card.messages) return { card, item: null, pagePath: null };
     const item = writeVoiceCard(vault, card);
-    return { card: { messages: card.messages, conversations: card.conversations, text: card.text, samples: card.samples }, item };
+    const pagePath = writeVoicePage(vault, card);
+    return {
+      card: { context: card.context, messages: card.messages, conversations: card.conversations, text: card.text, samples: card.samples },
+      item,
+      pagePath,
+    };
   });
 }
 
-export async function acceptVoiceCardSamples(hooks: AppRuntimeHooks, samples: VoiceSample[]) {
-  return withVault(hooks, (vault) => acceptVoiceSamples(vault, samples));
+export async function acceptVoiceCardSamples(
+  hooks: AppRuntimeHooks,
+  input: VoiceSample[] | { samples: VoiceSample[]; context?: string },
+) {
+  const samples = Array.isArray(input) ? input : input.samples;
+  const context = Array.isArray(input) ? undefined : input.context;
+  return withVault(hooks, (vault) => acceptVoiceSamples(vault, samples, undefined, { context }));
+}
+
+export async function getJournalOverview(hooks: AppRuntimeHooks, opts: { date?: string; space?: string; days?: number } = {}) {
+  return withVault(hooks, (vault) => {
+    const policy = vault.policy('cli');
+    const lookback = opts.days ?? 30;
+    const since = new Date(Date.now() - lookback * 86_400_000).toISOString().slice(0, 10);
+    const days = listJournalDays(vault, policy, { space: opts.space, since, limit: 60 });
+    const selectedDate = opts.date ?? days[0]?.date;
+    const active = selectedDate ? compileJournalDay(vault, policy, selectedDate, { space: opts.space, receipt: false }) : null;
+    return { days, selectedDate, active };
+  });
+}
+
+export async function exportJournalFiles(hooks: AppRuntimeHooks, opts: { date?: string; space?: string } = {}) {
+  return withVault(hooks, (vault) => writeJournalViews(vault, { date: opts.date, space: opts.space }));
 }
 
 export async function saveUserSkill(hooks: AppRuntimeHooks, markdown: string) {

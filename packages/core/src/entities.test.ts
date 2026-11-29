@@ -1,10 +1,10 @@
 /// <reference types="vitest" />
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EntityStore, Vault, entityPage, suggestEntities, writeEntityPage, type LlmCall } from './index.js';
-import { entityNeighbours, mentions } from './entities.js';
+import { entityNeighbours, linkExtractedEntities, mentions } from './entities.js';
 
 let root: string;
 let vault: Vault;
@@ -78,5 +78,59 @@ describe('entities', () => {
     new EntityStore(vault).save({ name: 'Fastify', kind: 'tool', aliases: ['fastify-fw'] });
     vault.remember({ body: '用 Fastify 做后端 API', facet: 'decision', space: 'personal', source: 'user' });
     expect(entityNeighbours(vault, 'fastify-fw 的路由怎么配', { statuses: ['active'] }).map((h) => h.item.body)).toContain('用 Fastify 做后端 API');
+  });
+
+  it('auto-links stated people and recurring mentions during extraction, refreshes pages, and renders proficiency badges', () => {
+    const store = new EntityStore(vault);
+    const fastify = store.save({ name: 'Fastify', kind: 'tool' });
+    writeEntityPage(vault, fastify, '# Fastify\n\n（stale）');
+
+    const personRec = vault.remember({
+      body: '同事周宁负责核心网关稳定性',
+      facet: 'people',
+      basis: 'stated',
+      space: 'personal',
+      source: 'user',
+    }).item;
+    const zig1 = vault.remember({
+      body: '刚开始学 Zig 内存分配器',
+      facet: 'knowledge',
+      proficiency: 'learning',
+      basis: 'stated',
+      space: 'personal',
+      source: 'user',
+    }).item;
+    const zig2 = vault.remember({
+      body: '用 Zig 编写了第二个性能测试工具，并且已精通 Fastify 插件系统',
+      facet: 'knowledge',
+      proficiency: 'expert',
+      basis: 'stated',
+      space: 'personal',
+      source: 'user',
+    }).item;
+
+    const linked = linkExtractedEntities(vault, [
+      { item: personRec, entities: [{ name: '周宁', kind: 'person' }] },
+      { item: zig1, entities: [{ name: 'Zig', kind: 'tool' }] },
+      { item: zig2, entities: [{ name: 'Zig', kind: 'tool' }, { name: 'Fastify', kind: 'tool' }] },
+    ]);
+
+    expect(linked.createdEntities.map((e) => e.name)).toEqual(expect.arrayContaining(['周宁', 'Zig']));
+    expect(linked.refreshedPages).toContain(fastify.slug);
+    expect(existsSync(join(root, 'entities', `${store.find('周宁')!.slug}.md`))).toBe(true);
+    expect(existsSync(join(root, 'entities', `${store.find('Zig')!.slug}.md`))).toBe(true);
+
+    const updatedPerson = vault.get(personRec.id)!.item;
+    expect(updatedPerson.tags).toContain(`entity:${store.find('周宁')!.slug}`);
+    const updatedZig2 = vault.get(zig2.id)!.item;
+    expect(updatedZig2.tags).toEqual(expect.arrayContaining([`entity:${store.find('Zig')!.slug}`, `entity:${fastify.slug}`]));
+
+    const refreshedFastify = readFileSync(join(root, 'pages', `${fastify.slug}.md`), 'utf8');
+    expect(refreshedFastify).toContain('〔精通〕');
+    expect(refreshedFastify).toContain('Fastify 插件系统');
+
+    const zigPage = entityPage(vault, all, store.find('Zig')!, { receipt: false });
+    expect(zigPage.text).toContain('〔正在学〕');
+    expect(zigPage.text).toContain('〔精通〕');
   });
 });

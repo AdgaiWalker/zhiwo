@@ -31,7 +31,7 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | W1 | **钩子**：工具在对话结束 / 压缩前调用我们，带上会话文件路径 | 原文 | 全自动 | Claude Code、Codex；Cursor 只能做到提醒 |
 | W1b | **原生插件**：运行在 agent 进程里的插件，能直接看到每一轮对话，也能往系统提示里加内容 | 原文 | 全自动 | 有插件体系的 agent 框架：DeepSeek Harness；OpenClaw 等开源 agent |
 | W2 | **本地会话文件回填**：扫描工具留在磁盘上的历史会话（如 `~/.claude/projects/`、`~/.codex/sessions/`） | 原文 | 一条命令，可定期跑 | 所有把会话存在本地的工具；能把装 Zhiwo 之前的历史也补进来 |
-| W3 | **官方数据导出**：各家「导出我的数据」得到的压缩包 | 原文 | 手动导出，一条命令导入 | ChatGPT、Claude、Grok、Gemini 等网页端的全部历史 |
+| W3 | **官方数据导出与第三方知识库**：各家「导出我的数据」压缩包及文档/笔记（`zhiwo import-chats` / `zhiwo import-docs` / `zhiwo feishu`） | 原文（团队参考标为 `reported`） | 手动导出或开放平台增量同步，`watch` 自动导入 | ChatGPT、Claude、Grok、Gemini、DeepSeek、Twitter/X、微信、飞书文档与妙记、Notion、Obsidian |
 | W4 | **浏览器扩展**：在你自己的浏览器里读对话页面，实时发给本机的 Zhiwo；也能在输入框旁注入上下文 | 原文 | 装好后全自动 | 任何网页端，包括不支持 connector 的 |
 | W5 | **日志代理**：一个 OpenAI 兼容的本地代理，放在客户端和模型之间，转发的同时记录对话 | 原文 | 改一次接口地址后全自动 | 任何能自定义接口地址的客户端和自建 bot |
 | W6 | **MCP 写入工具**：`remember`、`extract_memories`，再加一个 `checkpoint`（模型提交本次对话的要点和它记得的原话） | 转述 | 靠模型主动调用，不稳定 | 所有支持 MCP 的客户端 |
@@ -131,7 +131,8 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 
 2026-11-28 又补：DeepSeek Harness 原生插件、Meta Muse 导出的按结构导入（`--from muse`，Memory.md 作为记忆导入）、日志代理 `zhiwo proxy`（给能改接口地址的客户端拿原文）。
 
-2026-11-28 已补：Gemini CLI 钩子采集、工具标注和 `offline_access`、Gemini Takeout 导入、导出文件夹自动导入（`zhiwo watch`）、技能模板里的每日 `checkpoint`。剩下 Meta Muse 导出（要先拿到真实导出包看格式）和 DeepSeek Harness 原生插件。
+2026-11-28 已补：Gemini CLI 钩子采集、工具标注和 `offline_access`、Gemini Takeout 导入、导出文件夹自动导入（`zhiwo watch` 与桌面端下载目录监听）、技能模板里的每日 `checkpoint`。
+2026-11-29 已补：DeepSeek（`chat_history.json`）、Grok、Markdown 对话、Twitter/X（`tweets.js`）、微信（默认 `local-only`）、飞书（本地 Docx/妙记与开放平台 Wiki/云盘/文档增量同步）、Notion（嵌套 ZIP/去 UUID）、Obsidian Vault 与 Mem0/AI 规则文件导入。剩下各平台真实导出包样本与真实企业飞书接口实测。
 
 | 项 | 说明 |
 | --- | --- |

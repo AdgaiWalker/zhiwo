@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { compileSession, pinnedHits, readContextDoc, readGlossary, servedFilter, type CompileOptions, type Compiled } from './compile.js';
 import { type ContextPackConfig } from './config.js';
 import { DATA_NOTICE, deliver, estimateTokens, refusal, renderItem } from './delivery.js';
-import type { LlmCall } from './extract.js';
 import { atomicWrite } from './fsutil.js';
 import type { Hit } from './index-db.js';
 import { statePath } from './layout.js';
@@ -14,7 +13,7 @@ import { sanitizeQuery } from './lib/querySanitizer.js';
 import { confidence } from './lifecycle.js';
 import { resolveProject } from './project.js';
 import { hybridRecall } from './semantic.js';
-import { SELF_FACETS, SERVABLE, type ClientPolicy, type Item } from './types.js';
+import { SELF_FACETS, SERVABLE, type ClientPolicy, type Item, type LlmCall } from './types.js';
 import type { Vault } from './vault.js';
 
 /**

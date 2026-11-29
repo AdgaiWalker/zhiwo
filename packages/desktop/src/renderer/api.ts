@@ -23,6 +23,12 @@ export const VISIBILITY_LABELS: Record<string, string> = {
   public: '可公开 (public)',
 };
 
+export const PROFICIENCY_LABELS: Record<string, string> = {
+  expert: '精通（免讲基础）',
+  familiar: '了解',
+  learning: '正在学（请讲清原理）',
+};
+
 export function fmtTime(iso?: string): string {
   if (!iso) return '';
   return iso.slice(0, 16).replace('T', ' ');

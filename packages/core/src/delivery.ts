@@ -95,6 +95,11 @@ export function canServe(policy: ClientPolicy, item: Item): boolean {
 }
 
 const BASIS_MARK: Record<string, string> = { observed: '观察到', inferred: '推断' };
+const PROFICIENCY_MARK: Record<string, string> = {
+  expert: '熟练度：精通·免讲基础',
+  familiar: '熟练度：了解',
+  learning: '熟练度：正在学·请讲清原理',
+};
 
 /** One record as the model sees it. Markers keep weaker claims from reading as settled fact. */
 export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}): string {
@@ -103,6 +108,7 @@ export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}):
   const text = body === item.title ? item.title : `${item.title}：${body.length > max ? `${body.slice(0, max)}…` : body}`;
   const marks = [
     BASIS_MARK[item.basis] && !item.confirmedAt ? BASIS_MARK[item.basis] : '',
+    item.proficiency ? (PROFICIENCY_MARK[item.proficiency] ?? '') : '',
     item.heldFor ? `待你放行：${item.heldFor}` : item.status === 'hypothesis' ? '未确认' : '',
     opts.now && standing(item, opts.now) === 'fading' ? '久未佐证' : '',
     item.status === 'superseded' ? `已被替代${item.validTo ? `（${item.validTo.slice(0, 10)} 起）` : ''}` : '',

@@ -372,4 +372,73 @@ describe('entity consolidation & local-only planning (C3 / F8)', () => {
     const allowed = planInternalize(vault, { localLlm: true });
     expect(allowed.selected.map((s) => s.source)).toEqual(['chatgpt:priv-chat']);
   });
+
+  it('scores team docs and unattributed meeting minutes instead of dropping them at score 0', async () => {
+    vault.sources.ingest({
+      id: 'feishu-team-spec',
+      client: 'feishu',
+      channel: 'import',
+      kind: 'doc',
+      fidelity: 'reported',
+      occurredAt: '2025-05-01T00:00:00Z',
+      space: 'work',
+      ended: true,
+      extract: false,
+    }, [{ role: 'pasted', text: '# 研发规范\n\n我们决定所有对外接口必须经过鉴权中间件，严禁在控制器里直连数据库。' }]);
+
+    vault.sources.ingest({
+      id: 'weekly-minutes',
+      client: 'feishu',
+      channel: 'import',
+      kind: 'chat',
+      fidelity: 'reported',
+      occurredAt: '2025-05-02T00:00:00Z',
+      space: 'work',
+      ended: true,
+      extract: false,
+    }, [{ role: 'pasted', text: '参会人讨论后决议：本周五前完成网关切换，下周行动项由基础设施组负责人跟进。' }]);
+
+    const docSrc = vault.sources.get('feishu', 'feishu-team-spec')!;
+    const minSrc = vault.sources.get('feishu', 'weekly-minutes')!;
+    const docTriage = triageSource(docSrc);
+    const minTriage = triageSource(minSrc);
+    expect(docTriage.score).toBeGreaterThanOrEqual(1.2);
+    expect(docTriage.tier).toBe('work');
+    expect(minTriage.score).toBeGreaterThanOrEqual(1.2);
+    expect(minTriage.tier).toBe('work');
+
+    const plan = planInternalize(vault);
+    expect(plan.selected.map((s) => s.source)).toEqual(expect.arrayContaining(['feishu:feishu-team-spec', 'feishu:weekly-minutes']));
+    expect(plan.skipped).toHaveLength(0);
+
+    const llm: LlmCall = async (prompt) => {
+      if (prompt.includes('TRAITS')) return { traits: [] };
+      const convBody = prompt.split('BEGIN CONVERSATION')[1] ?? prompt;
+      if (convBody.includes('鉴权中间件')) {
+        return {
+          memories: [{
+            content: '对外接口必须经过鉴权中间件',
+            facet: 'convention',
+            basis: 'stated',
+            relation: 'new',
+            source_excerpt: '所有对外接口必须经过鉴权中间件',
+          }],
+        };
+      }
+      return {
+        memories: [{
+          content: '本周五前完成网关切换',
+          facet: 'decision',
+          basis: 'stated',
+          relation: 'new',
+          source_excerpt: '本周五前完成网关切换',
+        }],
+      };
+    };
+
+    const res = await internalize(vault, { llm });
+    expect(res.plan!.selected).toHaveLength(2);
+    expect(res.extraction?.windows).toBe(2);
+    expect(res.extraction?.created).toBe(2);
+  });
 });

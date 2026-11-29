@@ -1,7 +1,12 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { servedFilter, type Compiled } from './compile.js';
 import { DATA_NOTICE, byConfidence, deliver, policyCovers, renderItem } from './delivery.js';
+import { atomicWrite } from './fsutil.js';
 import { evidenceRef } from './pipeline.js';
-import { PROCESSABLE, type ClientPolicy, type Facet, type Item } from './types.js';
+import type { SourceEnvelope } from './sources.js';
+import { LOCAL_TOOLS } from './tools.js';
+import { PROCESSABLE, isValidContext, type ClientPolicy, type Facet, type Item } from './types.js';
 import type { Vault } from './vault.js';
 
 /**
@@ -17,7 +22,15 @@ import type { Vault } from './vault.js';
 
 export interface VoiceSample { text: string; source: string; at?: string }
 
+export interface VoiceContextStat {
+  context: string;
+  messages: number;
+  conversations: number;
+}
+
 export interface VoiceCard {
+  /** Context scope (`writing/twitter`, `coding`, `chat/wechat`, …), undefined = all contexts. */
+  context?: string;
   messages: number;
   conversations: number;
   /** Median characters per message. */
@@ -58,15 +71,44 @@ const median = (xs: number[]) => {
 };
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
 
-/** Measure the user's own messages across verbatim sources. */
-export function analyzeVoice(vault: Vault, opts: { clients?: string[]; maxMessages?: number } = {}): VoiceCard {
-  const msgs: { text: string; source: string; at?: string }[] = [];
+/** Infer a normalized writing/speaking context path for one verbatim source. */
+export function inferVoiceContext(env: Pick<SourceEnvelope, 'client' | 'id' | 'kind' | 'space'>): string {
+  if (env.client === 'twitter') return 'writing/twitter';
+  if (env.client === 'wechat') return 'chat/wechat';
+  if (env.client === 'feishu' || env.client === 'notion' || env.client === 'obsidian') {
+    return /minutes|妙记|\.srt/i.test(env.id) ? 'work/meeting' : 'writing/doc';
+  }
+  if (((LOCAL_TOOLS as readonly string[]).includes(env.client) && env.client !== 'claude-desktop')
+    || env.space.startsWith('projects/')) {
+    return 'coding';
+  }
+  return env.space === 'work' ? 'work' : 'chat';
+}
+
+interface CollectedVoiceData {
+  msgs: { text: string; source: string; at?: string; context: string }[];
+  refs: Map<string, string>;
+}
+
+const matchesContextScope = (sourceContext: string, requested?: string): boolean => (
+  !requested || sourceContext === requested || sourceContext.startsWith(`${requested}/`)
+);
+
+function collectVoiceMessages(
+  vault: Vault,
+  opts: { clients?: string[]; context?: string; maxMessages?: number } = {},
+): CollectedVoiceData {
+  const ctx = opts.context?.trim().toLowerCase() || undefined;
+  if (ctx && !isValidContext(ctx)) throw new Error(`invalid voice context: ${ctx}`);
+  const msgs: CollectedVoiceData['msgs'] = [];
   const refs = new Map<string, string>();
   const maxMsgs = opts.maxMessages ?? 20_000;
   for (const env of vault.sources.list()) {
     if (msgs.length >= maxMsgs) break;
     if (!PROCESSABLE.has(env.visibility) || env.fidelity !== 'verbatim') continue; // a model's summary is not the user's voice
     if (opts.clients?.length && !opts.clients.includes(env.client)) continue;
+    const sourceCtx = inferVoiceContext(env);
+    if (!matchesContextScope(sourceCtx, ctx)) continue;
     const userBrought = env.channel === 'import' || env.channel === 'backfill' || env.channel === 'manual';
     if (!userBrought && !opts.clients?.includes(env.client) && vault.policy(env.client).trust !== 'trusted') continue;
     const s = vault.sources.get(env.client, env.id);
@@ -78,12 +120,34 @@ export function analyzeVoice(vault: Vault, opts: { clients?: string[]; maxMessag
       if (!text || text.length > 2000) continue;
       const lines = text.split('\n');
       if (lines.filter((l) => CODEISH.test(l)).length > lines.length / 2) continue; // mostly code
-      msgs.push({ text, source: ref, at: t.at });
+      msgs.push({ text, source: ref, at: t.at, context: sourceCtx });
       const at = t.at ?? s.updatedAt;
       if (!refs.has(ref) || refs.get(ref)! < at) refs.set(ref, at);
       if (msgs.length >= maxMsgs) break;
     }
   }
+  return { msgs, refs };
+}
+
+/** List distinct speaking/writing contexts discovered in verbatim sources. */
+export function listVoiceContexts(vault: Vault): VoiceContextStat[] {
+  const { msgs } = collectVoiceMessages(vault);
+  const counts = new Map<string, { messages: number; refs: Set<string> }>();
+  for (const m of msgs) {
+    const entry = counts.get(m.context) ?? { messages: 0, refs: new Set<string>() };
+    entry.messages += 1;
+    entry.refs.add(m.source);
+    counts.set(m.context, entry);
+  }
+  return [...counts.entries()]
+    .map(([context, v]) => ({ context, messages: v.messages, conversations: v.refs.size }))
+    .sort((a, b) => b.messages - a.messages || a.context.localeCompare(b.context));
+}
+
+/** Measure the user's own messages across verbatim sources (optionally scoped by `context`). */
+export function analyzeVoice(vault: Vault, opts: { clients?: string[]; context?: string; maxMessages?: number } = {}): VoiceCard {
+  const ctx = opts.context?.trim().toLowerCase() || undefined;
+  const { msgs, refs } = collectVoiceMessages(vault, { ...opts, context: ctx });
   const n = msgs.length;
   let chinese = 0; let latin = 0; let mixed = 0; let fw = 0; let hw = 0; let q = 0; let ex = 0; let emoji = 0; let polite = 0;
   const particle = new Map<string, number>();
@@ -138,6 +202,7 @@ export function analyzeVoice(vault: Vault, opts: { clients?: string[]; maxMessag
     .sort((a, b) => phraseConvs.get(b)!.size - phraseConvs.get(a)!.size || phraseMsgs.get(b)! - phraseMsgs.get(a)! || b.length - a.length)
     .slice(0, 8);
   const card: VoiceCard = {
+    ...(ctx ? { context: ctx } : {}),
     messages: n, conversations: convs,
     medianLength: median(msgs.map((m) => m.text.length)),
     script: { chinese: pct(chinese, n), latin: pct(latin, n), mixed: pct(mixed, n) },
@@ -169,7 +234,8 @@ function describe(c: VoiceCard): string {
   if (c.politeness <= 5) parts.push('很少客套，直接说要什么'); else if (c.politeness >= 30) parts.push('常带「请」「谢谢」之类的客气话');
   if (c.openers.length) parts.push(`开头常是「${c.openers.slice(0, 3).join('」「')}」`);
   if (c.phrases.length) parts.push(`常用说法：${c.phrases.slice(0, 6).map((p) => `「${p}」`).join('')}`);
-  return `用户的语言风格（统计自 ${c.conversations} 段对话里用户自己写的 ${c.messages} 条消息）：${parts.join('；')}。`;
+  const scope = c.context ? `〔场合：${c.context}〕` : '';
+  return `用户的语言风格${scope}（统计自 ${c.conversations} 段对话里用户自己写的 ${c.messages} 条消息）：${parts.join('；')}。`;
 }
 
 /**
@@ -202,34 +268,84 @@ function voiceCards(vault: Vault): Item[] {
     .map((h) => h.item).filter((i) => i.tags.includes(CARD_TAG));
 }
 
+const cardScope = (item: Item): string => item.appliesTo[0] ?? '';
+
 /**
  * Write the card as a record: an observed trait whose evidence is the
- * conversations measured. A previous card becomes its past version.
+ * conversations measured. Only a previous card with the SAME context scope
+ * becomes its past version (so per-context cards coexist independently).
  */
 export function writeVoiceCard(vault: Vault, card: VoiceCard, now = new Date()): Item {
-  const same = voiceCards(vault).find((c) => c.body === card.text);
+  const scope = card.context?.trim().toLowerCase() ?? '';
+  if (scope && !isValidContext(scope)) throw new Error(`invalid voice context: ${scope}`);
+  const scopedCards = voiceCards(vault).filter((c) => cardScope(c) === scope);
+  const same = scopedCards.find((c) => c.body === card.text);
   if (same) return same;
   const latest = [...card.refs.values()].sort().at(-1);
   const r = vault.remember({
-    body: card.text, title: '语言风格卡', facet: 'voice', kind: 'trait', basis: 'observed', space: 'personal',
-    source: 'voice', tags: [CARD_TAG],
+    body: card.text,
+    title: scope ? `语言风格卡（${scope}）` : '语言风格卡',
+    facet: 'voice',
+    kind: 'trait',
+    basis: 'observed',
+    space: 'personal',
+    source: 'voice',
+    ...(scope ? { appliesTo: [scope] } : {}),
+    tags: scope ? [CARD_TAG, `context:${scope}`] : [CARD_TAG],
     evidence: [...card.refs].map(([ref, at]) => ({ ref, at })),
     observedAt: latest,
   }, now);
-  // Only a card that stands replaces the others; a hypothesis waits in the inbox beside the card in force.
-  // Earlier proposals are always retired: there is one pending card at most.
-  for (const c of voiceCards(vault)) {
+  // Only a card that stands replaces the others in the same scope; a hypothesis waits in the inbox beside the card in force.
+  // Earlier proposals are always retired: there is one pending card at most per scope.
+  for (const c of scopedCards) {
     if (c.id === r.item.id) continue;
     if (c.status === 'hypothesis' || r.item.status === 'active') vault.markReplaced(c.id, r.item.id, now);
   }
   return r.item;
 }
 
+/** Write a derived Markdown view under `pages/voice/<context>.md` for browsing/inspection. */
+export function writeVoicePage(vault: Vault, card: VoiceCard): string {
+  const slug = card.context ? card.context.replace(/[^a-z0-9-]+/g, '-') : 'general';
+  const dir = join(vault.root, 'pages', 'voice');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${slug}.md`);
+  const title = card.context ? `语言风格 · ${card.context}` : '语言风格 · 通用';
+  const sampleLines = card.samples.length
+    ? ['## 代表性原句样本', '', ...card.samples.map((s) => `- ${s.text} (${s.source})`)].join('\n')
+    : '';
+  const md = [
+    `<!-- 由 zhiwo voice --write 生成的派生视图，会被覆盖；真值在 spaces/ 下记录中 -->`,
+    `# ${title}`,
+    '',
+    card.text,
+    ...(sampleLines ? ['', sampleLines] : []),
+    '',
+  ].join('\n');
+  atomicWrite(file, md);
+  return file;
+}
+
 /** The user chose these sentences: they are the user's words, shown to AIs as examples of the voice. */
-export function acceptVoiceSamples(vault: Vault, samples: VoiceSample[], now = new Date()): Item[] {
+export function acceptVoiceSamples(
+  vault: Vault,
+  samples: VoiceSample[],
+  now = new Date(),
+  opts: { context?: string } = {},
+): Item[] {
+  const ctx = opts.context?.trim().toLowerCase() || undefined;
+  if (ctx && !isValidContext(ctx)) throw new Error(`invalid voice context: ${ctx}`);
   return samples.map((s) => vault.remember({
-    body: `原句样本：「${s.text}」`, title: '原句样本', facet: 'voice', kind: 'episode', basis: 'stated', space: 'personal',
-    source: 'user', tags: [SAMPLE_TAG], evidence: [{ ref: s.source, quote: s.text, at: s.at }],
+    body: `原句样本：「${s.text}」`,
+    title: ctx ? `原句样本（${ctx}）` : '原句样本',
+    facet: 'voice',
+    kind: 'episode',
+    basis: 'stated',
+    space: 'personal',
+    source: 'user',
+    ...(ctx ? { appliesTo: [ctx] } : {}),
+    tags: [SAMPLE_TAG],
+    evidence: [{ ref: s.source, quote: s.text, at: s.at }],
   }, now).item);
 }
 
@@ -247,11 +363,16 @@ export function compileWriteLikeMe(
     policy.can?.read === false ? []
       : vault.list(servedFilter(policy, { spaces: ['personal', 'work'], facets: [facet], limit: 200 }))
   );
+  const byContextThenConfidence = (a: Parameters<ReturnType<typeof byConfidence>>[0], b: Parameters<ReturnType<typeof byConfidence>>[1]) => {
+    const aScoped = opts.context && a.item.appliesTo.length > 0 ? 1 : 0;
+    const bScoped = opts.context && b.item.appliesTo.length > 0 ? 1 : 0;
+    return (bScoped - aScoped) || byConfidence(now)(a, b);
+  };
   const voiceHits = allowed('voice');
-  const card = voiceHits.filter((h) => h.item.tags.includes(CARD_TAG)).sort(byConfidence(now));
-  const samples = voiceHits.filter((h) => h.item.tags.includes(SAMPLE_TAG)).sort(byConfidence(now));
-  const otherVoice = voiceHits.filter((h) => !h.item.tags.includes(CARD_TAG) && !h.item.tags.includes(SAMPLE_TAG)).sort(byConfidence(now));
-  const prefs = allowed('preference').sort(byConfidence(now)).slice(0, 10);
+  const card = voiceHits.filter((h) => h.item.tags.includes(CARD_TAG)).sort(byContextThenConfidence);
+  const samples = voiceHits.filter((h) => h.item.tags.includes(SAMPLE_TAG)).sort(byContextThenConfidence);
+  const otherVoice = voiceHits.filter((h) => !h.item.tags.includes(CARD_TAG) && !h.item.tags.includes(SAMPLE_TAG)).sort(byContextThenConfidence);
+  const prefs = allowed('preference').sort(byContextThenConfidence).slice(0, 10);
   const d = deliver(vault, policy, [...card, ...otherVoice, ...prefs, ...samples], {
     tool: 'write_like_me',
     query: opts.topic?.trim() || undefined,

@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Vault, findExports, pipelineStatus, planChatImport, readAgentDocs, processSources, runChatImport, type LlmCall } from './index.js';
-import { parseChatGPT, parseClaudeExport, parseGeminiActivity, parseGenericChats, readExport } from './exports.js';
+import { Vault, findExports, importAgentDocsInVault, pipelineStatus, planChatImport, readAgentDocs, processSources, runChatImport, type LlmCall } from './index.js';
+import {
+  parseChatGPT, parseClaudeExport, parseDeepSeekExport, parseGeminiActivity, parseGenericChats,
+  parseGrokExport, parseMarkdownChat, parseTwitterArchive, parseWeChatExport, readExport,
+} from './exports.js';
 import { jsonArrayElements, listZip, openZipEntry } from './zip.js';
 
 let root: string;
@@ -286,5 +289,105 @@ describe('non-speakers in generic exports', () => {
     const found = findExports(dl, { now: Date.now() + 60_000 });
     expect(found).toHaveLength(1);
     expect(found[0]!.kinds).toContain('conversations');
+  });
+});
+
+describe('DeepSeek, Grok, Markdown, Twitter & WeChat exports', () => {
+  it('parses DeepSeek mapping tree while stripping THINK fragments', () => {
+    const conv = parseDeepSeekExport({
+      id: 'ds-1',
+      title: 'TS 类型探讨',
+      inserted_at: '2026-11-28T08:00:00Z',
+      mapping: {
+        root: { id: 'root', children: ['n1'] },
+        n1: {
+          id: 'n1',
+          parent: 'root',
+          children: ['n2'],
+          message: { inserted_at: '2026-11-28T08:00:01Z', fragments: [{ type: 'REQUEST', content: '我喜欢严格的类型检查' }] },
+        },
+        n2: {
+          id: 'n2',
+          parent: 'n1',
+          children: [],
+          message: {
+            inserted_at: '2026-11-28T08:00:05Z',
+            fragments: [
+              { type: 'THINK', content: '先思考用户意图…' },
+              { type: 'RESPONSE', content: '可以开启 strictNullChecks。' },
+            ],
+          },
+        },
+      },
+    });
+    expect(conv).not.toBeNull();
+    expect(conv!.format).toBe('deepseek');
+    expect(conv!.turns).toHaveLength(2);
+    expect(conv!.turns[0]!.text).toBe('我喜欢严格的类型检查');
+    expect(conv!.turns[1]!.text).toBe('可以开启 strictNullChecks。');
+    expect(conv!.turns.map((t) => t.text).join('\n')).not.toContain('思考用户意图');
+  });
+
+  it('parses Grok backend JSON and Markdown chats', () => {
+    const grok = parseGrokExport({
+      conversation: { id: 'grok-1', title: 'Rust 学习', create_time: '2026-11-28T09:00:00Z' },
+      responses: [
+        { response: { sender: 'human', message: '用中文解释所有权', create_time: '2026-11-28T09:00:01Z' } },
+        { response: { sender: 'grok', message: '每个值都有唯一所有者。', create_time: '2026-11-28T09:00:02Z' } },
+      ],
+    });
+    expect(grok?.format).toBe('grok');
+    expect(grok?.turns.map((t) => [t.role, t.text])).toEqual([
+      ['user', '用中文解释所有权'],
+      ['assistant', '每个值都有唯一所有者。'],
+    ]);
+
+    const mdChat = parseMarkdownChat('---\ntitle: API 设计\n---\n## User\nREST 还是 GraphQL?\n\n## ChatGPT\n内部管理端优先 REST。');
+    expect(mdChat).not.toBeNull();
+    expect(mdChat!.format).toBe('markdown-chat');
+    expect(mdChat!.title).toBe('API 设计');
+    expect(mdChat!.turns).toHaveLength(2);
+  });
+
+  it('parses Twitter/X tweets.js by month and skips pure retweets', () => {
+    const raw = `window.YTD.tweets.part0 = ${JSON.stringify([
+      { tweet: { id_str: '1', created_at: 'Sat Nov 01 10:00:00 +0000 2026', full_text: 'Local-first software ages better.' } },
+      { tweet: { id_str: '2', created_at: 'Sat Nov 02 10:00:00 +0000 2026', full_text: 'RT @someone: retweeted post' } },
+    ])}`;
+    const convs = parseTwitterArchive(raw);
+    expect(convs).toHaveLength(1);
+    expect(convs[0]!.id).toBe('twitter-2026-11');
+    expect(convs[0]!.turns).toEqual([{ role: 'user', text: 'Local-first software ages better.', at: '2026-11-01T10:00:00.000Z' }]);
+  });
+
+  it('parses WeChat CSV/JSON/TXT and defaults runChatImport to localOnly: true', async () => {
+    const csv = [
+      'Talker,IsSender,NickName,StrContent,CreateTime',
+      'wxid_friend,1,阿青,周末去苏州看展,2026-11-28T10:00:00Z',
+      'wxid_friend,0,李四,好呀一起去,2026-11-28T10:05:00Z',
+    ].join('\n');
+    const parsed = parseWeChatExport(csv);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.turns.map((t) => t.role)).toEqual(['user', 'assistant']);
+    expect(parsed[0]!.turns[1]!.text).toContain('[李四]');
+
+    const dir = join(root, 'wc-dir');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'wechat.csv'), csv);
+    const r = await runChatImport(vault, dir, { from: 'wechat' });
+    expect(r.results).toHaveLength(1);
+    const stored = vault.sources.list({ client: 'wechat' });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.localOnly).toBe(true);
+  });
+
+  it('imports Agent docs via importAgentDocsInVault', async () => {
+    const res = await importAgentDocsInVault(vault, [
+      { name: 'memory', text: '- 我习惯用 24 小时制\n- 开发环境用 macOS', file: 'Memory.md' },
+      { name: 'soul', text: '保持客观简洁', file: 'Soul.md' },
+    ], { client: 'muse', localOnly: true });
+    expect(res.imported).toBe(2);
+    expect(res.parkedDocs).toEqual(['muse:soul']);
+    expect(vault.sources.get('muse', 'soul')?.localOnly).toBe(true);
   });
 });

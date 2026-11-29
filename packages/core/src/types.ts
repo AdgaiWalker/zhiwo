@@ -1,3 +1,5 @@
+import type { CompleteOptions } from './lib/llmClient.js';
+
 /**
  * The record model. See docs/memory-architecture.md.
  *
@@ -6,6 +8,26 @@
  */
 export const KINDS = ['episode', 'fact', 'trait'] as const;
 export type Kind = (typeof KINDS)[number];
+
+/** Self-assessed or observed knowledge depth (used for calibration on `knowledge` items). */
+export const PROFICIENCIES = ['expert', 'familiar', 'learning'] as const;
+export type Proficiency = (typeof PROFICIENCIES)[number];
+
+/** Supported entity categories (`entities/<slug>.md`). */
+export const ENTITY_KINDS = ['person', 'project', 'tool', 'place', 'org', 'topic'] as const;
+export type EntityKind = (typeof ENTITY_KINDS)[number];
+
+export type LlmCall = (prompt: string, options?: CompleteOptions) => Promise<unknown>;
+
+/** Pull the records array out of whatever top-level JSON shape an LLM returned. */
+export function extractArray(json: unknown, keys = ['memories', 'items', 'facts', 'results', 'drafts']): unknown[] {
+  if (Array.isArray(json)) return json;
+  if (json && typeof json === 'object') {
+    const obj = json as Record<string, unknown>;
+    for (const key of keys) if (Array.isArray(obj[key])) return obj[key] as unknown[];
+  }
+  return [];
+}
 
 /** What the record is about. */
 export const SELF_FACETS = ['voice', 'behavior', 'knowledge', 'thinking', 'preference', 'people'] as const;
@@ -79,6 +101,8 @@ export interface Item {
   tags: string[];
   /** Situations this applies to (`coding`, `writing/twitter`, …). Empty = everywhere. */
   appliesTo: string[];
+  /** Optional depth calibration when `facet === 'knowledge'`. */
+  proficiency?: Proficiency;
   evidence: Evidence[];
   /** Ids of records this one disagrees with; resolved by the user, never automatically. */
   conflicts: string[];
@@ -131,6 +155,8 @@ export const isBasis = oneOf(BASES);
 export const isStability = oneOf(STABILITIES);
 export const isVisibility = oneOf(VISIBILITIES);
 export const isStatus = oneOf(STATUSES);
+export const isProficiency = oneOf(PROFICIENCIES);
+export const isEntityKind = oneOf(ENTITY_KINDS);
 
 export function isValidSpace(v: string): boolean {
   return v === 'personal' || v === 'work' || /^projects\/[a-z0-9][a-z0-9._-]{0,99}$/.test(v);

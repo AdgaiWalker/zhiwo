@@ -45,3 +45,36 @@ export class VaultWatcher {
     this.watchers = [];
   }
 }
+
+/**
+ * Watch an export download directory (default `~/Downloads`) with longer debouncing
+ * so partial `.zip` / `.crdownload` downloads finish before `findExports` checks them.
+ */
+export class ExportDirWatcher {
+  private dirWatcher: FSWatcher | null = null;
+  private timer: NodeJS.Timeout | null = null;
+
+  start(dir: string, onChange: () => void): void {
+    this.stop();
+    if (!dir || !existsSync(dir)) return;
+    try {
+      this.dirWatcher = watch(dir, { persistent: false }, (_ev, filename) => {
+        const name = String(filename ?? '').toLowerCase();
+        if (/\.(?:crdownload|part|download|tmp)$/.test(name)) return;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          onChange();
+        }, 1500);
+      });
+    } catch { /* ignore unsupported fs.watch platforms */ }
+  }
+
+  stop(): void {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.dirWatcher) {
+      try { this.dirWatcher.close(); } catch { /* ignore */ }
+      this.dirWatcher = null;
+    }
+  }
+}

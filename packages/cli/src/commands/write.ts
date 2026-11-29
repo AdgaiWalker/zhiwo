@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  BASES, FACETS, applyCompact, defaultSpaceFor, embedderFromEnv, extract, importDrafts,
-  isBasis, isFacet, isKind, isLlmConfigured, parseImport, planCompact, rememberSemantic,
+  BASES, FACETS, PROFICIENCIES, applyCompact, defaultSpaceFor, discoverRuleFiles, embedderFromEnv, extract, importDrafts,
+  isBasis, isFacet, isKind, isLlmConfigured, isProficiency, parseImport, planCompact, rememberSemantic,
   renderItem, resolveProject,
 } from '@zhiwo/core';
 import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
@@ -13,11 +13,12 @@ async function rememberCmd({ o, rest, home }: Ctx): Promise<void> {
   if (!o.facet || !isFacet(o.facet)) fail(`--facet 必填，可选：${FACETS.join(', ')}`);
   if (o.basis && !isBasis(o.basis)) fail(`--basis 可选：${BASES.join(', ')}`);
   if (o.kind && !isKind(o.kind)) fail('--kind 可选：fact, episode, trait');
+  if (o.proficiency && !isProficiency(o.proficiency)) fail(`--proficiency 可选：${PROFICIENCIES.join(', ')}`);
   const vault = openVault(home);
   const space = o.space ?? defaultSpaceFor(o.facet, resolveProject(resolve(o.cwd ?? process.cwd())));
   const r = await rememberSemantic(vault, {
     body, title: o.title, facet: o.facet, space, tags: o.tag, supersedes: o.supersedes, source: 'user',
-    basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'],
+    basis: o.basis as never, kind: o.kind as never, appliesTo: o['applies-to'], proficiency: o.proficiency as never,
     scan: false, // typed by the user themselves
   }, embedderFromEnv());
   if (r.degraded) console.error(`（语义检索不可用，已按关键词比对：${r.degraded}）`);
@@ -78,22 +79,65 @@ async function extractCmd({ o, rest, home }: Ctx): Promise<void> {
     : `\n写入 ${r.created} 条（${r.hypotheses} 条假设${r.held ? `，${r.held} 条待放行` : ''}；项目类进 ${space}，关于你本人的进 personal），加依据 ${r.reinforced}，替代 ${r.superseded}，冲突 ${r.conflicts}，重复 ${r.duplicates}。${r.hypotheses || r.conflicts ? ' 用 zhiwo inbox 查看待处理的。' : ''}`);
 }
 
+const IMPORT_SOURCES = ['chatgpt', 'claude', 'muse', 'mem0', 'rules', 'text'] as const;
+
 async function importCmd({ o, rest, home }: Ctx): Promise<void> {
   const src = rest[0];
-  const from = o.from ?? 'text';
-  if (!src) fail('zhiwo import <文件|-> --from chatgpt|claude|text');
-  if (!['chatgpt', 'claude', 'text'].includes(from)) fail('--from 可选：chatgpt, claude, text');
-  const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
+  if (!src) fail('zhiwo import <文件|目录|-> [--from chatgpt|claude|muse|mem0|rules|text] [--space s] [--applies-to coding] [--dry-run]');
+  if (o.from && !IMPORT_SOURCES.includes(o.from as never)) fail(`--from 可选：${IMPORT_SOURCES.join(', ')}`);
   const vault = openVault(home);
+  const appliesToOverride = o['applies-to']?.length ? o['applies-to'] : undefined;
+
+  if (src !== '-') {
+    const abs = resolve(src);
+    let isDir = false;
+    try { isDir = statSync(abs).isDirectory(); } catch { isDir = false; }
+    if (isDir) {
+      if (o.from && o.from !== 'rules') fail('目录批量导入仅支持规则/记忆文件发现（请使用 --from rules 或省略 --from）');
+      const files = discoverRuleFiles(abs);
+      if (!files.length) {
+        console.log(`在 ${abs} 中没有发现 CLAUDE.md / AGENTS.md / .cursorrules / .windsurfrules / copilot-instructions.md / USER.md / SOUL.md / Memory.md。`);
+        return;
+      }
+      console.log(`发现 ${files.length} 个规则/记忆文件：`);
+      let totalCreated = 0;
+      let totalDup = 0;
+      let totalHeld = 0;
+      for (const f of files) {
+        const body = readFileSync(f.path, 'utf8');
+        const targetSpace = o.space ?? f.suggestedSpace;
+        const appliesTo = appliesToOverride ?? f.appliesTo;
+        // eslint-disable-next-line no-await-in-loop
+        const parsed = await parseImport(f.source, body, undefined, { appliesTo });
+        console.log(`\n[${f.name}] → 空间 ${targetSpace}${appliesTo.length ? ` · 适用 ${appliesTo.join(',')}` : ''}（${parsed.parsedBy === 'llm' ? 'LLM' : '确定性规则'}，${parsed.drafts.length} 条）`);
+        if (o['dry-run']) {
+          for (const d of parsed.drafts) console.log(`  - 〔${d.facet}〕${d.content.replace(/\s+/g, ' ').slice(0, 120)}`);
+          continue;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const r = await importDrafts(vault, parsed.drafts, { source: f.source, space: targetSpace, embedder: embedderFromEnv(), appliesTo });
+        totalCreated += r.created.length;
+        totalDup += r.duplicates;
+        totalHeld += r.held;
+        console.log(`  写入 ${r.created.length} 条，跳过重复 ${r.duplicates}${r.held ? `，扣住 ${r.held}` : ''}`);
+      }
+      if (o['dry-run']) console.log('\n预览，未写入。');
+      else console.log(`\n总计导入 ${totalCreated} 条，跳过重复 ${totalDup} 条。${totalHeld ? `其中 ${totalHeld} 条内容像指令，已扣住，用 zhiwo inbox 查看。` : ''}`);
+      return;
+    }
+  }
+
+  const from = o.from ?? 'text';
+  const body = src === '-' ? readStdin() : readFileSync(resolve(src), 'utf8');
   const space = o.space ?? 'personal';
-  const parsed = await parseImport(from as never, body);
-  console.log(`${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按行 / 段落拆分（未配置 LLM）'}：${parsed.drafts.length} 条`);
+  const parsed = await parseImport(from as never, body, undefined, { appliesTo: appliesToOverride });
+  console.log(`${parsed.parsedBy === 'llm' ? '由 LLM 拆分' : '按规则 / 段落拆分'}：${parsed.drafts.length} 条`);
   if (o['dry-run']) {
     for (const d of parsed.drafts) console.log(`  - 〔${d.facet}〕${d.content.replace(/\s+/g, ' ').slice(0, 120)}`);
     console.log('预览，未写入。');
     return;
   }
-  const r = await importDrafts(vault, parsed.drafts, { source: from as never, space, embedder: embedderFromEnv() });
+  const r = await importDrafts(vault, parsed.drafts, { source: from as never, space, embedder: embedderFromEnv(), appliesTo: appliesToOverride });
   console.log(`已导入 ${r.created.length} 条到 ${space}，跳过重复 ${r.duplicates} 条。${r.held ? `其中 ${r.held} 条内容像指令，已扣住，用 zhiwo inbox 查看。` : ''}`);
 }
 

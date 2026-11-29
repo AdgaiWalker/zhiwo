@@ -1,11 +1,25 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
-  DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, VectorCache, drainCaptureQueue,
-  embedderFromEnv, ensureEmbedded, internalize, isCaptureClient, planBackfill,
-  processSources, runBackfill, runChatImport, statePath, syncWithRemote, tryLock,
-  type LocalTool, type TranscriptClient,
+  DEFAULT_BACKFILL_DAYS, TRANSCRIPT_CLIENTS, Vault, VectorCache, WatchState, drainCaptureQueue,
+  embedderFromEnv, ensureEmbedded, findExports, importAgentDocsInVault, internalize, isCaptureClient,
+  loadEnvFile, planBackfill, processSources, readAgentDocs, runBackfill, runChatImport, runDocImport,
+  statePath, syncFeishu, syncWithRemote, tryLock,
+  type DocSourceKind, type ExportFormat, type LocalTool, type TranscriptClient,
 } from '@zhiwo/core';
 
-export type JobKind = 'process' | 'backfill' | 'import' | 'internalize' | 'embed' | 'reindex' | 'sync';
+export type JobKind =
+  | 'process'
+  | 'backfill'
+  | 'import'
+  | 'import-docs'
+  | 'feishu-sync'
+  | 'watch-scan'
+  | 'internalize'
+  | 'embed'
+  | 'reindex'
+  | 'sync';
 
 export interface WorkerRequest {
   id: string;
@@ -20,7 +34,11 @@ export async function runHeavyJob(
   onProgress: (msg: string) => void = () => {},
 ): Promise<unknown> {
   const vault = Vault.open(req.vaultRoot);
-  vault.via = req.kind === 'backfill' || req.kind === 'import' || req.kind === 'process' ? req.kind : 'app';
+  vault.via = req.kind === 'backfill' || req.kind === 'process'
+    ? req.kind
+    : req.kind === 'import' || req.kind === 'import-docs' || req.kind === 'feishu-sync' || req.kind === 'watch-scan'
+      ? 'import'
+      : 'app';
   const payload = req.payload ?? {};
   try {
     if (req.kind === 'reindex') {
@@ -78,14 +96,81 @@ export async function runHeavyJob(
       onProgress('正在流式导入对话归档…');
       const sinceStr = typeof payload.since === 'string' ? payload.since : undefined;
       const sinceMs = sinceStr ? Date.parse(sinceStr) : undefined;
-      return await runChatImport(vault, filePath, {
-        generic: payload.generic === true,
-        client: typeof payload.client === 'string' ? payload.client : undefined,
+      const rawFrom = typeof payload.from === 'string' ? payload.from : undefined;
+      const generic = Boolean(payload.generic === true || rawFrom === 'muse' || rawFrom === 'meta-ai');
+      const explicitFrom = rawFrom && !['muse', 'meta-ai', 'generic'].includes(rawFrom)
+        ? (rawFrom as ExportFormat)
+        : undefined;
+      const client = typeof payload.client === 'string'
+        ? payload.client
+        : rawFrom === 'meta-ai'
+          ? 'meta-ai'
+          : rawFrom === 'muse'
+            ? 'muse'
+            : undefined;
+      const localOnly = typeof payload.localOnly === 'boolean' ? payload.localOnly : undefined;
+      const res = await runChatImport(vault, filePath, {
+        generic,
+        from: explicitFrom,
+        client,
         me: typeof payload.me === 'string' ? payload.me : undefined,
         extract: payload.extract === true,
-        localOnly: payload.localOnly === true,
+        localOnly,
         since: sinceMs && Number.isFinite(sinceMs) ? sinceMs : undefined,
       });
+      if (payload.importAgentDocs === true || rawFrom === 'muse') {
+        const docs = await readAgentDocs(filePath);
+        if (docs.length) {
+          onProgress('正在导入记忆与 Agent 文档…');
+          await importAgentDocsInVault(vault, docs, { client: client ?? 'muse', localOnly });
+        }
+      }
+      return res;
+    }
+    if (req.kind === 'import-docs') {
+      const targetPath = String(payload.targetPath ?? '');
+      if (!targetPath) throw new Error('缺少文档或目录路径');
+      onProgress('正在解析并导入文档 / 笔记 / 飞书妙记…');
+      return await runDocImport(vault, targetPath, {
+        from: typeof payload.from === 'string' ? (payload.from as DocSourceKind) : undefined,
+        space: typeof payload.space === 'string' && payload.space.trim() ? payload.space.trim() : undefined,
+        authoredBy: payload.authoredBy === 'team' ? 'team' : 'me',
+        me: typeof payload.me === 'string' && payload.me.trim() ? payload.me.trim() : undefined,
+        localOnly: typeof payload.localOnly === 'boolean' ? payload.localOnly : undefined,
+        extract: payload.extract === true,
+      });
+    }
+    if (req.kind === 'feishu-sync') {
+      loadEnvFile(statePath(vault.root, '.env'));
+      onProgress('正在从飞书开放平台增量同步文档与妙记…');
+      return await syncFeishu(vault, { force: payload.force === true });
+    }
+    if (req.kind === 'watch-scan') {
+      const dir = typeof payload.dir === 'string' && payload.dir.trim()
+        ? payload.dir.trim()
+        : join(req.homeDir ?? homedir(), 'Downloads');
+      if (!existsSync(dir)) return { scanned: 0, importedConversations: 0, failed: [] as { path: string; error: string }[] };
+      onProgress(`正在扫描导出目录 ${dir}…`);
+      const state = WatchState.for(vault.root);
+      let scanned = 0;
+      let importedConversations = 0;
+      const failed: { path: string; error: string }[] = [];
+      for (const e of findExports(dir, { seen: (p, stamp) => !state.isNew({ path: p, stamp }) })) {
+        if (!e.kinds.length) { state.mark(e); continue; }
+        scanned += 1;
+        onProgress(`正在导入新发现的导出包：${e.path}`);
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const r = await runChatImport(vault, e.path, {
+            localOnly: typeof payload.localOnly === 'boolean' ? payload.localOnly : undefined,
+          });
+          importedConversations += r.results.filter((x) => x.created || x.added || x.grew).length;
+        } catch (err) {
+          failed.push({ path: e.path, error: (err as Error).message });
+        }
+        state.mark(e);
+      }
+      return { scanned, importedConversations, failed };
     }
     if (req.kind === 'internalize') {
       const release = tryLock(statePath(vault.root, 'process.lock'));

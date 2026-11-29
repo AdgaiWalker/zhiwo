@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import {
-  existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,8 +19,8 @@ import { defaultStability, independentEvidence, initialStatus, isGuessedTrait, P
 import { parseItem, serializeItem } from './markdown.js';
 import { GLOSSARY_TEMPLATE, ME_TEMPLATE, NOW_TEMPLATE, VAULT_README } from './templates.js';
 import {
-  SERVABLE, VISIBILITIES, isBasis, isFacet, isKind, isStability, isValidContext, isValidSpace, isVisibility,
-  type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Stability,
+  SERVABLE, VISIBILITIES, isBasis, isFacet, isKind, isProficiency, isStability, isValidContext, isValidSpace, isVisibility,
+  type Basis, type ClientPolicy, type Evidence, type Facet, type Item, type Kind, type Proficiency, type Stability,
   type Visibility,
 } from './types.js';
 import { statePath, writeLockPath, STATE_DIR } from './layout.js';
@@ -44,6 +44,7 @@ export interface RememberInput {
   visibility?: Visibility;
   tags?: string[];
   appliesTo?: string[];
+  proficiency?: Proficiency;
   evidence?: Evidence[];
   confidence?: number;
   eventDate?: string;
@@ -134,7 +135,7 @@ export function stripPrivate(text: string): string {
 const GITIGNORE_LINES = [
   '.zhiwo/index.sqlite*', '.zhiwo/vectors.sqlite*', '.zhiwo/ops.sqlite*', '.zhiwo/.env', '.zhiwo/*.tmp', '.zhiwo/*.lock',
   '.zhiwo/*.jsonl.1', '.zhiwo/now.proposed.md', '.zhiwo/now.bak.md', '.zhiwo/sync.json',
-  '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/',
+  '.zhiwo/queue/', '.zhiwo/transcripts/', 'sources/', '.zhiwo/auth.sqlite*', 'pages/', 'journal/',
 ];
 
 /** Ceiling on what me.md / now.md / glossary.md contribute to a session. */
@@ -165,6 +166,65 @@ export function loadEnvFile(file: string): void {
     const value = m[2]!.replace(/^(['"])(.*)\1$/, '$2');
     if (process.env[m[1]!] === undefined) process.env[m[1]!] = value;
   }
+}
+
+/** Parse `KEY=value` entries from an env file without mutating `process.env`. */
+export function parseEnvEntries(file: string): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!existsSync(file)) return out;
+  for (const raw of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim();
+    const v = line.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+    out.set(k, v);
+  }
+  return out;
+}
+
+/** Update selected keys in `.zhiwo/.env` and mirror them into `process.env`. Empty string removes the key. */
+export function updateEnvFile(root: string, updates: Record<string, string | undefined>): void {
+  const file = statePath(root, '.env');
+  const existingLines = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
+  const handled = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of existingLines) {
+    const line = raw.trim();
+    const eq = !line || line.startsWith('#') ? -1 : line.indexOf('=');
+    if (eq > 0) {
+      const key = line.slice(0, eq).trim();
+      if (Object.hasOwn(updates, key)) {
+        handled.add(key);
+        const val = updates[key];
+        if (val !== undefined && val !== '') {
+          out.push(`${key}=${val}`);
+          process.env[key] = val;
+        } else {
+          delete process.env[key];
+        }
+        continue;
+      }
+    }
+    if (raw || out.length) out.push(raw);
+  }
+
+  for (const [key, val] of Object.entries(updates)) {
+    if (handled.has(key)) continue;
+    if (val !== undefined && val !== '') {
+      out.push(`${key}=${val}`);
+      process.env[key] = val;
+    } else {
+      delete process.env[key];
+    }
+  }
+
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  mkdirSync(statePath(root), { recursive: true });
+  writeFileSync(file, `${out.join('\n')}${out.length ? '\n' : ''}`, { mode: 0o600 });
+  try { chmodSync(file, 0o600); } catch { /* Windows / permissive FS */ }
 }
 
 /** Guard-flagged clashes with this many look-alikes at once read as a series, not a contradiction. */
@@ -502,6 +562,7 @@ export class Vault {
     if (input.basis && !isBasis(input.basis)) throw new Error(`invalid basis: ${String(input.basis)}`);
     if (input.stability && !isStability(input.stability)) throw new Error(`invalid stability: ${String(input.stability)}`);
     if (input.visibility && !isVisibility(input.visibility)) throw new Error(`invalid visibility: ${input.visibility}`);
+    if (input.proficiency && !isProficiency(input.proficiency)) throw new Error(`invalid proficiency: ${String(input.proficiency)}`);
     const appliesTo = (input.appliesTo ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean);
     for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
     this.sync();
@@ -528,6 +589,7 @@ export class Vault {
       status: 'active',
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       appliesTo,
+      ...(input.proficiency ? { proficiency: input.proficiency } : {}),
       evidence,
       conflicts: [],
       source: input.source,
@@ -860,11 +922,14 @@ export class Vault {
   /** Edit an existing record's content or metadata under the write lock while preserving history. */
   updateItem(
     id: string,
-    patch: { body?: string; title?: string; visibility?: Visibility; facet?: Facet; tags?: string[]; appliesTo?: string[] },
+    patch: { body?: string; title?: string; visibility?: Visibility; facet?: Facet; tags?: string[]; appliesTo?: string[]; proficiency?: Proficiency | null },
     now = new Date(),
   ): Item {
     if (patch.visibility !== undefined && !isVisibility(patch.visibility)) throw new Error(`invalid visibility: ${patch.visibility}`);
     if (patch.facet !== undefined && !isFacet(patch.facet)) throw new Error(`unknown facet: ${String(patch.facet)}`);
+    if (patch.proficiency !== undefined && patch.proficiency !== null && !isProficiency(patch.proficiency)) {
+      throw new Error(`invalid proficiency: ${String(patch.proficiency)}`);
+    }
     const appliesTo = patch.appliesTo?.map((c) => c.trim().toLowerCase()).filter(Boolean);
     if (appliesTo) for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
     return this.locked(() => {
@@ -875,6 +940,7 @@ export class Vault {
       const title = patch.title !== undefined
         ? (patch.title.trim() || body.split('\n')[0]!).slice(0, 120)
         : (patch.body !== undefined && found.item.title === prevDefaultTitle ? body.split('\n')[0]!.slice(0, 120) : found.item.title);
+      const proficiency = patch.proficiency === null ? undefined : (patch.proficiency ?? found.item.proficiency);
       const next: Item = {
         ...found.item,
         body,
@@ -883,6 +949,7 @@ export class Vault {
         facet: patch.facet ?? found.item.facet,
         tags: patch.tags ? patch.tags.map((t) => t.trim()).filter(Boolean) : found.item.tags,
         appliesTo: appliesTo ?? found.item.appliesTo,
+        proficiency,
         updated: now.toISOString(),
       };
       const oldAbs = join(this.root, found.path);

@@ -110,7 +110,7 @@ applies_to: [writing/twitter]        # 或 coding、writing/longform、chat/fami
 
 ## 3. 存储布局
 
-这是目标布局。`me.md`、`now.md`、`glossary.md`、`spaces/`（含 `guide.md`）、`sources/`、`skills/`、`entities/`、`pages/` 和 `.zhiwo/` 均已实现；`self/` 与 `journal/` 的分类目前按维度/层存放在 `spaces/` 里，「待确认」目前是 `zhiwo inbox` 命令。来源层和记录文件的实际格式见 [reference.md](reference.md)。
+这是目标布局。`me.md`、`now.md`、`glossary.md`、`spaces/`（含 `guide.md` 与带 `proficiency` 熟练度的知识记录）、`sources/`、`skills/`、`entities/`、`pages/`（含 `pages/voice/<场合>.md`）、`journal/<yyyy>/<mm>/<dd>.md`（由 `zhiwo journal --write` 生成并在抽取后增量刷新）和 `.zhiwo/` 均已实现；`self/` 与 `traits/` 的记录仍按维度/层存放在 `spaces/` 中作唯一真值，「待确认」对应 `zhiwo inbox` 与桌面端 Inbox。来源层和记录文件的实际格式见 [reference.md](reference.md)。
 
 ```
 ~/zhiwo/
@@ -161,6 +161,7 @@ content_hash: sha256:…
 
 - 每一步是一个**可恢复的操作**：`(source_id, 阶段, 阶段版本)` 为幂等键，记在 `ops.sqlite`；崩了从断点继续，升级某一步的提示词只需重跑那一步及其下游。
 - ③ 的判定是三道闸：确定性规则（数字不一致、纠正标记）→ 相似记录编号后交给 LLM 打 `new / updates:<i> / extends:<i>` → 替代只在有原文引句佐证时自动执行，否则进 `inbox/`。
+- ④ 已接入 `extract()` 抽取流水线（`linkExtractedEntities`）：提示词注入已知实体表；对 `stated` 的 `people` 或跨 ≥2 条活跃记录提及的安全名词自动建 `entities/<slug>.md` 骨架、附加 `entity:<slug>` 标签，并在已有 `pages/<实体>.md` 时同步刷新页面。
 - ⑤ 归纳特征只在某个实体或主题积累到足够多的 L1 / L2 时触发，产物必须列出证据；证据集变化（不只是数量变化）就重新归纳。
 - 没有 LLM key 时：①②退化为手动 `remember` 和规则切分，③只跑确定性规则，⑤⑥不跑。工具照样能用。
 

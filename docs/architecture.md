@@ -35,7 +35,7 @@ cli ───────────────────▶ server ──�
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
 | 4 加工 | `extract` `pipeline` `time` `skills` | 抽取、流水线、回看、技能库 |
-| 5 用例 | `recall` `context-pack` `compact` `sync` `entities` `internalize` `voice` `backfill` `exports` `watch` `doctor` `connect` | 一件完整的事；CLI、server 和 app-api 主要调用这一层 |
+| 5 用例 | `recall` `context-pack` `compact` `sync` `entities` `internalize` `voice` `backfill` `exports` `feishu` `watch` `doctor` `connect` | 一件完整的事；CLI、server 和 app-api 主要调用这一层 |
 
 `lib/` 是从前身项目移植来的模块，保持行为和测试不变，在调用处适配。
 
@@ -75,7 +75,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `spaces/**.md` | 记录 | `vault` | 事实来源 |
 | `sources/**` | 对话原文（已脱敏） | `sources` | 事实来源 |
 | `skills/` `entities/` | 技能、实体 | `skills` `entities` | 事实来源 |
-| `pages/` 和同步的导出文件 | 编译产物 | `entities`、`cli/remote` | 能 |
+| `pages/`、`journal/` 和同步的导出文件 | 编译产物 | `entities`、`voice`、`journal`、`cli/remote` | 能 |
 | `.zhiwo/index.sqlite` | 记录与来源层全文索引（`items_fts` + `source_turns_fts`） | `index-db`（经 `vault` / `searchSources`） | 能 |
 | `.zhiwo/vectors.sqlite` | 向量缓存 | `semantic` | 能 |
 | `.zhiwo/history.sqlite` `activity.jsonl`（含 `.1` 归档） | 修订历史、滚动活动日志 | `history`（经 `vault`） | 不能（例外） |
@@ -87,7 +87,7 @@ Markdown 是事实来源；`.zhiwo/` 里的东西要么能重建，要么是特�
 | `.zhiwo/.env` | 模型配置 | `vault`（启动时载入环境） | 用户配置 |
 | `.zhiwo/now.proposed.md` `now.bak.md` | 工作集生成草案与覆盖前备份 | `context-pack` | 能 / 临时 |
 | `.zhiwo/sync.json` | 跨设备同步游标（按远端 URL） | `sync` | 进度（可删全量同步） |
-| `.zhiwo/consolidate.json` `watch.json` `exports.json` | 消化进度、已见的导出包、导出同步目标 | `internalize` `watch` `cli/remote` | 进度 |
+| `.zhiwo/consolidate.json` `watch.json` `exports.json` `feishu.json` | 消化进度、已见的导出包、导出同步目标、飞书同步配置与游标 | `internalize` `watch` `cli/remote` `feishu` | 进度 / 配置 |
 | `.zhiwo/transcripts/dsh/` | dsh 插件暂存的对话，采集后删除 | 写：`dsh-plugin`；读和删：`capture`、`sources`（路径在 `layout.dshTranscriptsPath`） | 临时 |
 | `.zhiwo/write.lock` | 资料库写锁 | `lock`（经 `vault`、`sources`、`skills`、`entities`） | 临时 |
 

@@ -1,7 +1,7 @@
 import YAML from 'yaml';
 import { defaultStability } from './lifecycle.js';
 import {
-  isBasis, isFacet, isKind, isStability, isStatus, isVisibility, type Evidence, type Item,
+  isBasis, isFacet, isKind, isProficiency, isStability, isStatus, isVisibility, type Evidence, type Item,
 } from './types.js';
 
 const FM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
@@ -67,6 +67,7 @@ export function parseItem(text: string, space: string): Item | null {
     status: isStatus(data.status) ? data.status : 'active',
     tags: strList(data.tags),
     appliesTo: strList(data.applies_to),
+    ...(isProficiency(data.proficiency) ? { proficiency: data.proficiency } : {}),
     evidence: parseEvidence(data.evidence),
     conflicts: strList(data.conflicts),
     heldFor: str(data.held_for),
@@ -100,6 +101,7 @@ export function serializeItem(item: Item): string {
   };
   if (item.tags.length) data.tags = item.tags;
   if (item.appliesTo.length) data.applies_to = item.appliesTo;
+  if (item.proficiency) data.proficiency = item.proficiency;
   if (item.evidence.length) {
     data.evidence = item.evidence.map((e) => {
       const o: Record<string, unknown> = { ref: e.ref };

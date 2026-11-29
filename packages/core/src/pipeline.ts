@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { openDatabase, type DatabaseSync } from './sqlite.js';
 import { pendingCaptures } from './capture.js';
 import { estimateTokens } from './delivery.js';
-import { buildExtractionPrompt, extract, type LlmCall } from './extract.js';
+import { buildExtractionPrompt, extract } from './extract.js';
+import { type LlmCall, PROCESSABLE } from './types.js';
 import { contentHash } from './history.js';
 import type { Embedder } from './lib/embedClient.js';
 import { completeJSON, isLlmConfigured, isLlmLocal, LlmNotConfiguredError } from './lib/llmClient.js';
 import { renderForExtraction, windowsOf, type Source, type Window } from './sources.js';
 import type { Vault } from './vault.js';
-import { PROCESSABLE } from './types.js';
 import { statePath } from './layout.js';
 
 /**

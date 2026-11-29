@@ -43,7 +43,11 @@ export interface AppRuntimeHooks {
   proxyState?: () => ProxyState;
   configureProxy?: (opts: { running: boolean; upstream?: string; client?: string; inject?: boolean; port?: number }) => Promise<ProxyState>;
   workerState?: () => WorkerState;
-  runBackgroundJob?: (kind: 'process' | 'backfill' | 'import' | 'internalize' | 'embed' | 'reindex' | 'sync', payload?: Record<string, unknown>) => Promise<unknown>;
+  runBackgroundJob?: (
+    kind: 'process' | 'backfill' | 'import' | 'import-docs' | 'feishu-sync' | 'watch-scan' | 'internalize' | 'embed' | 'reindex' | 'sync',
+    payload?: Record<string, unknown>,
+  ) => Promise<unknown>;
+  reconfigureExportWatcher?: () => void;
   appPrefs?: () => Record<string, unknown>;
   saveAppPrefs?: (patch: Record<string, unknown>) => Record<string, unknown>;
   installCliSymlink?: () => { ok: boolean; path?: string; error?: string };

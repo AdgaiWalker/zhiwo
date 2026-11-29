@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  Vault, embedderFromEnv, isLlmConfigured, pendingCaptures,
+  Vault, WatchState, embedderFromEnv, findExports, isLlmConfigured, pendingCaptures,
 } from '@zhiwo/core';
 import {
   startHttpServer, startProxy, type HttpHandle, type ProxyHandle,
@@ -16,7 +16,7 @@ import { ensureElectronNodeShim, installLocalCliCommand, resolveBundledDshPlugin
 import { JobScheduler } from './jobs.js';
 import { PrefsStore } from './prefs.js';
 import { TunnelManager } from './tunnel.js';
-import { VaultWatcher } from './watcher.js';
+import { ExportDirWatcher, VaultWatcher } from './watcher.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const rendererDir = resolve(here, '../../dist/renderer');
@@ -60,6 +60,9 @@ export async function startDesktopApp(): Promise<void> {
   const userDataDir = app.getPath('userData');
   const prefsStore = new PrefsStore(PrefsStore.pathIn(userDataDir));
   const watcher = new VaultWatcher();
+  const exportWatcher = new ExportDirWatcher();
+
+  const homeDir = () => homedir();
 
   const emitEvent = (type: string, data?: unknown) => {
     if (!mainWin || mainWin.isDestroyed()) return;
@@ -76,7 +79,23 @@ export async function startDesktopApp(): Promise<void> {
     emitEvent('tunnel', st);
   });
 
-  const homeDir = () => homedir();
+  const reconfigureExportWatcher = () => {
+    exportWatcher.stop();
+    const prefs = prefsStore.get();
+    if (!prefs.watchEnabled) return;
+    const watchDir = prefs.watchDir.trim() || join(homeDir(), 'Downloads');
+    if (!existsSync(watchDir)) return;
+    const maybeSchedule = () => {
+      const root = prefsStore.get().vaultRoot;
+      if (!Vault.exists(root) || jobs.getState().busy) return;
+      const st = WatchState.for(root);
+      const hits = findExports(watchDir, { seen: (p, stamp) => !st.isNew({ path: p, stamp }) })
+        .filter((e) => e.kinds.length > 0);
+      if (hits.length) void jobs.enqueue(root, homeDir(), 'watch-scan', { dir: watchDir });
+    };
+    exportWatcher.start(watchDir, maybeSchedule);
+    maybeSchedule();
+  };
 
   const hooks: AppRuntimeHooks = {
     vaultRoot: () => prefsStore.get().vaultRoot,
@@ -158,6 +177,7 @@ export async function startDesktopApp(): Promise<void> {
     },
     workerState: () => jobs.getState(),
     runBackgroundJob: (kind, payload) => jobs.enqueue(prefsStore.get().vaultRoot, homeDir(), kind, payload),
+    reconfigureExportWatcher,
     appPrefs: () => ({ ...prefsStore.get() }),
     saveAppPrefs: (patch) => {
       const next = prefsStore.save(patch as Partial<ReturnType<typeof prefsStore.get>>);
@@ -178,6 +198,7 @@ export async function startDesktopApp(): Promise<void> {
 
   async function restartVaultServices(vaultRoot: string): Promise<void> {
     watcher.stop();
+    exportWatcher.stop();
     if (httpHandle) {
       await httpHandle.close().catch(() => {});
       httpHandle = null;
@@ -219,6 +240,7 @@ export async function startDesktopApp(): Promise<void> {
         void jobs.enqueue(vaultRoot, homeDir(), 'process');
       }
     });
+    reconfigureExportWatcher();
     void refreshTrayLabel();
   }
 
@@ -372,6 +394,7 @@ export async function startDesktopApp(): Promise<void> {
     cleaning = true;
     quitting = true;
     watcher.stop();
+    exportWatcher.stop();
     await tunnel.stop().catch(() => {});
     if (proxyHandle) await proxyHandle.close().catch(() => {});
     if (httpHandle) await httpHandle.close().catch(() => {});
