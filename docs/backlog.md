@@ -76,7 +76,7 @@
 | D2 | 评测（`bench/`） | 采集和抽取接上真实模型后再搬，是开源时证明效果的依据 |
 | D3 | 外部数据来源：推特归档、飞书知识库、微信导出文件 | 依赖 A1、A3；微信只接受用户导出的文件 |
 | D4 | 落盘加密 | `sources/` 开始存聊天原文时再加；`encryption.ts` 可参考 |
-| D5 | 桌面客户端应用：主页是聊天，底部是对话 / 记忆 / 连接 / 我 | 实施计划见 [plans/desktop-app.md](plans/desktop-app.md)（取代 [client-app.md](client-app.md) 的早期网页壳草案）。需要支持流式输出和工具调用的 LLM 客户端 |
+| D5 | 桌面客户端应用：默认首页是对话，左侧四工作区（对话 / 治理与观测 / 记忆 / 连接）配全局实时心跳与设置；支持本机多 Agent 自动探测与分项接入、Claude / ChatGPT 双通道远程 Connector | 交互设计见 [client-app.md](client-app.md)，实施架构与里程碑（M0～M6）见 [plans/desktop-app.md](plans/desktop-app.md)。需要流式输出 `streamChat` 及本机工具接耦 |
 
 ## 三项重新评估
 

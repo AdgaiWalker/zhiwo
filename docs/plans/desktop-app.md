@@ -1,198 +1,143 @@
-# 桌面应用：规划
+# 桌面应用：技术架构与实施规划
 
-> 2026-11-28。取代 [client-app.md](../client-app.md) 里「怎么实现」一节的做法（先网页、再包壳、手机走 PWA）。
-> 页面的设计（主页是对话，四个入口，三种卡片，访问日志和审计放在哪）仍以 client-app.md 为准。
-> 标了「待定」的是需要你拍板的地方，正文按我的建议写。
+> 2026-11-29。配套产品与交互设计见 [client-app.md](../client-app.md)。
+> 本文回答桌面客户端如何在严格遵守 [architecture.md](../architecture.md) 与 [AGENTS.md](../../AGENTS.md) 全部不变量的前提下落地：运行壳选型、多进程并发与实时推送、本机多 Agent 检测与分项接耦、Claude / ChatGPT 远程 Connector 双通道架构，以及分步交付里程碑。
 
-## 1. 目标和不做的事
+---
 
-**目标：装一个应用就全有了。** 界面、资料库、MCP、会话采集、后台整理、导入，都在这个应用里运行。不需要另装 Node 或 npm，不需要开终端，不需要自己起服务。
+## 一、目标与范围边界
 
-不做：
+**目标：装一个桌面应用就全有了。** 对话首页、治理与观测中心、自我模型与记忆资产库、本机多 Agent 自动探测与分项接入、网页端 Connector 托管、采集抽取流水线与跨端同步，全部开箱即用；不要求用户提前安装 Node/npm，也不用开终端敲命令。
 
-- 手机端（以后再说；到时候另行设计，不沿用这里的任何假设）。
-- PWA、浏览器里打开的网页版、「添加到主屏幕」。
-- 用地址里带令牌的方式登录。
-- 第一版不做 Windows 和 Linux 安装包（代码不写死 macOS，但只验证 macOS）。
-- 第一版不做自动更新、不做代码签名。
+第一版明确**不做**：
 
-## 2. 外壳选型：Electron（待定）
+- 手机原生端、PWA 或浏览器网页版管理后台（`zhiwo ui` 继续作为纯 CLI 轻量兜底存在，但不承载完整的桌面端前端）；
+- 用 URL 查询串携带令牌管理资料库——桌面前端与主进程走隔离 IPC，彻底不经过网络；
+- 第一版先只打包验证 macOS（arm64 / x64），代码不写死平台路径，Windows / Linux 安装包与公证签名放在发布阶段。
 
-| | Electron | Tauri |
-| --- | --- | --- |
-| 服务怎么跑 | 自带 Node，现有 TypeScript 代码直接在应用里跑 | 外壳是 Rust；核心是 Node 写的，仍要另打包一份 Node（约 90 MB）当子进程 |
-| 安装包 | 约 100 MB | 外壳约 10 MB + Node 约 90 MB，差不多 |
-| 复杂度 | 一个运行时 | 两个运行时；要管子进程的启动、崩溃、退出、端口 |
-| 托盘、全局快捷键、通知、开机启动 | 都有，成熟 | 都有 |
-| 自带的命令行（给钩子和本地 MCP 用） | 用应用自己的可执行文件以 Node 方式运行 | 用打包进去的那份 Node |
+---
 
-client-app.md 当初选 Tauri 的理由是体积小。服务全部进客户端以后，Node 运行时无论如何都要带上，这个理由不成立了。**建议 Electron。**
+## 二、外壳选型与 M0 硬性约束
 
-**必须先验证的风险（M0）**：Electron 自带的 Node 能否使用 `node:sqlite`（我们全部的存储都靠它，要求 Node ≥ 22.13），能否加载 sqlite-vec 扩展。
+延续并验证 **Electron（锁定版本 ≥ 35，要求内置 Node ≥ 22.14）**：
 
-- 都能：按本规划走。
-- `node:sqlite` 能、sqlite-vec 不能：照走，向量检索退回逐条比对（代码里已有这条路）。
-- `node:sqlite` 不能：改为 Tauri 外壳 + 打包的 Node 子进程。第 3 节里「主进程」换成「Node 子进程」，其余不变。
-
-## 3. 进程和职责
-
-```
-┌ Zhiwo.app ───────────────────────────────────────────────────────────┐
-│                                                                        │
-│  主进程（Node）                                                         │
-│   ├─ 资料库：@zhiwo/core（Vault、索引、来源层、流水线）                    │
-│   ├─ 应用接口：给界面用，走进程间通信（IPC），不开端口                      │
-│   ├─ 本地服务：127.0.0.1 上的 HTTP —— MCP（/mcp）、/v1/ingest、/v1/context │
-│   ├─ 后台任务：采集队列、抽取、导出包监视、导出文件同步                     │
-│   └─ 托盘、菜单、通知、全局快捷键、开机启动                                │
-│                                                                        │
-│  界面进程（Chromium，沙箱，不能直接用 Node）                              │
-│   └─ React 页面，只能调用预加载脚本暴露的那几个函数                         │
-│                                                                        │
-│  自带命令行 zhiwo（同一份代码，以 Node 方式运行应用的可执行文件）            │
-│   └─ 钩子、本地 MCP（stdio）、手动命令                                    │
-└────────────────────────────────────────────────────────────────────────┘
-        ▲ 钩子 / stdio MCP                    ▲ 127.0.0.1（可选：经隧道给网页端）
-   Claude Code、Codex、Cursor、            claude.ai、ChatGPT 等
-   Gemini CLI、DeepSeek Harness
-```
-
-### 3.1 界面和主进程之间：IPC，不走 HTTP
-
-上一版（已回退）让界面通过 HTTP 加令牌调用 `/v1/app/*`。桌面应用里不需要：
-
-- 界面只经预加载脚本里 `contextBridge` 暴露的 `window.zhiwo.*` 调用主进程，每个函数对应一个明确的操作（列记录、确认、撤回、聊天……）。
-- 没有令牌、没有登录页、没有地址里的密钥；应用接口**根本不在网络上**，隧道打开也碰不到它。
-- 界面进程开 `contextIsolation`、`sandbox`，关 `nodeIntegration`；页面从应用包里加载（自定义协议 `app://`），内容安全策略只允许自身资源，禁止导航到外部地址，外链交给系统浏览器。
-
-应用接口的实现放在一个与传输无关的模块里（输入一个操作名和参数，返回结果），IPC 只是薄薄一层。以后要做手机端或远程界面，再给同一个模块接别的传输。
-
-### 3.2 本地服务
-
-- 应用启动时在 `127.0.0.1` 起 HTTP 服务（默认 8787，被占用就换一个并记下），提供 `/mcp`、`/mcp/readonly`、`/v1/ingest`、`/v1/context` 和 OAuth。这是现有 `startHttpServer`，不改协议。
-- **网页端连接（待定）**：claude.ai、ChatGPT 等需要公网地址。默认关闭——只监听本机。「连接」页一个开关：打开时填隧道地址（`--public-url` 的界面版），显示批准码；关掉即恢复只监听本机并可一键吊销所有网页端令牌。应用不内置隧道，说明里给 cloudflared 的用法。
-- `zhiwo serve` 命令保留，给想把 Zhiwo 部署在服务器上的人用；和桌面应用无关。
-
-### 3.3 后台任务
-
-| 任务 | 现在 | 应用里 |
-| --- | --- | --- |
-| 会话采集 | 钩子写队列，再拉起一个临时的 `zhiwo process` | 钩子照旧只写队列；应用运行时由主进程监视队列目录并处理。应用没开时，钩子仍会用自带命令行拉起临时进程（行为和现在一样） |
-| 抽取 | 同上 | 主进程里串行执行，仍用 `process.lock` 保证同一时间只有一个 |
-| 导出包监视 | `zhiwo watch` | 设置里的开关和目录；主进程定时扫 |
-| 导出文件同步 | 抽取后顺带 | 不变 |
-| 归纳特征 | `zhiwo internalize` | 界面里手动触发，带预算 |
-
-长任务（导入几千段对话、消化）在主进程里跑会卡住界面响应，所以放进 **工作线程 / 工具进程**（Electron 的 `utilityProcess`），主进程只转发进度。SQLite 的同步调用也因此不阻塞窗口。
-
-### 3.4 自带命令行
-
-钩子和本地 stdio MCP 需要一个可执行的 `zhiwo`：
-
-- 应用包里带 CLI 的编译产物；入口是一个小脚本：`ELECTRON_RUN_AS_NODE=1 "<应用可执行文件>" "<cli/bin.js>" "$@"`。
-- 「接入本地工具」写进各工具配置的就是这个路径（现有 `connect` 的 `Launch { node, bin, home }` 结构原样可用）。
-- 设置里可选「安装命令行工具」：在 `~/.local/bin/zhiwo` 放一个指向它的链接（不需要管理员权限）。
-- 应用更新或被移动后路径会变：启动时检查已接入工具的配置里的路径，不一致就提示「重新接入」。
-
-### 3.5 生命周期
-
-- 关窗口 ≠ 退出：服务要一直在（Claude Code 随时会连、钩子随时会触发），窗口关掉后留在托盘 / 菜单栏。第一次关窗口时说明一次。
-- 托盘菜单：打开、暂停采集、状态一行（「采集中 · 待确认 3」）、退出。
-- 单实例：再次启动只把已有窗口带到前台。
-- 开机启动：设置里的开关，默认关。
-- 退出时：停止接新请求，等当前的写入和抽取窗口结束（最多几秒），关闭数据库。
-
-## 4. 资料库在哪
-
-- 默认 `~/zhiwo`（和命令行一致，方便用编辑器直接看 Markdown）。首次启动让你选：新建，或打开已有的。
-- 应用自己的设置（窗口位置、选中的资料库路径、开关）放在系统的应用数据目录，不放进资料库。
-- 模型的 key 仍在资料库的 `.zhiwo/.env`（现有约定），由设置页读写；界面只显示「已填」和末四位，从不把 key 传给界面进程。**待定**：是否改存系统钥匙串（更安全，但命令行和钩子里的后台进程就读不到了，需要另想办法）。第一版先沿用 `.env`。
-
-## 5. 界面
-
-只做桌面布局：左侧导航（对话 / 记忆 / 连接 / 我），中间内容，对话页右侧可收起的「这次用到的记忆」。窗口最小宽度 720，不做窄屏适配。
-
-页面内容按 client-app.md。相对上一版（已回退）要**新增**的，都是没有终端以后必须有的：
-
-| 新增 | 内容 |
+| 维度 | 选用 Electron ≥ 35 |
 | --- | --- |
-| 首次启动 | 选择或新建资料库；写几句 `me.md`；可跳过的三步：配置模型、接入本地工具、导入历史对话 |
-| 模型设置（我） | LLM 和嵌入模型：服务商、地址、模型名、key；「测试一下」按钮；说明什么功能依赖它 |
-| 接入本地工具（连接） | 检测本机装了哪些（Claude Code、Codex、Cursor、Gemini CLI、DeepSeek Harness）；每个一个「接入」按钮，点击后先显示**会改哪些文件、改成什么**（现有 `connect --dry-run` 的输出），确认后才写；已接入的显示状态和「重新接入」「移除」 |
-| 服务状态（连接） | 本地服务地址和端口、采集开关、队列里几个、最近一次抽取、失败的；网页端连接的开关 |
-| 导入（连接 → 数据来源） | 拖入导出包；先显示预览（多少段对话、时间范围、大约多少 token）；导入后进「消化」：分拣结果、预算、开始 |
-| 健康检查（我） | `zhiwo doctor` 的结果和「标为待复核」 |
-| 技能、实体、风格卡 | 第一版只读展示在「记忆」里各一个分段；编辑和批准放第二版（批准技能除外：待批准的技能出现在待处理里） |
+| **SQLite 运行时** | `@zhiwo/core` 全部存储基于 Node 原生 `node:sqlite`（`engines >= 22.13`）。Electron 35+ 主进程与 `utilityProcess` 直接自带兼容的 `node:sqlite`，**零额外打包 90 MB Node 二进制体积，也不需要维护主进程 ↔ 子进程生命周期** |
+| **内置 CLI 执行** | 设置 `ELECTRON_RUN_AS_NODE=1` 直接以应用自身可执行文件拉起内置的 `cli/bin.js`，外部工具的 Hook 与 stdio MCP 复用同一份运行库 |
+| **系统能力** | 原生系统托盘/菜单栏常驻、桌面授权通知条、单实例唤醒、文件拖拽导入、开机自启均成熟可用 |
+| **退路条件** | 若 M0 实测 Electron 对 `node:sqlite` 或 `sqlite-vec` 动态库加载存在宿主环境问题：`node:sqlite` 不可用则退回 Tauri + 独立打包 Node；仅 `sqlite-vec` 不可用则按现有架构优雅退回 JS 向量比对，其余计划不变 |
 
-聊天需要**流式输出**：现有的 `completeJSON` 是一次返回。新写 `streamChat`（Anthropic / OpenAI 兼容 / Gemini 三家的流式接口），主进程边收边经 IPC 推给界面。工具调用第一版不做：上下文在发送前编译好（`compileSession`），写入靠后台抽取，对话里的卡片由抽取结果生成。
+### `asarUnpack` 解包清单（打包必填）
 
-## 6. 安全边界
+由于外部进程（Claude Code、Cursor 等）与 SQLite 原生扩展无法读取 `app.asar` 虚拟包内部文件，构建配置（`electron-builder`）必须把以下文件解包到 `app.asar.unpacked`：
 
-- 应用接口不在网络上（3.1）。本地 HTTP 服务默认只听 `127.0.0.1`，并检查 `Host` 头，防止恶意网页通过 DNS 重绑定访问。
-- MCP 在本机也要令牌：应用为每个接入的本地工具发各自的令牌写进它的配置（stdio 方式不需要）。
-- 界面进程不拿 key、不拿文件系统；它能做的事 = 预加载脚本暴露的那张清单。
-- 应用在资料库里的身份是 `app`：受信任（话是你亲手输入的），且远程客户端不能使用这个名字（已有的 `remoteLabel` 规则加上 `app`）。
-- 聊天里模型的回复不是你的话：对话存为来源时，只有你的输入算原话（已有规则）。
-- 接入本地工具会改别的工具的配置文件：必须先预览、你点了才写，写前备份（已有）。
-- 现有的全部不变量（AGENTS.md）照旧：统一出口、不受信任的写入先扣住、Markdown 为准、每次修改持锁。
+1. 内置命令行入口产物（`packages/cli/dist/**`）及其包装启动脚本；
+2. `@zhiwo/dsh-plugin` 完整编译目录（供 DeepSeek Harness 外部进程加载）；
+3. `sqlite-vec` 原生动态库二进制（`*.dylib` / `*.so` / `*.dll`）。
 
-## 7. 代码怎么放
+---
 
-```
+## 三、包结构与内核前置解耦
+
+严守 `test/architecture.test.ts` 的**单向依赖、无循环、一条规则单一实现**约束：
+
+```text
 packages/
-  core/        不变
-  server/      不变（HTTP、OAuth、MCP、代理）
-  cli/         不变；多一个被应用调用的入口
-  app-api/     新：应用接口，与传输无关。chat、records、inbox、clients、reads、activity、docs、
-               models、connect、import、services、doctor。纯函数 + Vault，容易测
-  desktop/     新：Electron
-    src/main/      启动、窗口、托盘、IPC 注册、服务和后台任务的生命周期
-    src/preload/   contextBridge：把 app-api 的操作一个个暴露出去
-    src/renderer/  React + TypeScript + Vite（界面）
-    build/         图标、打包配置（electron-builder）
+  core/          内核：新增 tools 探测/配置管理（从 cli 下沉）与 Vault.setClientPolicy
+  server/        服务端：MCP/OAuth/Sync/Proxy（为 HttpHandle 增加 setPublicUrl 与本地弹窗授权挂起）
+  app-api/       【新】传输无关的应用接口层（Typed RPC Actions + 实时事件流 + streamChat），纯 TS 易单测
+  cli/           命令行二进制（connect 改调 @zhiwo/core，自身只留命令行交互与参数解析）
+  desktop/       【新】Electron 桌面客户端
+    src/main/      窗口、托盘、单实例、IPC 路由、HTTP/隧道托管、utilityProcess 调度、fs.watch 推送
+    src/preload/   contextBridge 仅暴露白名单 invoke / subscribe 接口
+    src/renderer/  React + TypeScript + Vite + 纯 CSS（跟随系统深浅色，不引入重 UI 库）
+    build/         图标、electron-builder 与 asarUnpack 配置
+  dsh-plugin/    保持不变
 ```
 
-- 界面仍用 React + TypeScript + Vite、纯 CSS、浅色深色跟系统。状态很少，不引状态库和 UI 库。
-- 对话列表和内容**不再存在浏览器的 localStorage**：来源层里本来就有每段对话的原文（`app` 客户端的来源），列表从那里读。「不记下」的对话只在内存里，关掉就没了，并在界面上说清楚。
-- `app-api` 有单元测试（现有做法：临时资料库 + 脚本化的模型回复）。主进程的 IPC 层薄，靠一组启动级的端到端测试（Playwright 驱动 Electron：启动 → 新建资料库 → 发一条消息 → 看到记录）。
-- CI：现有四个任务不变；加一个 macOS 任务构建应用并跑端到端测试。安装包只在打标签时构建。
+依赖方向（必须单向无环，严禁跨级反向引用 `cli`）：
 
-## 8. 里程碑
+```text
+desktop ──▶ app-api ──▶ server ──▶ core ◀── dsh-plugin
+cli     ──────────────▶ server ──▶ core
+```
 
-每一步结束都能运行、有测试，做完一步再做下一步。
+### 开始写客户端前要在内核补齐的 3 个口子
 
-| 步 | 内容 | 做完的标志 |
+1. **把本机工具探测与配置下沉到 `@zhiwo/core`（单一实现）**
+   - 目前 [connect.ts](file:///Users/qingj/Documents/zhiwo/packages/cli/src/connect.ts) 在 `packages/cli` 内，按规则 `app-api` 禁止反向导入 `cli`。需将工具配置生成与改写核心迁入 `packages/core/src/connect.ts`，CLI 的 `zhiwo connect` 变成它的薄壳。
+   - 在 [tools.ts](file:///Users/qingj/Documents/zhiwo/packages/core/src/tools.ts) 的 `LOCAL_TOOLS` 中补充 **`claude-desktop`**（macOS `~/Library/Application Support/Claude/claude_desktop_config.json`），使本机支持列表达到 7 类工具，并拆分 4 个纯接口：
+     - `detectLocalTools(home?)`：综合检查配置目录、`PATH` 命令、macOS `.app` 包存在性，区分「已安装未接 / 已接入 / 路径过期 / 未安装」；
+     - `inspectToolConnection(target, launch)`：读取各工具现存配置，返回 `{ mcp, sessionStart, capture, pathValid, files }`；
+     - `connectTool(target, launch, { dryRun, enableMcp, enableSessionStart, enableCapture })`：支持三条通道按开关单独写入（写前强制备份 `*.bak-zhiwo`）；
+     - `disconnectTool(target, { dryRun })`：精确摘除 Zhiwo 条目及标记段，保留用户原有其余配置。
+2. **补齐 `Vault.setClientPolicy()` 与按客户端采集开关**
+   - [config.ts](file:///Users/qingj/Documents/zhiwo/packages/core/src/config.ts) 已有完整的 `spaces` / `facets` / `permissions` 数据结构与 `updateConfig()`，在 [vault.ts](file:///Users/qingj/Documents/zhiwo/packages/core/src/vault.ts) 封装持写锁、写审计安全事件（`action: 'policy'` / `security: true`）的 `setClientPolicy(client, patch)`，让界面中的预设档位（编程搭档 / 完全了解我 / 严格只读）与矩阵细调走同一道锁与审计入口。
+3. **补齐服务端热改公网地址与本机授权挂起回调（[http.ts](file:///Users/qingj/Documents/zhiwo/packages/server/src/http.ts) / [oauth.ts](file:///Users/qingj/Documents/zhiwo/packages/server/src/oauth.ts)）**
+   - `HttpHandle` 增加 `setPublicUrl(url: string)` 更新动态 `base` 引用，实现用户开关隧道时免重启热更新 OAuth Protected Resource / Authorization Server 元数据与 `issuer`；
+   - `createOAuth` 增加可选的 `onAuthorizePrompt` 挂起钩子：当桌面客户端主进程在线时，把浏览器发起的 OAuth 授权请求同步弹成桌面确认条，用户点一次 `[允许]` 即刻放行并返回授权码，无需手动输入批准码（同时保留随机批准码表单，手机或异地浏览器依然可用）。
+
+---
+
+## 四、进程分工、实时可观测与安全边界
+
+```text
+┌ Zhiwo.app (Electron ≥ 35) ───────────────────────────────────────────────────────┐
+│                                                                                   │
+│  主进程 Main Process (Node 22+)                                                   │
+│   ├─ @zhiwo/app-api：全部高频毫秒级操作（对话记录、inbox、receipts、strategy、连接）│
+│   ├─ 本地 HTTP 服务：127.0.0.1:8787（/mcp、/mcp/readonly、/v1/ingest|context|sync）│
+│   ├─ 队列与文件监听器：fs.watch(.zhiwo/{activity,receipts}.jsonl, queue/, lock)     │
+│   │    └─ 实时经 IPC 向前端推送脉冲计数/回执/异常告警，并同步刷新托盘红点            │
+│   ├─ Connector 子进程管理器：按需托管 Tailscale Funnel / Cloudflare Tunnel / Proxy │
+│   └─ 系统托盘、全局快捷键、开机自启、~/.local/bin/zhiwo 安装器                      │
+│                                                                                   │
+│  工作进程 utilityProcess（不阻塞 UI，走 write.lock + SQLite WAL 并发读写）         │
+│   └─ 重任务调度：processSources 抽取、backfill 回填、import-chats、internalize、   │
+│                  embed 补建向量、reindex 重建索引、syncVault 跨端增量同步、watch    │
+│                                                                                   │
+│  渲染进程 Renderer（Chromium Sandbox）                                             │
+│   └─ contextIsolation=true, sandbox=true, nodeIntegration=false, CSP strictly app │
+│   └─ 仅通过 window.zhiwo.invoke() / subscribe() 通信，永远拿不到 API Key 与路径写权限│
+│                                                                                   │
+│  内置 CLI 入口：ELECTRON_RUN_AS_NODE=1 "<Zhiwo.app可执行>" "<unpacked/cli/bin.js>" │
+│   └─ 供外部 7 大工具的 Hook / stdio MCP / 独立 CLI 终端直接复用                      │
+└───────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 六项关键工程防线
+
+1. **写锁与并发安全**：客户端主进程、`utilityProcess` 与外部终端里的 `claude-code` / `cursor` MCP 进程通过同一把 `.zhiwo/write.lock` 协作。由于长批写入现已自带约 1 秒锁让渡（`yieldLock`），后台跑万级导入或补建向量时，用户在界面点「确认 / 撤回 / 记一条」或外部钩子入队几乎无感切入，SQLite WAL + `openDatabase` 等待参数共同保证零写冲突。
+2. **远程 Connector 通道彻底物理隔离**：
+   - **方式 A（本机托管固定隧道）**：隧道（`tailscale funnel` / `cloudflared`）仅转发 `127.0.0.1:8787` 的标准 MCP/OAuth 端口；桌面端管理接口**根本不在 HTTP 上监听**，外网不可能访问 UI 与本地文件操作。
+   - **方式 B（绑定云端同步节点）**：客户端周期性调用 `@zhiwo/core/sync.ts` 与用户自托管 VPS/NAS 的 `zhiwo serve` 增量同步（仅同步非 `vault` 记录与允许同步的非 `local-only` 来源，本地保留独立的 `history.sqlite` 与 `auth.sqlite`）。
+   - **远程信任隔离**：`oauth.ts` 按回调域将网页端自动归为 `claude-ai` / `chatgpt` / `grok` 并锁为默认 `untrusted`（与 [AGENTS.md](../../AGENTS.md) 规则一致，即使动态注册提交 `claude-code` 也会被 `remoteLabel` 强改前缀为 `web-claude-code`），网页端写回的任何内容必先落入「治理与观测 → 待办」待人类点确认。
+3. **API Key 隔离**：所有 `.zhiwo/.env` 的读写仅发生于主进程；发往渲染进程的状态对象统一脱敏为 `{ provider, model, baseUrl, hasKey, keyHint: '****12ab' }`。
+4. **流式对话与原话保真（`streamChat`）**：在 `@zhiwo/app-api` 实现针对 Anthropic / OpenAI Compatible / Gemini 的流式输出（`streamChat`），每轮对话默认使用 `compileSessionOrPack()` 注入当前上下文。用户在聊天页输入的消息记作 `app` 客户端来源（`trusted`，本人原话 `verbatim`），而模型侧触发的观察写入仍严格过依据门禁与注入规则检查（`guard.ts`）；开启「无痕」时仅保留在渲染层内存状态，不调用 `SourceStore`、不抽取、不写回执。
+5. **CLI 路径漂移自愈**：应用更新或被拖入 `/Applications` 后安装路径发生变化时，启动即调用 `inspectToolConnection` 校验各工具配置中的二进制路径；发现失效时在界面顶部与「连接」页直接突出显示 `[一键修复路径]`。
+6. **测试友好**：`@zhiwo/app-api` 保持纯粹输入输出（注入临时资料库与假 `Embedder`/`LLM`/`connect` 执行器），跑全量单测不需要启动 Electron 窗口；桌面端自身配合少量 Playwright Electron 集成测试守住关键主路径。
+
+---
+
+## 五、重排后的实施里程碑（M0～M6）
+
+围绕「尽快跑通全量连接管控与可观测中心 → 再打磨全套记忆资产 → 最后接入应用内流式对话与打包」推进：
+
+| 里程碑 | 交付内容 | 验收标志 |
 | --- | --- | --- |
-| **M0 验证** | 最小 Electron 工程：主进程里打开 `node:sqlite`、加载 sqlite-vec、跑一遍 core 的测试子集；`ELECTRON_RUN_AS_NODE` 下运行现有 CLI | 一页结论：三项各自行不行。决定走 Electron 还是 Tauri |
-| **M1 骨架** | `packages/desktop`：单实例、窗口、托盘、关窗不退出、自定义协议加载界面、安全设置；启动本地服务；首次启动选择 / 新建资料库 | 双击打开，看到空的四个页面；本机 `curl 127.0.0.1:8787/health` 有响应；退出后端口释放 |
-| **M2 应用接口和只读页面** | `packages/app-api` + IPC；记忆（流水、详情、待处理的查看）、连接（客户端、访问记录）、我（活动记录、健康检查） | 用一个有内容的资料库打开，三个页面的数据和命令行输出一致 |
-| **M3 写操作** | 确认 / 撤回 / 忘掉 / 放行；改信任等级；编辑 `me.md`、`now.md`；模型设置和「测试一下」 | 界面上做的每个操作，`zhiwo log` 里都有对应的一条 |
-| **M4 对话** | `streamChat`；对话页（流式、用到的记忆、不记下）；对话存为来源；后台抽取在应用里跑；三种卡片 | 配好模型后聊一段：回复逐字出现，几秒后出现「已记下」卡片，撤销有效 |
-| **M5 接入和采集** | 自带命令行；接入本地工具（预览 → 确认 → 写入）；队列监视；服务状态 | 在干净的机器上只装应用：点「接入 Claude Code」，开一个 Claude Code 会话，结束后应用里出现这段会话和抽出的记录 |
-| **M6 导入和消化** | 拖入导出包、预览、导入、分拣、按预算消化、进度 | 导入一个 ChatGPT 导出包并消化，全程不开终端 |
-| **M7 打包** | electron-builder 出 macOS 的 dmg（arm64 和 x64）；图标；「安装命令行工具」；开机启动；网页端连接的开关 | 把 dmg 拷到另一台没有 Node 的 Mac 上能装能用 |
+| **M0 运行时验证** | 验证 Electron ≥ 35 主进程与 `utilityProcess` 中的 `node:sqlite`（含 FTS5 trigram）、`sqlite-vec` 动态库加载及 `ELECTRON_RUN_AS_NODE` 跑现有 CLI 测试子集 | 输出一页验证结论与 `asarUnpack` 验证清单，确认无兼容性阻断 |
+| **M1 内核补口与 `app-api`** | 将 `connect` 能力下沉进 `@zhiwo/core`（补 `claude-desktop`、`detect`/`inspect`/`connect(三通道独立开关)`/`disconnect`）；新增 `Vault.setClientPolicy`；为 `HttpHandle` 增加 `setPublicUrl` 与本地 OAuth 授权挂起回调；新建 `packages/app-api` 与全量单测 | 现有测试全绿，新增 `app-api` 单测覆盖全部 RPC action，且 `test/architecture.test.ts` 零报错 |
+| **M2 桌面骨架与实时心跳** | `packages/desktop`：单实例、窗口/托盘常驻、安全沙箱与自定义协议、内置 HTTP 服务自启、`utilityProcess` 任务调度器、`fs.watch` 实时推送与左下角心跳状态胶囊、首次打开/创建资料库引导 | 打开桌面窗口，托盘、状态灯正常运行；终端跑 CLI 记一条记录，应用内毫秒级无刷新更新数字 |
+| **M3 `🔌 连接` 与 `🧭 治理与观测`** | 本机 7 类工具自动探测、单工具抽屉（3 通道开关 + 权限预设/矩阵 + 编译预览 + 一键断开/修复）；方式 A（Tailscale/Cloudflare 固定隧道）与方式 B（云端节点）Connector 向导 + 本机桌面弹窗授权；治理 6 合 1 清零流、`now.md` 草案对比、实时流水线/重试、AI 读取账单、安全审计与 `scan` | 在真实 macOS 环境点「接入 Cursor / Claude 桌面版」，开启真实对话能看到队列实时状态、读取账单与待确认卡片；网页端 Claude/ChatGPT 可通过隧道+本机弹条授权完成连接 |
+| **M4 `🧠 记忆`、来源管线与 `⚙️ 设置`** | 空间账本与 `--as-of` 历史回溯、六维画像与置顶、`me/now/glossary` 编辑、实体专页与按实体归纳、语言原句勾选放行、技能管理、时间流与 `timeline`/版本 `undo`；拖拽导入与回填预览、来源隐私开关；模型配置连通测试、`zhiwo sync`、CLI 软链安装与 `doctor` | 全量离线导入、隐私隔离、实体归纳、版本回滚、跨端增量同步全流程不经终端全部跑通 |
+| **M5 `💬 对话`（默认首页）** | 新对话空态脉搏卡与首次发现引导卡；Anthropic / OpenAI Compatible / Gemini `streamChat` 流式对话；右侧「本轮用到的记忆」面板；行内「已记下 / 我注意到…」交互卡片与无痕开关；无 LLM 时的降级速记模式 | 配好模型后自然聊天：回复逐字流式出现，说出新偏好当场显示「已记下」卡片且可撤销，回复下可展开溯源记忆并当场修改/设为 `vault` |
+| **M6 端到端回归与 macOS 打包** | Playwright 驱动 Electron 关键路径端到端测试；`electron-builder` 输出 `arm64 / x64` `.dmg`；开机自启与路径移动自愈测试 | 拷贝 `.dmg` 到一台未装 Node.js 的干净 Mac 上安装运行，本机工具接入、连接与后台采集全部正常 |
 
-M0～M4 是「能用的第一版」，M5～M7 是「能发给别人的第一版」。
+---
 
-## 9. 风险和没想清楚的
+## 六、对应文档关系说明
 
-| 风险 | 应对 |
-| --- | --- |
-| Electron 的 Node 不支持 `node:sqlite` 或扩展加载 | M0 先验证；退路是 Tauri + Node 子进程 |
-| sqlite-vec 是预编译的原生文件，要随应用打包、要和 Electron 的架构匹配，签名后要能加载 | M0 一并验证；不行就不带，功能上只是大库时变慢 |
-| 应用自带的 CLI 路径会随更新 / 移动变化，已接入的工具配置失效 | 启动时自检并提示重新接入（3.4） |
-| 应用和命令行、钩子进程同时写一个资料库 | 已有写锁和进程锁；M5 里加一条多进程并发的端到端测试 |
-| 未签名的应用在 macOS 上打开要手动放行，自带命令行可能被隔离 | 第一版在说明里写清楚；签名和公证列入之后的事 |
-| 主进程里同步的 SQLite 调用卡住窗口 | 长任务进工具进程（3.3）；普通读写都是毫秒级，留在主进程 |
-
-待定的三件事：
-
-1. **Electron 还是 Tauri**（建议 Electron，M0 的结果可能改变结论）。
-2. **网页端连接要不要做进应用**（建议做成默认关闭的开关，放在 M7）。
-3. **key 放 `.env` 还是系统钥匙串**（建议第一版 `.env`）。
-
-## 10. 和现有文档的关系
-
-- client-app.md：页面设计仍有效；「怎么实现」「桌面端」「依赖和顺序」三节以本文为准，开工时改写那三节并删掉手机和 PWA 的内容。
-- roadmap.md：D5 改为指向本文，按 M0～M7 记进度。
-- 上一版网页应用的代码已回退，不保留；其中可以照搬的只有页面组件的写法和 `/v1/app` 的处理逻辑（改成 `app-api` 里的函数）。
+- [client-app.md](../client-app.md)：本文档的唯一**产品形态与交互设计**权威源；
+- [roadmap.md](../roadmap.md)：`D5` 项统一跟踪 `M0～M6` 进度；
+- [packages/server/src/ui.ts](../../packages/server/src/ui.ts)（`zhiwo ui`）：保留为纯终端用户的无桌面应急控制台，不做重型 SPA 同步。

@@ -65,7 +65,7 @@ C1、C2、C3（跨对话 + 按实体归纳）、C4、C6、`glossary.md`、`write
 | E7 | 浏览器扩展 |
 | D4 | 落盘加密 |
 | D2 | 完整评测 |
-| D5 | 桌面客户端应用（见 [plans/desktop-app.md](plans/desktop-app.md)） |
+| D5 | 桌面客户端应用（交互设计见 [client-app.md](client-app.md)，架构与 `M0～M6` 里程碑见 [plans/desktop-app.md](plans/desktop-app.md)） |
 | D1 | 批量忘记、标记有问题 |
 
 ## 已知的不足

@@ -310,7 +310,7 @@ claude.ai（含 Claude Duet）、ChatGPT、Gemini、Grok 网页端可通过 OAut
 | [docs/architecture.md](docs/architecture.md) | 包依赖、模块分层、单一规则守则与架构测试契约 |
 | [docs/roadmap.md](docs/roadmap.md) | 阶段进度、下一步顺序与已知不足 |
 | [docs/reference.md](docs/reference.md) | 文件格式、配置项、环境变量、全量 CLI 命令与 MCP 工具 |
-| [docs/client-app.md](docs/client-app.md) | 客户端设想：主页是聊天的桌面和手机应用（未开始） |
+| [docs/client-app.md](docs/client-app.md) | 桌面客户端设想：对话首页、治理与观测中心、本机 Agent 自动接入与多端 Connector（实施架构见 [docs/plans/desktop-app.md](docs/plans/desktop-app.md)） |
 
 ## 开发
 
