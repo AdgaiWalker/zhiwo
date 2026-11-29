@@ -17,4 +17,4 @@ zhiwo status               # 查看资料库与模型配置
 - `src/ops.ts`：来源层、回填、导入、流水线处理、历史与导出同步等长命令体实现。
 - `src/remote.ts`：`zhiwo serve`、`zhiwo connect --remote`、`zhiwo token` 与静态导出（`USER.md` / `SOUL.md` / `instructions` / `agent-skill`）实现。
 - `src/interactive.ts`：冷启动引导向导 `zhiwo onboard` 与单键交互审阅 `zhiwo inbox -i`。
-- `src/connect.ts`：往本机 6 个 AI 客户端配置写入 MCP 服务、钩子或插件，改动前备份为 `*.bak-zhiwo`，只替换自己的条目。
+- `src/connect.ts`：调用 `@zhiwo/core` 的 `connect` / `detectTools`，往本机 AI 客户端配置（Claude Code、Claude Desktop、Codex、Cursor、Gemini CLI、Antigravity、dsh）写入 MCP 服务、钩子或插件，改动前备份为 `*.bak-zhiwo`。

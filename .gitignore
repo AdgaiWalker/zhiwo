@@ -9,3 +9,4 @@ dist/
 .zhiwo/
 vault/
 *.tsbuildinfo
+release/

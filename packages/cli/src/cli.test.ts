@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connect, quoteArg, upsertCodexToml } from './connect.js';
+import { connect, quoteArg, upsertCodexToml } from '@zhiwo/core';
 
 /** These tests run the BUILT cli (npm run build first) with a fake HOME. */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url));

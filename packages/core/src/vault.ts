@@ -8,8 +8,8 @@ import { touchLock, withFileLock, yieldLock } from './lock.js';
 import { History, appendActivity, appendJsonlWithRotation, contentHash, readActivity, type Activity, type Revision } from './history.js';
 import { SourceStore } from './sources.js';
 import {
-  captureConfigOf, configPath, initConfig, policyFor, readConfig, removePinIn, setCaptureIn, setContextPacksEnabledIn,
-  setPinIn, setTrustIn, updateConfig, type CaptureConfig, type VaultConfig,
+  captureConfigOf, configPath, initConfig, policyFor, readConfig, removePinIn, setCaptureIn, setClientPolicyIn,
+  setContextPacksEnabledIn, setPinIn, setTrustIn, updateConfig, type CaptureConfig, type ClientPolicyPatch, type VaultConfig,
 } from './config.js';
 import { atomicWrite } from './fsutil.js';
 import { scanMemoryText } from './guard.js';
@@ -352,10 +352,29 @@ export class Vault {
     return this.captureConfig();
   }
 
+  /** Turn capture on or off for a specific client tool (`claude-code`, `cursor`, `dsh`, …). */
+  setClientCapture(client: string, on: boolean): CaptureConfig {
+    this.locked(() => updateConfig(this.root, (raw) => setCaptureIn(raw, on, { client })));
+    this.activity({ action: 'capture-config', detail: `client:${client} → ${on ? '开' : '关'}` });
+    return this.captureConfig();
+  }
+
   /** Set a client's trust level in config.json, keeping the rest of its entry. */
   setTrust(client: string, trust: 'trusted' | 'untrusted'): void {
     this.locked(() => updateConfig(this.root, (raw) => setTrustIn(raw, client, trust)));
     this.activity({ action: 'trust', detail: `${client} → ${trust}` });
+  }
+
+  /** Update a client's granular access policy (`spaces`, `facets`, `permissions`, `trust`, or preset). */
+  setClientPolicy(client: string, patch: ClientPolicyPatch): ClientPolicy {
+    this.locked(() => updateConfig(this.root, (raw) => setClientPolicyIn(raw, client, patch)));
+    const next = this.policy(client);
+    this.activity({
+      action: 'client-policy',
+      detail: `${client} (${next.trust ?? 'untrusted'}; ${patch.preset ?? next.spaces.join(',')})`,
+      security: true,
+    });
+    return next;
   }
 
   /** Pin a record into a context scope (`*` or a valid context path, max 5 per scope). */
@@ -833,6 +852,52 @@ export class Vault {
 
   forget(id: string, opts: { hard?: boolean } = {}, now = new Date()): Item {
     return this.locked(() => this.forgetUnlocked(id, opts, now));
+  }
+
+  /** Edit an existing record's content or metadata under the write lock while preserving history. */
+  updateItem(
+    id: string,
+    patch: { body?: string; title?: string; visibility?: Visibility; facet?: Facet; tags?: string[]; appliesTo?: string[] },
+    now = new Date(),
+  ): Item {
+    if (patch.visibility !== undefined && !isVisibility(patch.visibility)) throw new Error(`invalid visibility: ${patch.visibility}`);
+    if (patch.facet !== undefined && !isFacet(patch.facet)) throw new Error(`unknown facet: ${String(patch.facet)}`);
+    const appliesTo = patch.appliesTo?.map((c) => c.trim().toLowerCase()).filter(Boolean);
+    if (appliesTo) for (const c of appliesTo) if (!isValidContext(c)) throw new Error(`invalid applies_to: ${c}`);
+    return this.locked(() => {
+      const found = this.mustGet(id);
+      const body = patch.body !== undefined ? patch.body.trim() : found.item.body;
+      if (!body) throw new Error('body cannot be empty');
+      const prevDefaultTitle = found.item.body.split('\n')[0]!.slice(0, 120);
+      const title = patch.title !== undefined
+        ? (patch.title.trim() || body.split('\n')[0]!).slice(0, 120)
+        : (patch.body !== undefined && found.item.title === prevDefaultTitle ? body.split('\n')[0]!.slice(0, 120) : found.item.title);
+      const next: Item = {
+        ...found.item,
+        body,
+        title,
+        visibility: patch.visibility ?? found.item.visibility,
+        facet: patch.facet ?? found.item.facet,
+        tags: patch.tags ? patch.tags.map((t) => t.trim()).filter(Boolean) : found.item.tags,
+        appliesTo: appliesTo ?? found.item.appliesTo,
+        updated: now.toISOString(),
+      };
+      const oldAbs = join(this.root, found.path);
+      const newAbs = this.pathFor(next);
+      if (oldAbs !== newAbs && existsSync(oldAbs)) {
+        const prevText = readFileSync(oldAbs, 'utf8');
+        const prevRev = parseItem(prevText, found.item.space)?.rev ?? 1;
+        this.history.record({
+          id: next.id, rev: prevRev, ts: now.toISOString(), actor: this.actor, via: this.via,
+          action: 'update', text: prevText, path: found.path,
+        });
+        next.rev = prevRev + 1;
+        rmSync(oldAbs, { force: true });
+      }
+      this.write(next, newAbs, 'update');
+      this.activity({ action: 'update', ids: [id], detail: patch.visibility ? `visibility=${patch.visibility}` : undefined });
+      return next;
+    });
   }
 
   /** Back to the previous version, or to stored version `toRev` (`zhiwo history` lists them). */

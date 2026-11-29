@@ -10,7 +10,7 @@ import { AuthStore, type TokenInfo } from './auth.js';
 import { HttpError, cleanUrl, corsHeaders, json, readBody, requestPath } from './httpUtil.js';
 import { cleanConversationId } from './conversation.js';
 import { createServer } from './mcp.js';
-import { createOAuth } from './oauth.js';
+import { createOAuth, type PendingAuthRequest } from './oauth.js';
 
 /**
  * `zhiwo serve`: the same MCP server over Streamable HTTP, for clients that
@@ -44,6 +44,8 @@ export interface HttpOptions {
   sessionIdleMs?: number;
   /** DNS lookup override for validating dynamic client metadata URLs (tests). */
   lookup?: (host: string) => Promise<{ address: string }[]>;
+  /** Triggered when a browser hits GET /oauth/authorize so desktop UI can offer one-click approval. */
+  onAuthorizeRequest?: (req: PendingAuthRequest) => void;
 }
 
 export interface HttpHandle {
@@ -51,6 +53,11 @@ export interface HttpHandle {
   url: string;
   approvalCode: string;
   auth: AuthStore;
+  /** Hot-update the public external URL (e.g. when a local tunnel turns on/off) without restarting the server. */
+  setPublicUrl(publicUrl?: string): string;
+  getPublicUrl(): string;
+  pendingAuthRequests(): PendingAuthRequest[];
+  resolveAuthRequest(id: string, decision: 'approve' | 'deny', label?: string): boolean;
   close(): Promise<void>;
 }
 
@@ -68,7 +75,9 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   const sessions = new Map<string, Session>();
   let base = cleanUrl(opts.publicUrl ?? '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
-  const oauth = createOAuth({ auth, root: opts.root, approvalCode, base: () => base, lookup: opts.lookup });
+  const oauth = createOAuth({
+    auth, root: opts.root, approvalCode, base: () => base, lookup: opts.lookup, onAuthorizeRequest: opts.onAuthorizeRequest,
+  });
 
   const baseParts = () => {
     const u = new URL(base);
@@ -318,10 +327,21 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
     server.listen(opts.port ?? 8787, opts.host ?? '127.0.0.1', () => resolve());
   });
   const addr = server.address() as AddressInfo;
-  if (!base) base = `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`;
+  const listenUrl = `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`;
+  if (!base) base = listenUrl;
 
   return {
-    server, url: base, approvalCode, auth,
+    server,
+    get url() { return base; },
+    approvalCode,
+    auth,
+    setPublicUrl(nextUrl?: string) {
+      base = nextUrl?.trim() ? cleanUrl(nextUrl.trim()) : listenUrl;
+      return base;
+    },
+    getPublicUrl() { return base; },
+    pendingAuthRequests: () => oauth.listPending(),
+    resolveAuthRequest: (id, decision, label) => oauth.resolvePending(id, decision, label),
     async close() {
       clearInterval(sweep);
       for (const s of sessions.values()) await s.transport.close().catch(() => {});

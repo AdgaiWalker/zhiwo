@@ -119,8 +119,11 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
     try { req = JSON.parse(raw) as CaptureRequest; } catch { out.skipped.push({ request: file, reason: 'unreadable' }); rmSync(file, { force: true }); continue; }
     const space = spaceForCwd(req.cwd);
     const slug = space.startsWith('projects/') ? space.slice('projects/'.length) : '';
-    if (!cfg.enabled || (slug && cfg.excludeProjects.includes(slug))) {
-      out.skipped.push({ request: file, reason: !cfg.enabled ? 'capture off' : `project ${slug} excluded` });
+    if (!cfg.enabled || (slug && cfg.excludeProjects.includes(slug)) || cfg.excludeClients.includes(req.client)) {
+      out.skipped.push({
+        request: file,
+        reason: !cfg.enabled ? 'capture off' : cfg.excludeClients.includes(req.client) ? `client ${req.client} capture off` : `project ${slug} excluded`,
+      });
       done();
       continue;
     }

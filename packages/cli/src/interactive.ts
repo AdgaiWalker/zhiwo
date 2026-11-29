@@ -2,10 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
-  SkillStore, TRANSCRIPT_CLIENTS, Vault, applyProposedNow, compileSessionOrPack, embedConfigFromEnv,
-  isLlmConfigured, planBackfill, planCompact, readProposedNow, renderItem, runBackfill,
+  SkillStore, TRANSCRIPT_CLIENTS, Vault, applyProposedNow, compileSessionOrPack, connect, embedConfigFromEnv,
+  installedTargets, isLlmConfigured, planBackfill, planCompact, readProposedNow, renderItem, runBackfill,
+  type Target,
 } from '@zhiwo/core';
-import { connect, installedTargets, resolveDshPluginPath, type Target } from './connect.js';
+import { resolveDshPluginPath } from './connect.js';
 import { selfLaunch } from './command.js';
 
 export interface InteractiveIO {

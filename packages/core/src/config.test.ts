@@ -67,7 +67,7 @@ describe('config.ts', () => {
     try {
       vault.setTrust('grok', 'trusted');
       expect(vault.policy('grok').trust).toBe('trusted');
-      expect(vault.setCapture(false, 'acme-api')).toEqual({ enabled: true, excludeProjects: ['acme-api'] });
+      expect(vault.setCapture(false, 'acme-api')).toEqual({ enabled: true, excludeProjects: ['acme-api'], excludeClients: [] });
       expect(vault.readActivity({}).map((a) => a.action)).toEqual(expect.arrayContaining(['trust', 'capture-config']));
     } finally { vault.close(); }
   });

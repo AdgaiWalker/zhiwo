@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Vault, applyProposedNow, collectSyncBundle, syncWithRemote } from '@zhiwo/core';
-import { startHttpServer, startUiServer, type HttpHandle, type UiHandle } from './index.js';
+import { startHttpServer, startUiServer, type HttpHandle, type PendingAuthRequest, type UiHandle } from './index.js';
 
 let rootA: string;
 let rootB: string;
@@ -179,5 +180,78 @@ describe('startUiServer loopback dashboard', () => {
       expect(vCheck.get(held.id)!.item.status).toBe('active');
       expect(applyProposedNow(vCheck).path).toContain('now.md');
     } finally { vCheck.close(); }
+  });
+});
+
+describe('HTTP setPublicUrl hot-update & desktop OAuth prompt callback', () => {
+  it('updates OAuth metadata dynamically via setPublicUrl and supports one-click desktop resolveAuthRequest', async () => {
+    const prompted: PendingAuthRequest[] = [];
+    httpHandle = await startHttpServer({
+      root: rootA,
+      port: 0,
+      approvalCode: 'code-1',
+      embedder: null,
+      onAuthorizeRequest: (r) => prompted.push(r),
+    });
+
+    // Hot-update publicUrl (simulating Tailscale / Cloudflare tunnel starting)
+    const tunnelUrl = 'https://macbook.example.ts.net';
+    expect(httpHandle.setPublicUrl(tunnelUrl)).toBe(tunnelUrl);
+    expect(httpHandle.url).toBe(tunnelUrl);
+    const meta = await (await fetch(`http://127.0.0.1:${(httpHandle.server.address() as any).port}/.well-known/oauth-authorization-server`)).json() as {
+      issuer: string;
+      authorization_endpoint: string;
+    };
+    expect(meta.issuer).toBe(tunnelUrl);
+    expect(meta.authorization_endpoint).toBe(`${tunnelUrl}/oauth/authorize`);
+
+    const localBase = `http://127.0.0.1:${(httpHandle.server.address() as any).port}`;
+    httpHandle.setPublicUrl(localBase);
+
+    // Dynamic client registration -> GET /oauth/authorize -> desktop resolves -> poll gets redirect
+    const reg = await (await fetch(`${localBase}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'], client_name: 'Claude' }),
+    })).json() as { client_id: string };
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const authPage = await fetch(`${localBase}/oauth/authorize?${new URLSearchParams({
+      response_type: 'code',
+      client_id: reg.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 'st1',
+    })}`);
+    const html = await authPage.text();
+    expect(authPage.status).toBe(200);
+    expect(prompted).toHaveLength(1);
+    expect(prompted[0]!.label).toBe('claude-ai');
+    expect(httpHandle.pendingAuthRequests()).toHaveLength(1);
+
+    const pollMatch = /\/oauth\/authorize\/poll\?rid=([^&"]+)&pt=([^"\\]+)/.exec(html)!;
+    expect(pollMatch).toBeTruthy();
+    const pollUrl = `${localBase}/oauth/authorize/poll?rid=${pollMatch[1]}&pt=${pollMatch[2]}`;
+    expect(await (await fetch(pollUrl)).json()).toEqual({ status: 'pending' });
+
+    expect(httpHandle.resolveAuthRequest(prompted[0]!.id, 'approve')).toBe(true);
+    const resolved = await (await fetch(pollUrl)).json() as { status: string; redirectTo: string };
+    expect(resolved.status).toBe('resolved');
+    const cb = new URL(resolved.redirectTo);
+    expect(cb.searchParams.get('state')).toBe('st1');
+    const code = cb.searchParams.get('code')!;
+    const tok = await (await fetch(`${localBase}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: reg.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: verifier,
+      }),
+    })).json() as { access_token: string };
+    expect(tok.access_token).toMatch(/^zwa_/);
   });
 });

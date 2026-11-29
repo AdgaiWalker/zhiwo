@@ -1,0 +1,109 @@
+import { listAppChats, getAppChat, streamAppChat } from './chat.js';
+import {
+  applyAgentConnect, createConnectorToken, disconnectAgent, getAgentsOverview, getConnectorOverview,
+  getSourceDetail, getStaticExportText, listSources, previewAgentConnect, previewAgentContext,
+  previewBackfill, previewChatImport, previewInternalizeNow, removeSource, resolveConnectorAuth,
+  revokeConnectorToken, runBackfillNow, runChatImportNow, runInternalizeNow, searchSourceTurns,
+  toggleGlobalCapture, updateAgentPolicy, updateSourceFlags,
+} from './connections.js';
+import {
+  actGovernance, exportObservabilityLogs, getGovernance, getObservability, getPulse,
+  remediateReceipt, retryFailedCaptures,
+} from './governance.js';
+import {
+  acceptVoiceCardSamples, createMemory, forgetMemory, generateVoiceCard, getEntityDetail,
+  getMemoryDetail, getPortrait, listSpaces, pinMemory, queryMemories, removeUserSkill,
+  runConsolidateEntities, saveDoc, saveEntity, saveUserSkill, undoMemory, updateMemory,
+} from './memories.js';
+import {
+  getSettings, runVaultSync, saveAppPreferences, saveModelSettings, switchVaultRoot, testModelConnection,
+} from './settings.js';
+import type { AppRuntimeHooks } from './types.js';
+
+export type * from './types.js';
+
+/** Build the bound transport-agnostic Desktop App API facade around runtime hooks. */
+export function createAppApi(hooks: AppRuntimeHooks = {}) {
+  return {
+    getPulse: () => getPulse(hooks),
+    getGovernance: () => getGovernance(hooks),
+    actGovernance: (req: Parameters<typeof actGovernance>[1]) => actGovernance(hooks, req),
+    getObservability: (opts?: Parameters<typeof getObservability>[1]) => getObservability(hooks, opts),
+    remediateReceipt: (opts: Parameters<typeof remediateReceipt>[1]) => remediateReceipt(hooks, opts),
+    retryFailedCaptures: (opts?: Parameters<typeof retryFailedCaptures>[1]) => retryFailedCaptures(hooks, opts),
+    exportObservabilityLogs: (opts: Parameters<typeof exportObservabilityLogs>[1]) => exportObservabilityLogs(hooks, opts),
+
+    listSpaces: () => listSpaces(hooks),
+    queryMemories: (input?: Parameters<typeof queryMemories>[1]) => queryMemories(hooks, input),
+    getMemoryDetail: (id: string) => getMemoryDetail(hooks, id),
+    createMemory: (input: Parameters<typeof createMemory>[1]) => createMemory(hooks, input),
+    updateMemory: ({ id, ...patch }: { id: string } & Parameters<typeof updateMemory>[2]) => updateMemory(hooks, id, patch),
+    pinMemory: (opts: Parameters<typeof pinMemory>[1]) => pinMemory(hooks, opts),
+    undoMemory: (opts: Parameters<typeof undoMemory>[1]) => undoMemory(hooks, opts),
+    forgetMemory: (opts: Parameters<typeof forgetMemory>[1]) => forgetMemory(hooks, opts),
+    getPortrait: (opts?: Parameters<typeof getPortrait>[1]) => getPortrait(hooks, opts),
+    saveDoc: (opts: Parameters<typeof saveDoc>[1]) => saveDoc(hooks, opts),
+    getEntityDetail: (name: string) => getEntityDetail(hooks, name),
+    saveEntity: (input: Parameters<typeof saveEntity>[1]) => saveEntity(hooks, input),
+    runConsolidateEntities: (opts?: Parameters<typeof runConsolidateEntities>[1]) => runConsolidateEntities(hooks, opts),
+    generateVoiceCard: () => generateVoiceCard(hooks),
+    acceptVoiceCardSamples: (samples: Parameters<typeof acceptVoiceCardSamples>[1]) => acceptVoiceCardSamples(hooks, samples),
+    saveUserSkill: (markdown: string) => saveUserSkill(hooks, markdown),
+    removeUserSkill: (slug: string) => removeUserSkill(hooks, slug),
+
+    getAgentsOverview: () => getAgentsOverview(hooks),
+    previewAgentConnect: (opts: Parameters<typeof previewAgentConnect>[1]) => previewAgentConnect(hooks, opts),
+    applyAgentConnect: (opts: Parameters<typeof applyAgentConnect>[1]) => applyAgentConnect(hooks, opts),
+    disconnectAgent: (target: Parameters<typeof disconnectAgent>[1]) => disconnectAgent(hooks, target),
+    updateAgentPolicy: (opts: Parameters<typeof updateAgentPolicy>[1]) => updateAgentPolicy(hooks, opts),
+    toggleGlobalCapture: (opts: Parameters<typeof toggleGlobalCapture>[1]) => toggleGlobalCapture(hooks, opts),
+    previewAgentContext: (opts: Parameters<typeof previewAgentContext>[1]) => previewAgentContext(hooks, opts),
+    getConnectorOverview: () => getConnectorOverview(hooks),
+    createConnectorToken: (label: string) => createConnectorToken(hooks, label),
+    revokeConnectorToken: (idOrLabel: string) => revokeConnectorToken(hooks, idOrLabel),
+    resolveConnectorAuth: (opts: Parameters<typeof resolveConnectorAuth>[1]) => resolveConnectorAuth(hooks, opts),
+    getStaticExportText: (opts: Parameters<typeof getStaticExportText>[1]) => getStaticExportText(hooks, opts),
+    configureTunnel: (opts: Parameters<NonNullable<AppRuntimeHooks['configureTunnel']>>[0]) => {
+      if (!hooks.configureTunnel) throw new Error('仅桌面应用支持托管公网隧道');
+      return hooks.configureTunnel(opts);
+    },
+    configureProxy: (opts: Parameters<NonNullable<AppRuntimeHooks['configureProxy']>>[0]) => {
+      if (!hooks.configureProxy) throw new Error('仅桌面应用支持启动日志代理');
+      return hooks.configureProxy(opts);
+    },
+    listSources: (opts?: Parameters<typeof listSources>[1]) => listSources(hooks, opts),
+    getSourceDetail: (ref: string) => getSourceDetail(hooks, ref),
+    searchSourceTurns: (opts: Parameters<typeof searchSourceTurns>[1]) => searchSourceTurns(hooks, opts),
+    updateSourceFlags: (opts: Parameters<typeof updateSourceFlags>[1]) => updateSourceFlags(hooks, opts),
+    removeSource: (ref: string) => removeSource(hooks, ref),
+    previewBackfill: (opts?: Parameters<typeof previewBackfill>[1]) => previewBackfill(hooks, opts),
+    runBackfillNow: (opts?: Parameters<typeof runBackfillNow>[1]) => runBackfillNow(hooks, opts),
+    previewChatImport: (opts: Parameters<typeof previewChatImport>[1]) => previewChatImport(hooks, opts),
+    runChatImportNow: (opts: Parameters<typeof runChatImportNow>[1]) => runChatImportNow(hooks, opts),
+    previewInternalizeNow: (opts?: Parameters<typeof previewInternalizeNow>[1]) => previewInternalizeNow(hooks, opts),
+    runInternalizeNow: (opts?: Parameters<typeof runInternalizeNow>[1]) => runInternalizeNow(hooks, opts),
+
+    listAppChats: () => listAppChats(hooks),
+    getAppChat: (id: string) => getAppChat(hooks, id),
+    streamAppChat: (opts: Parameters<typeof streamAppChat>[1], onDelta?: (delta: string) => void) => streamAppChat(hooks, opts, onDelta),
+
+    getSettings: () => getSettings(hooks),
+    saveModelSettings: (input: Parameters<typeof saveModelSettings>[1]) => saveModelSettings(hooks, input),
+    testModelConnection: (opts: Parameters<typeof testModelConnection>[1]) => testModelConnection(hooks, opts),
+    saveAppPreferences: (patch: Record<string, unknown>) => saveAppPreferences(hooks, patch),
+    runVaultSync: (opts?: Parameters<typeof runVaultSync>[1]) => runVaultSync(hooks, opts),
+    switchVaultRoot: (opts: Parameters<typeof switchVaultRoot>[1]) => switchVaultRoot(hooks, opts),
+    installCliSymlink: () => hooks.installCliSymlink?.() ?? { ok: false, error: '仅桌面应用支持自动创建命令软链' },
+    openVaultFolder: () => hooks.openVaultFolder?.() ?? false,
+  };
+}
+
+export type AppApi = ReturnType<typeof createAppApi>;
+export type AppAction = keyof AppApi;
+
+/** Dispatch one named RPC action from IPC or HTTP adapters without exposing dynamic arbitrary code. */
+export async function dispatchAppAction(api: AppApi, action: AppAction, payload?: unknown): Promise<unknown> {
+  const fn = api[action];
+  if (typeof fn !== 'function') throw new Error(`unknown action: ${String(action)}`);
+  return (fn as (arg?: unknown) => Promise<unknown> | unknown)(payload);
+}

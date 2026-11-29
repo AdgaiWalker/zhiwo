@@ -13,8 +13,8 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsc -b packages/cli packages/dsh-plugin",
-    "typecheck": "tsc -b packages/cli packages/dsh-plugin",
+    "build": "tsc -b packages/cli packages/dsh-plugin packages/app-api packages/desktop && npm --prefix packages/desktop run build:renderer",
+    "typecheck": "tsc -b packages/cli packages/dsh-plugin packages/app-api packages/desktop && npm --prefix packages/desktop run typecheck:renderer",
     "test": "vitest run",
     "zhiwo": "node packages/cli/dist/bin.js",
     "eval": "node scripts/eval-extraction.mjs"

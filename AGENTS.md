@@ -39,7 +39,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   evidence gates in `extract.ts`, otherwise it is recorded as a conflict.
 - **Writes are held, not trusted.** An active record is injected into every later session, so the write path
   is the injection boundary. Untrusted clients (the default for everything but the built-in local tools:
-  `cli`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `antigravity`, `dsh` — `LOCAL_TOOLS` in `core/tools.ts` plus the CLI) only
+  `cli`, `app`, `claude-desktop`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `antigravity`, `dsh` — `BUILTIN_TRUSTED` in `core/guard.ts` / `CONNECT_TARGETS` in `core/tools.ts`) only
   ever produce held hypotheses, cannot supersede, confirm or delete, and their evidence cannot promote.
   Even trusted MCP clients without explicit `permissions: ['delete']` can only remove their own unconfirmed
   same-session records directly via `forget`; existing, user-owned, or cross-session records are flagged as
@@ -91,7 +91,9 @@ adding a file. In short:
   (tokens), `proxy.ts` (logging proxy), `ui.ts` (loopback-only local management dashboard). `index.ts` only re-exports.
 - `packages/cli` — `bin.ts` parses flags and dispatches; commands live in `src/commands/*.ts` and register
   themselves there; `command.ts` holds the flag table and shared helpers; `ops.ts` / `remote.ts` hold the longer
-  command bodies; `interactive.ts` holds `runOnboard` and `runInteractiveInbox`; `connect.ts` rewrites other tools' configs.
+  command bodies; `interactive.ts` holds `runOnboard` and `runInteractiveInbox`; `connect.ts` delegates to `core/connect`.
+- `packages/app-api` — UI-agnostic application service layer (`chat`, `governance`, `memories`, `connections`, `settings`, `index` action dispatcher) consumed by `@zhiwo/desktop` and tests.
+- `packages/desktop` — Electron desktop client (`src/main` lifecycle, local HTTP/proxy/tunnel/watcher hosting & `cli-shim`, `src/worker` Electron `utilityProcess` jobs, sandboxed `src/preload/index.cts`, and React 19 + Vite 6 `src/renderer`).
 - `packages/dsh-plugin` — DeepSeek Harness (`dsh`) Cordis plugin for turn-1/async context injection and
   per-turn capture. From `@zhiwo/core` it takes redaction, the capture switches (it reads `config.json` through
   `captureConfigAt` on every turn) and the paths of its files; it talks to `zhiwo` as a subprocess.
@@ -101,7 +103,7 @@ nowhere else; a test fails if one is missing there.
 
 ## Architecture rules (checked by `test/architecture.test.ts`)
 
-- Dependencies point one way: `cli → server → core`. No relative imports across packages, no importing a
+- Dependencies point one way: `desktop → app-api → server → core`, `desktop → server → core`, `cli → server → core`, `dsh-plugin → core`. No relative imports across packages, no importing a
   package's own `index.ts` from inside it, no import cycles.
 - **One implementation per rule.** If CLI, MCP and HTTP need the same behaviour, it is a function in `core`
   and they call it. Surfaces never assemble a search themselves — they call `recall()` or another use case.
@@ -112,8 +114,8 @@ nowhere else; a test fails if one is missing there.
 
 ```bash
 npm install
-npm run build        # tsc -b, 0 errors required
-npm run typecheck    # tsc -b packages/cli packages/dsh-plugin, 0 errors required
+npm run build        # tsc -b + vite renderer build, 0 errors required
+npm run typecheck    # tsc -b + desktop renderer typecheck, 0 errors required
 npm test             # vitest; CLI tests run the built dist, so build first
 npx tsc -p tsconfig.test.json   # type-check the tests (vitest does not); CI runs it
 npm run eval         # extraction sample set against a REAL configured LLM; not part of CI

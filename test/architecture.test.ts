@@ -4,7 +4,7 @@
  * the test keeps it from growing back. To change a rule, change it here in the
  * same commit and say why — see docs/architecture.md.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, normalize, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ function sources(pkg: string): string[] {
     .map((f) => posix(join('packages', pkg, 'src', f)));
 }
 
-const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin'] as const;
+const PACKAGES = ['core', 'server', 'cli', 'dsh-plugin', 'app-api', 'desktop'] as const;
 const ALL = PACKAGES.flatMap(sources);
 
 /**
@@ -54,14 +54,30 @@ function imports(file: string): string[] {
   visit(parse(file));
   return out;
 }
-const resolveRelative = (from: string, spec: string) => posix(normalize(join(dirname(from), spec))).replace(/\.js$/, '.ts');
+const resolveRelative = (from: string, spec: string) => {
+  const base = posix(normalize(join(dirname(from), spec)));
+  if (/\.(js|cjs|mjs)$/.test(base)) {
+    const ext = base.endsWith('.cjs') ? '.cts' : base.endsWith('.mjs') ? '.mts' : '.ts';
+    const candidate = base.replace(/\.(js|cjs|mjs)$/, ext);
+    if (existsSync(join(ROOT, candidate))) return candidate;
+    const tsx = base.replace(/\.(js|cjs|mjs)$/, '.tsx');
+    if (existsSync(join(ROOT, tsx))) return tsx;
+    return candidate;
+  }
+  for (const suffix of ['.ts', '.tsx', '.mts', '.cts']) {
+    if (existsSync(join(ROOT, `${base}${suffix}`))) return `${base}${suffix}`;
+  }
+  return base;
+};
 
 describe('package layering', () => {
-  /** What each package may import from the workspace. Dependencies point one way: cli → server → core. */
+  /** What each package may import from the workspace. Dependencies point one way: desktop -> app-api -> server -> core <- dsh-plugin. */
   const MAY_USE: Record<string, string[]> = {
     core: [],
     server: ['core'],
     cli: ['core', 'server', 'dsh-plugin'],
+    'app-api': ['core', 'server'],
+    desktop: ['core', 'server', 'app-api'],
     // Runs inside another tool's process. From core: redaction, the capture switches (it reads config.json
     // through captureConfigAt on every turn), and where its files go (toolHome, dshTranscriptFile).
     'dsh-plugin': ['core'],
@@ -202,7 +218,8 @@ describe('one implementation per rule', () => {
   });
 
   it('surfaces answer "what does Zhiwo know about X" through recall(), not by assembling the search themselves', () => {
-    const bad = [...sources('cli'), ...sources('server')].filter((f) => /\b(hybridRecall|entityNeighbours|servedFilter)\(/.test(read(f)));
+    const bad = [...sources('cli'), ...sources('server'), ...sources('app-api'), ...sources('desktop')]
+      .filter((f) => /\b(hybridRecall|entityNeighbours|servedFilter)\(/.test(read(f)));
     expect(bad).toEqual([]);
   });
 });
@@ -353,7 +370,7 @@ describe('the public surface of @zhiwo/core', () => {
         ? st.exportClause.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text) : []));
     expect(listed.length).toBeGreaterThan(50);
     const consumers = [
-      ...(['server', 'cli', 'dsh-plugin'] as const).flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
+      ...(['server', 'cli', 'dsh-plugin', 'app-api', 'desktop'] as const).flatMap((pkg) => (readdirSync(join(ROOT, 'packages', pkg, 'src'), { recursive: true }) as string[])
         .filter((f) => /\.(ts|mts|cts|tsx)$/.test(f)).map((f) => posix(join('packages', pkg, 'src', f)))),
       ...readdirSync(join(ROOT, 'scripts'), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => `scripts/${e.name}`),
     ].map(identifiers);

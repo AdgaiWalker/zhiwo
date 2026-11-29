@@ -1,0 +1,28 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "composite": true
+  },
+  "include": [
+    "src/main/**/*.ts",
+    "src/preload/**/*.cts",
+    "src/worker/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/renderer"
+  ],
+  "references": [
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../server"
+    },
+    {
+      "path": "../app-api"
+    }
+  ]
+}

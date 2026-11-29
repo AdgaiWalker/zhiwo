@@ -115,7 +115,7 @@ export function createPlugin(deps: Deps) {
     try {
       // The same switches the capture hook obeys: ZHIWO_CAPTURE_OFF, `capture.enabled`, excluded projects.
       const c = captureConfigAt(deps.home);
-      if (!c.enabled) return false;
+      if (!c.enabled || c.excludeClients.includes('dsh')) return false;
       const space = cwd ? spaceForCwd(cwd) : '';
       const slug = space.startsWith('projects/') ? space.slice('projects/'.length) : '';
       if (slug && c.excludeProjects.includes(slug)) return false;

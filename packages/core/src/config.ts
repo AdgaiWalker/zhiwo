@@ -17,9 +17,22 @@ export interface CaptureConfig {
   enabled: boolean;
   /** Project slugs (`owner-repo`) never captured. */
   excludeProjects: string[];
+  /** Local tool client names never captured. */
+  excludeClients: string[];
 }
 
-const DEFAULT_CAPTURE: CaptureConfig = { enabled: true, excludeProjects: [] };
+const DEFAULT_CAPTURE: CaptureConfig = { enabled: true, excludeProjects: [], excludeClients: [] };
+
+export type ClientPolicyPreset = 'coding-partner' | 'full' | 'strict-readonly';
+
+export interface ClientPolicyPatch {
+  preset?: ClientPolicyPreset;
+  trust?: 'trusted' | 'untrusted';
+  spaces?: string[];
+  facets?: string[];
+  permissions?: ('read' | 'propose' | 'write' | 'delete')[] | null;
+  write?: boolean;
+}
 
 export const MAX_PINS_PER_SCOPE = 5;
 
@@ -110,6 +123,9 @@ export function captureConfigOf(cfg: VaultConfig): CaptureConfig {
   return {
     enabled: !captureOffByEnv() && c.enabled !== false,
     excludeProjects: Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : [...DEFAULT_CAPTURE.excludeProjects],
+    excludeClients: Array.isArray((c as Partial<CaptureConfig>).excludeClients)
+      ? (c as Partial<CaptureConfig>).excludeClients!.map(String)
+      : [...DEFAULT_CAPTURE.excludeClients],
   };
 }
 
@@ -129,17 +145,67 @@ export function updateConfig(root: string, change: (raw: Record<string, any>) =>
   atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`);
 }
 
-/** Capture on or off, globally or for one project slug. */
-export function setCaptureIn(raw: Record<string, any>, on: boolean, project?: string): void {
+/** Capture on or off, globally, for one project slug, or for one client. */
+export function setCaptureIn(
+  raw: Record<string, any>,
+  on: boolean,
+  target?: string | { project?: string; client?: string },
+): void {
+  const opts = typeof target === 'string' ? { project: target } : (target ?? {});
   const cur: Partial<CaptureConfig> = raw.capture ?? {};
-  const exclude = new Set(cur.excludeProjects ?? []);
-  if (project) { if (on) exclude.delete(project); else exclude.add(project); }
-  raw.capture = { enabled: project ? cur.enabled !== false : on, excludeProjects: [...exclude] };
+  const excludeProjects = new Set(cur.excludeProjects ?? []);
+  const excludeClients = new Set(cur.excludeClients ?? []);
+  if (opts.project) { if (on) excludeProjects.delete(opts.project); else excludeProjects.add(opts.project); }
+  if (opts.client) { if (on) excludeClients.delete(opts.client); else excludeClients.add(opts.client); }
+  raw.capture = {
+    enabled: (opts.project || opts.client) ? cur.enabled !== false : on,
+    excludeProjects: [...excludeProjects],
+    excludeClients: [...excludeClients],
+  };
 }
 
 /** A client's trust level, keeping the rest of its entry. */
 export function setTrustIn(raw: Record<string, any>, client: string, trust: 'trusted' | 'untrusted'): void {
   raw.clients = { ...(raw.clients ?? {}), [client]: { ...(raw.clients?.[client] ?? {}), trust } };
+}
+
+const PRESET_POLICIES: Record<ClientPolicyPreset, ClientConfig> = {
+  'coding-partner': {
+    trust: 'trusted',
+    spaces: ['work', 'projects/*'],
+    facets: ['decision', 'convention', 'fact', 'note', 'preference', 'voice', 'behavior', 'knowledge', 'thinking'],
+    permissions: ['read', 'propose', 'write'],
+  },
+  full: {
+    trust: 'trusted',
+    spaces: ['*'],
+    facets: ['*'],
+    permissions: ['read', 'propose', 'write', 'delete'],
+  },
+  'strict-readonly': {
+    permissions: ['read'],
+    write: false,
+  },
+};
+
+/** Update a client's full policy entry (spaces, facets, trust, permissions, or a preset). */
+export function setClientPolicyIn(raw: Record<string, any>, client: string, patch: ClientPolicyPatch): void {
+  const prev = (raw.clients && typeof raw.clients === 'object' && !Array.isArray(raw.clients)
+    ? { ...(raw.clients[client] ?? {}) }
+    : {}) as Record<string, any>;
+  const preset = patch.preset ? PRESET_POLICIES[patch.preset] : undefined;
+  const next: Record<string, any> = { ...prev, ...(preset ?? {}) };
+  if (patch.preset && patch.preset !== 'strict-readonly') delete next.write;
+  if (patch.trust !== undefined) next.trust = patch.trust;
+  if (patch.spaces !== undefined) next.spaces = patch.spaces;
+  if (patch.facets !== undefined) next.facets = patch.facets;
+  if (patch.permissions === null) delete next.permissions;
+  else if (patch.permissions !== undefined) {
+    next.permissions = patch.permissions;
+    if (patch.permissions.some((p) => p !== 'read')) delete next.write;
+  }
+  if (patch.write !== undefined) next.write = patch.write;
+  raw.clients = { ...(raw.clients ?? {}), [client]: next };
 }
 
 /** Pin a record id under a context scope (`*` or context path), up to `MAX_PINS_PER_SCOPE`. */

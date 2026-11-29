@@ -195,6 +195,143 @@ export async function completeJSON(prompt: string, options: CompleteOptions = {}
   }
 }
 
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+async function readSse(res: Response, onData: (payload: unknown) => void): Promise<void> {
+  const ctype = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!res.body || ctype.includes('application/json')) {
+    const raw = await res.text();
+    if (raw.trim()) {
+      try { onData(JSON.parse(raw)); } catch { /* ignore */ }
+    }
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    for (;;) {
+      const idx = buf.indexOf('\n');
+      if (idx === -1) break;
+      const line = buf.slice(0, idx).replace(/\r$/, '');
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try { onData(JSON.parse(payload)); } catch { /* ignore partial keepalive */ }
+    }
+  }
+  if (buf.trim().startsWith('data:')) {
+    const payload = buf.trim().slice(5).trim();
+    if (payload && payload !== '[DONE]') {
+      try { onData(JSON.parse(payload)); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * Stream a multi-turn chat reply across Anthropic / OpenAI-compatible / Gemini endpoints.
+ * Falls back gracefully when a compatible provider answers with non-streaming JSON.
+ */
+export async function streamChat(
+  messages: ChatMessage[],
+  onDelta: (delta: string) => void,
+  options: CompleteOptions = {},
+): Promise<{ text: string; provider: LlmProvider; model: string }> {
+  options.signal?.throwIfAborted();
+  const { provider } = LLM_CONFIG;
+  if (!provider || !isLlmConfigured()) {
+    throw new LlmNotConfiguredError('No LLM configured. Set ZHIWO_LLM_PROVIDER and ZHIWO_LLM_API_KEY (or ZHIWO_LLM_BASE_URL for a local model).');
+  }
+  const key = LLM_CONFIG.apiKey(provider);
+  const model = LLM_CONFIG.model || DEFAULT_MODEL[provider];
+  const maxTokens = Math.max(options.maxTokens ?? 2000, LLM_CONFIG.minMaxTokens);
+  const extra = LLM_CONFIG.extraBody;
+  const signals = [options.signal, options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined]
+    .filter((s): s is AbortSignal => !!s);
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  let text = '';
+  const push = (chunk: unknown) => {
+    if (typeof chunk === 'string' && chunk) {
+      text += chunk;
+      onDelta(chunk);
+    }
+  };
+
+  if (provider === 'anthropic') {
+    const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+    const chat = messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content }));
+    const res = await fetchFn(`${LLM_CONFIG.baseUrl || 'https://api.anthropic.com'}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: maxTokens, ...(sys ? { system: sys } : {}), messages: chat, stream: true, ...extra }),
+      signal,
+    });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).slice(0, 200);
+      throw new Error(`LLM request failed: ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`);
+    }
+    await readSse(res, (ev: any) => {
+      if (ev?.type === 'content_block_delta' && ev?.delta?.type === 'text_delta') push(ev.delta.text);
+      else if (Array.isArray(ev?.content)) push(ev.content.filter((b: any) => b?.type === 'text').map((b: any) => b.text).join(''));
+    });
+    return { text, provider, model };
+  }
+
+  if (provider === 'gemini') {
+    const base = LLM_CONFIG.baseUrl || 'https://generativelanguage.googleapis.com';
+    const sys = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+    const contents = messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+    const res = await fetchFn(`${base}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        ...(sys ? { systemInstruction: { parts: [{ text: sys }] } } : {}),
+        contents,
+        generationConfig: { maxOutputTokens: maxTokens },
+        ...extra,
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).slice(0, 200);
+      throw new Error(`LLM request failed: ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`);
+    }
+    await readSse(res, (ev: any) => {
+      const delta = (ev?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? '').join('');
+      push(delta);
+    });
+    return { text, provider, model };
+  }
+
+  const res = await fetchFn(`${LLM_CONFIG.baseUrl || 'https://api.openai.com/v1'}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+    body: JSON.stringify({ model, max_tokens: maxTokens, messages, stream: true, ...extra }),
+    signal,
+  });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 200);
+    throw new Error(`LLM request failed: ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`);
+  }
+  await readSse(res, (ev: any) => {
+    const ch = ev?.choices?.[0];
+    push(ch?.delta?.content ?? ch?.message?.content);
+  });
+  return { text, provider, model };
+}
+
 async function completeOnce(
   provider: LlmProvider,
   prompt: string,

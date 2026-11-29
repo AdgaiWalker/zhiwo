@@ -5,6 +5,6 @@
 export * from './mcp.js';
 export * from './auth.js';
 export * from './http.js';
-export { isSafePublicUrl, labelFor, remoteLabel } from './oauth.js';
+export { isSafePublicUrl, labelFor, remoteLabel, type PendingAuthRequest } from './oauth.js';
 export * from './proxy.js';
 export * from './ui.js';

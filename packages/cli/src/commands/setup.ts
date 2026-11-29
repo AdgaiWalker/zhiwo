@@ -1,5 +1,8 @@
-import { BUILTIN_TRUSTED, LLM_CONFIG, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, isLlmLocal, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, scanMemoryText, statePath } from '@zhiwo/core';
-import { TARGETS, connect, installedTargets, resolveDshPluginPath, type Target } from '../connect.js';
+import {
+  BUILTIN_TRUSTED, LLM_CONFIG, TARGETS, Vault, checkHealth, repairHealth, VectorCache, pipelineStatus, isLlmConfigured, isLlmLocal,
+  connect, embedConfigFromEnv, embedderFromEnv, ensureEmbedded, installedTargets, scanMemoryText, statePath, type Target,
+} from '@zhiwo/core';
+import { resolveDshPluginPath } from '../connect.js';
 import { captureCommand } from '../ops.js';
 import { remoteGuide } from '../remote.js';
 import { fail, openVault, selfLaunch, type Command, type Ctx } from '../command.js';

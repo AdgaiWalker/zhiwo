@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { BASES, FACETS, defaultHome } from '@zhiwo/core';
+import { BASES, FACETS, TARGETS, defaultHome } from '@zhiwo/core';
 import { FLAGS, fail, type Command } from './command.js';
-import { TARGETS } from './connect.js';
 import { commands as ingest } from './commands/ingest.js';
 import { commands as library } from './commands/library.js';
 import { commands as read } from './commands/read.js';

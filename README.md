@@ -71,6 +71,7 @@ zhiwo context                   # 预览 AI 在会话开始时会看到什么
 | 工具 | MCP | 会话开始注入 / 采集 |
 | --- | --- | --- |
 | Claude Code | `claude mcp add --scope user zhiwo …`（未装 CLI 时回退写入 `~/.claude.json`） | `~/.claude/settings.json` 的 `SessionStart` + `Stop` / `PreCompact` / `SessionEnd` |
+| Claude Desktop | 应用标准 MCP 配置文件 `claude_desktop_config.json` | 经 MCP + `checkpoint` 交回会话（桌面应用默认内置信任） |
 | Codex | `~/.codex/config.toml`（`$CODEX_HOME`）的 `[mcp_servers.zhiwo]`，并开启 `[features].hooks` | `~/.codex/hooks.json` 的 `SessionStart` + `Stop`（第一次需要在 Codex 里用 `/hooks` 确认） |
 | Cursor | `~/.cursor/mcp.json` | `~/.cursor/hooks.json` 的 `sessionStart` + `stop` / `preCompact` / `sessionEnd` |
 | Gemini CLI | `~/.gemini/settings.json` 的 `mcpServers.zhiwo`（`trust: true`） | `~/.gemini/settings.json` 的 `SessionStart` + `AfterAgent` / `PreCompress` / `SessionEnd` |
@@ -316,19 +317,22 @@ claude.ai（含 Claude Duet）、ChatGPT、Gemini、Grok 网页端可通过 OAut
 
 ```bash
 npm install
-npm run build                               # tsc -b 完整构建
-npm run typecheck                           # tsc -b packages/cli packages/dsh-plugin
+npm run build                               # tsc -b + Electron 渲染端构建
+npm run desktop                             # 启动知我 Zhiwo 桌面端（对话首页、治理与观测、本机检测接入、Claude/ChatGPT Connector 向导）
+npm run typecheck                           # tsc -b + desktop renderer 类型检查
 npx tsc -p tsconfig.test.json --noEmit      # 对所有测试文件做类型检查
-npm test                                    # vitest 全量测试（CLI 测试依赖构建产物，需先 build）
+npm test                                    # vitest 全量测试（含桌面 Electron M0 与无头端到端）
 ZHIWO_PERF=1 npx vitest run packages/core/src/perf.test.ts   # 1 万条记录规模与延迟基准
 npm run eval                                # 真实 LLM 抽取评测集，见 eval/README.md
 ```
 
-仓库包结构（单向依赖：`cli → server → core`、`dsh-plugin → core`，由 `test/architecture.test.ts` 守护）：
+仓库包结构（单向依赖由 `test/architecture.test.ts` 守护）：
 
-- [packages/core](packages/core)：内核（资料库、Markdown 解析、SQLite 索引、可信度与生命周期、统一出口 `deliver()`、上下文与 L5 工作集编译、语义检索、LLM 抽取与内化、`src/lib` 为从前身项目 Rememly 移植与无 SDK 化的核心库）
-- [packages/server](packages/server)：服务端（stdio / Streamable HTTP MCP 服务、OAuth 2.1 授权与 token、`/v1/ingest` 与 `/v1/context` API、透明日志代理）
-- [packages/cli](packages/cli)：命令行二进制 `zhiwo` 及各客户端接入器 `connect`
+- [packages/core](packages/core)：内核（资料库、Markdown 解析、SQLite 索引、可信度与生命周期、统一出口 `deliver()`、上下文与 L5 工作集编译、语义检索、LLM 抽取与内化、流式对话与本机工具连接、`src/lib` 核心库）
+- [packages/server](packages/server)：服务端（stdio / Streamable HTTP MCP 服务、OAuth 2.1 授权与实时挂钩、`/v1/ingest` 与 `/v1/context` API、透明日志代理、回环控制台）
+- [packages/app-api](packages/app-api)：桌面端无 UI 应用层（对话、治理与观测、记忆管理、Agent/Connector 向导与设置 RPC 分发）
+- [packages/desktop](packages/desktop)：Electron 桌面客户端（托管 HTTP/隧道/监听、`utilityProcess` 后台任务、React 19 桌面界面）
+- [packages/cli](packages/cli)：命令行二进制 `zhiwo` 及交互冷启动向导
 - [packages/dsh-plugin](packages/dsh-plugin)：DeepSeek Harness (`dsh`) 原生 Cordis 插件
 
 ## 许可

@@ -7,7 +7,9 @@
     "baseUrl": ".",
     "paths": {
       "@zhiwo/core": ["packages/core/src/index.ts"],
-      "@zhiwo/server": ["packages/server/src/index.ts"]
+      "@zhiwo/server": ["packages/server/src/index.ts"],
+      "@zhiwo/app-api": ["packages/app-api/src/index.ts"],
+      "@zhiwo/desktop": ["packages/desktop/src/main/entry.ts"]
     }
   },
   "include": ["packages/*/src/**/*.test.ts", "test/**/*.ts"]

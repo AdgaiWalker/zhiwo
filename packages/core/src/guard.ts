@@ -1,4 +1,4 @@
-import { LOCAL_TOOLS } from './tools.js';
+import { CONNECT_TARGETS } from './tools.js';
 import { scanForInjection, type InjectionFinding } from './lib/skillMd.js';
 import type { ClientPolicy } from './types.js';
 
@@ -35,8 +35,8 @@ export interface Permissions {
   delete: boolean;
 }
 
-/** Tools `zhiwo connect` sets up on the user's own machine, plus the CLI itself. */
-export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', ...LOCAL_TOOLS]);
+/** Tools `zhiwo connect` sets up on the user's own machine, plus the CLI and desktop app (`app`). */
+export const BUILTIN_TRUSTED: ReadonlySet<string> = new Set(['cli', 'app', ...CONNECT_TARGETS]);
 
 
 export interface ClientConfig {
@@ -67,11 +67,11 @@ export function resolvePermissions(name: string, cfg: ClientConfig): { trust: Tr
   return { trust, can };
 }
 
-/** Whether `client` was explicitly granted immediate `delete` permission (CLI or explicit `permissions: ['delete']`). */
+/** Whether `client` was explicitly granted immediate `delete` permission (CLI/app or explicit `permissions: ['delete']`). */
 export function hasExplicitDelete(name: string, cfg: ClientConfig): boolean {
   const { trust, can } = resolvePermissions(name, cfg);
   if (trust !== 'trusted' || !can.delete) return false;
-  return name === 'cli' || (Array.isArray(cfg.permissions) && cfg.permissions.includes('delete'));
+  return name === 'cli' || name === 'app' || (Array.isArray(cfg.permissions) && cfg.permissions.includes('delete'));
 }
 
 /** Permissions of a policy. Policies built by hand (tests, embedders) without `can` follow `write`. */

@@ -1,0 +1,33 @@
+{
+  "name": "@zhiwo/app-api",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
+  "description": "Transport-agnostic application API and chat/governance/connector facades for the Zhiwo desktop client",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@zhiwo/core": "0.1.0",
+    "@zhiwo/server": "0.1.0"
+  }
+}

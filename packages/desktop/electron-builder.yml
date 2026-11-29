@@ -1,0 +1,30 @@
+appId: dev.zhiwo.desktop
+productName: Zhiwo
+copyright: Copyright © 2026 Zhiwo Contributors
+directories:
+  output: ../../release
+files:
+  - dist/**/*
+  - package.json
+asarUnpack:
+  - ../cli/dist/**
+  - ../cli/package.json
+  - ../dsh-plugin/dist/**
+  - ../dsh-plugin/package.json
+  - ../core/dist/**
+  - ../server/dist/**
+  - ../app-api/dist/**
+  - "**/node_modules/sqlite-vec*/**"
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+linux:
+  target:
+    - AppImage
+win:
+  target:
+    - nsis

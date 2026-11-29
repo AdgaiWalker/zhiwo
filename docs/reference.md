@@ -265,6 +265,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `support` / `promote` | 加依据；`promote` 表示因此成立 |
 | `confirm` / `retract` / `forget` / `forget-hard` / `undo` | 你的处理 |
 | `compact-merge` / `conflict-resolve` | 重复记录归并 / 冲突对裁决（保留替代或两条并存） |
+| `update` / `doc-edit` / `entity-save` | 桌面端编辑记录正文或可见级别 / 保存根文档（`me.md` / `now.md` / `glossary.md`） / 维护实体与生成实体页 |
+| `connect` / `client-policy` | 写入或移除外部 AI 客户端接入配置 / 调整客户端权限策略预设与矩阵 |
+| `capture-retry` | 将 `queue/failed/` 中的失败采集请求重新入队或重置失败抽取状态 |
 | `now-propose` / `now-apply` | 生成 `now.md` 工作集更新草案 / 确认应用草案 |
 | `sync` | 经 `zhiwo sync` 或 `/v1/sync/*` 写入的跨设备增量同步 |
 | `scan-hold` | `zhiwo scan --hold` 扣住了已生效的记录 |
@@ -307,7 +310,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `trusted` | 读、提议、写入、删除 | 按依据生效：说过的直接成立，观察和推断先作假设 |
 | `untrusted` | 读、提议 | 一律扣住（`held_for: untrusted-client:<名字>`），你确认后才成立 |
 
-- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity`、`dsh` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
+- 没写 `trust` 时：`cli`、`app`、`claude-code`、`claude-desktop`、`codex`、`cursor`、`gemini-cli`、`antigravity`、`dsh` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
 - `permissions` 可以进一步收窄：`read`、`propose`、`write`、`delete` 的子集。它不能给 `untrusted` 的客户端开放 `write` 或 `delete`，提升信任必须显式改 `trust`。
 - 旧写法 `"write": false` 仍然有效，表示只读。
 - 不受信任的客户端：写入的记录不能替代已有记录（想替代的那条记为冲突）；它加的依据（记为 `untrusted: true`）不能让假设或特征成立；它不能替用户「确认」；它不能忘记或撤回记录；非用户主动导入的 `verbatim` 来源默认不进入语言风格分析。
@@ -378,6 +381,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `ZHIWO_EMBED_ON_READ` | 在检索路径（`recall`）中单次最多顺带补建几条未嵌入记录，默认 `10`；设为 `0` 可彻底禁止读路径发起外部嵌入请求 |
 | `ZHIWO_LOG_MAX_BYTES` | `activity.jsonl` 与 `receipts.jsonl` 单个日志文件的体积上限（字节），默认 `10485760`（10 MB，下限 4096）；超出时自动滚动归档为 `.jsonl.1` |
 | `ZHIWO_PERF=1` | 开发用：运行 1 万条记录的规模测试 |
+| `ZHIWO_DESKTOP_HEADLESS=1` | 开发与测试用：Electron 桌面端无窗口启动，验证预加载 IPC 与服务就绪后向标准输出打印状态 |
+| `ELECTRON_RUN_AS_NODE=1` | Electron 二进制标准环境变量：桌面端生成给 MCP / 钩子子进程的垫片用它以自带 Node 22 运行 `zhiwo` CLI |
+| `PATH` | 系统可执行文件搜索路径，本机 AI 工具自动检测用它定位 `claude`、`codex`、`cursor`、`gemini`、`dsh` 等命令行入口 |
 | `ZHIWO_GUARD_MIN_JACCARD` / `ZHIWO_GUARD_MIN_JACCARD_CJK` | 矛盾检测里「两条记录在说同一件事」的词重合下限，取值在 (0,1) 之间，默认 0.5 / 0.1 |
 
 ## 命令
@@ -386,7 +392,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | --- | --- |
 | `zhiwo init` | 创建资料库。不覆盖已有文件 |
 | `zhiwo onboard [--non-interactive]` | 交互式冷启动向导：建库、引导填写核心 `me.md`、检测模型配置、一键接入本机工具并预览 30 天回填范围 |
-| `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|antigravity\|dsh\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Claude 未装 CLI 时回退写入 `~/.claude.json`；Codex 开启 `[features].hooks` 并认 `$CODEX_HOME`；Gemini 设为 `trust: true` 与 `hooksConfig.enabled: true`；Antigravity 写入 `~/.gemini/config/{mcp_config,hooks}.json`）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行 |
+| `zhiwo connect <claude-code\|claude-desktop\|codex\|cursor\|gemini-cli\|antigravity\|dsh\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Claude Code 未装 CLI 时回退 `~/.claude.json`；Claude Desktop 写入应用标准 MCP 配置；Codex 开启 `[features].hooks` 并认 `$CODEX_HOME`；Gemini 设为 `trust: true` 与 `hooksConfig.enabled: true`；Antigravity 写入 `~/.gemini/config/{mcp_config,hooks}.json`）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行 |
 | `zhiwo connect --remote [--url 地址]` | 打印每个网页端和个人 agent 的接入步骤 |
 | `zhiwo context [--client c] [--cwd 目录] [--context 场合] [--pack] [--task 文本] [--budget tokens]` | 预览会话开始时 AI 会看到什么；传 `--pack` / `--task` / `--budget` 或启用 `contextPacks` 时按 L5 场合上下文包编译。不写回执 |
 | `zhiwo me` / `zhiwo now [--propose\|--apply [--days 14]]` / `zhiwo glossary` | 预览「你是谁」「当下」「个人词汇表」。`now --propose` 基于近期 `agents`/`public` 活跃记录生成 `.zhiwo/now.proposed.md` 草案（有 LLM 时归纳摘要）；`now --apply` 备份原文件并应用草案（保留原有的 `<!-- private -->` 私有块） |

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
@@ -101,6 +102,18 @@ export async function isSafePublicUrl(
   }
 }
 
+export interface PendingAuthRequest {
+  id: string;
+  clientId: string;
+  clientName?: string;
+  host: string;
+  label: string;
+  redirectUri: string;
+  scope?: string;
+  resource?: string;
+  createdAt: string;
+}
+
 export interface OAuthDeps {
   auth: AuthStore;
   /** Vault root, for the activity log. */
@@ -110,6 +123,8 @@ export interface OAuthDeps {
   base: () => string;
   /** DNS lookup override for validating client metadata URLs (tests). */
   lookup?: (host: string) => Promise<{ address: string }[]>;
+  /** Called on GET /oauth/authorize so a local desktop UI can offer one-click approve/deny. */
+  onAuthorizeRequest?: (req: PendingAuthRequest) => void;
 }
 
 export interface OAuthEndpoints {
@@ -117,18 +132,52 @@ export interface OAuthEndpoints {
   handle(req: IncomingMessage, res: ServerResponse, url: URL, at: RequestPath): Promise<boolean>;
   /** Forget expired failure counts. Call periodically. */
   sweep(now: number): void;
+  /** Live pending browser authorization requests awaiting user decision. */
+  listPending(): PendingAuthRequest[];
+  /** Resolve a pending browser authorization request from a trusted local UI. */
+  resolvePending(id: string, decision: 'approve' | 'deny', customLabel?: string): boolean;
 }
 
-export function createOAuth({ auth, root, approvalCode, base, lookup }: OAuthDeps): OAuthEndpoints {
+export function createOAuth({ auth, root, approvalCode, base, lookup, onAuthorizeRequest }: OAuthDeps): OAuthEndpoints {
   const cimd = new Map<string, { client: OAuthClient; at: number }>();
   /** Wrong approval codes, per client id and per caller IP so one attacker IP cannot lock out others. */
   const failures = new Map<string, number[]>();
   const ipFailures = new Map<string, number[]>();
+  const pending = new Map<string, {
+    req: PendingAuthRequest;
+    pollToken: string;
+    challenge: string;
+    state?: string;
+    expiresAt: number;
+    redirectTo?: string;
+  }>();
   const MAX_IP_FAILURES = 25;
   let registrations: number[] = [];
   const normalizeScope = (s?: string) => (s ?? '').trim().replace(/\s+/g, ' ');
   /** The two resources this server protects; anything else is not ours. */
   const ourResource = (r: string) => [cleanUrl(`${base()}/mcp`), cleanUrl(`${base()}/mcp/readonly`)].includes(cleanUrl(r));
+
+  function buildAuthRedirect(
+    client: OAuthClient,
+    redirectUri: string,
+    challenge: string,
+    state: string | undefined,
+    rawLabel: string | undefined,
+    rawScope: string | undefined,
+    rawResource: string | undefined,
+  ): string {
+    const label = remoteLabel(cleanLabel(rawLabel ?? '') || labelFor(redirectUri, client.name));
+    const scope = normalizeScope(rawScope) || undefined;
+    const resource = rawResource ? cleanUrl(rawResource) : undefined;
+    const code = auth.createCode({ clientId: client.clientId, label, redirectUri, challenge, resource, scope });
+    const vault = Vault.open(root);
+    try { vault.activity({ action: 'authorize', detail: `${label}（${client.name ?? client.clientId}，${new URL(redirectUri).host}）` }); } finally { vault.close(); }
+    const u = new URL(redirectUri);
+    u.searchParams.set('code', code);
+    if (state) u.searchParams.set('state', state);
+    u.searchParams.set('iss', base());
+    return u.toString();
+  }
 
   async function resolveClient(clientId: string): Promise<OAuthClient | null> {
     const registered = auth.getClient(clientId);
@@ -172,15 +221,28 @@ export function createOAuth({ auth, root, approvalCode, base, lookup }: OAuthDep
     res.end();
   }
 
-  function consentPage(res: ServerResponse, p: Record<string, string>, client: OAuthClient, redirectUri: string, error?: string) {
+  function consentPage(
+    res: ServerResponse,
+    p: Record<string, string>,
+    client: OAuthClient,
+    redirectUri: string,
+    error?: string,
+    localPrompt?: { rid: string; pollToken: string },
+  ) {
     const label = p.label ?? labelFor(redirectUri, client.name);
-    const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource', 'scope', 'response_type']
-      .filter((k) => p[k] !== undefined)
-      .map((k) => `<input type="hidden" name="${k}" value="${esc(p[k]!)}">`).join('');
+    const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource', 'scope', 'response_type', 'rid']
+      .filter((k) => p[k] !== undefined || (k === 'rid' && localPrompt?.rid))
+      .map((k) => `<input type="hidden" name="${k}" value="${esc(k === 'rid' && localPrompt?.rid ? localPrompt.rid : p[k]!)}">`).join('');
     const host = new URL(redirectUri).host;
+    const nonce = localPrompt ? randomBytes(12).toString('base64url') : '';
+    const prefix = new URL(base()).pathname.replace(/\/+$/, '');
+    const pollPath = localPrompt ? `${prefix}/oauth/authorize/poll?rid=${encodeURIComponent(localPrompt.rid)}&pt=${encodeURIComponent(localPrompt.pollToken)}` : '';
+    const csp = localPrompt
+      ? `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self' https: http:`
+      : "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http:";
     res.writeHead(error ? 400 : 200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http:",
+      'x-frame-options': 'DENY', 'content-security-policy': csp,
     });
     res.end(`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>连接 Zhiwo</title><style>
@@ -188,16 +250,17 @@ body{font:16px/1.6 system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding
 h1{font-size:1.3rem}.box{background:#fff;border:1px solid #ddd;border-radius:10px;padding:1.2rem}
 label{display:block;margin-top:.8rem;font-weight:600}input[type=text]{width:100%;box-sizing:border-box;padding:.5rem;font-size:1rem;border:1px solid #bbb;border-radius:6px}
 button{margin-top:1rem;padding:.6rem 1.2rem;font-size:1rem;border:0;border-radius:6px;background:#222;color:#fff}
-.err{color:#b00020}.muted{color:#666;font-size:.9rem}
-@media (prefers-color-scheme:dark){body{background:#151515;color:#eee}.box{background:#1e1e1e;border-color:#333}input[type=text]{background:#111;color:#eee;border-color:#444}button{background:#eee;color:#111}.muted{color:#aaa}}
+.err{color:#b00020}.muted{color:#666;font-size:.9rem}.hint{background:#eff6ff;color:#1e40af;border-radius:8px;padding:.6rem .8rem;font-size:.9rem;margin:.6rem 0}
+@media (prefers-color-scheme:dark){body{background:#151515;color:#eee}.box{background:#1e1e1e;border-color:#333}input[type=text]{background:#111;color:#eee;border-color:#444}button{background:#eee;color:#111}.muted{color:#aaa}.hint{background:#1e293b;color:#93c5fd}}
 </style></head><body><h1>允许连接到你的 Zhiwo？</h1><div class="box">
 <p><b>${esc(client.name ?? '一个客户端')}</b>（${esc(host)}）想读取你的资料，并把对话交给 Zhiwo。</p>
 <p class="muted">它按客户端 <b>${esc(label)}</b> 的权限访问。除非你在配置里信任它，它写入的内容都要你确认后才生效。</p>
+${localPrompt ? '<p class="hint">本机桌面客户端已弹出确认条：在客户端点「允许」即可自动完成连接，无需手抄批准码。</p>' : ''}
 ${error ? `<p class="err">${esc(error)}</p>` : ''}
 <form method="post" action="${esc(`${base()}/oauth/authorize`)}">${hidden}
-<label for="code">批准码（运行 zhiwo serve 的终端里显示的那串）</label><input type="text" id="code" name="approval_code" autocomplete="off" autofocus required>
+<label for="code">批准码（终端或桌面客户端连接页里显示的那串）</label><input type="text" id="code" name="approval_code" autocomplete="off" autofocus required>
 <label for="label">客户端名</label><input type="text" id="label" name="label" value="${esc(label)}">
-<button type="submit">允许</button></form></div></body></html>`);
+<button type="submit">允许</button></form></div>${localPrompt ? `<script nonce="${nonce}">setInterval(async()=>{try{const r=await fetch(${JSON.stringify(pollPath)});if(!r.ok)return;const d=await r.json();if(d.redirectTo)window.location.href=d.redirectTo;}catch{}},1200);</script>` : ''}</body></html>`);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL, at: RequestPath): Promise<boolean> {
@@ -266,6 +329,23 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       return true;
     }
 
+    if (path === '/oauth/authorize/poll' && req.method === 'GET') {
+      const rid = url.searchParams.get('rid') ?? '';
+      const pt = url.searchParams.get('pt') ?? '';
+      const entry = pending.get(rid);
+      if (!entry || entry.expiresAt < Date.now() || !sameSecret(pt, entry.pollToken)) {
+        json(res, 404, { status: 'gone' });
+        return true;
+      }
+      if (entry.redirectTo) {
+        pending.delete(rid);
+        json(res, 200, { status: 'resolved', redirectTo: entry.redirectTo });
+        return true;
+      }
+      json(res, 200, { status: 'pending' });
+      return true;
+    }
+
     if (path === '/oauth/authorize') {
       const p = req.method === 'POST' ? await readParams(req) : Object.fromEntries(url.searchParams);
       let checked: { client: OAuthClient; redirectUri: string };
@@ -282,7 +362,35 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         return true;
       }
       if (p.resource && !ourResource(p.resource)) { redirectError(res, redirectUri, p.state, 'invalid_target', 'unknown resource'); return true; }
-      if (req.method !== 'POST') { consentPage(res, p, client, redirectUri); return true; }
+      if (req.method !== 'POST') {
+        let localPrompt: { rid: string; pollToken: string } | undefined;
+        if (onAuthorizeRequest) {
+          const rid = randomBytes(12).toString('base64url');
+          const pollToken = randomBytes(16).toString('base64url');
+          const authReq: PendingAuthRequest = {
+            id: rid,
+            clientId: client.clientId,
+            clientName: client.name,
+            host: new URL(redirectUri).host,
+            label: remoteLabel(cleanLabel(p.label ?? '') || labelFor(redirectUri, client.name)),
+            redirectUri,
+            scope: normalizeScope(p.scope) || undefined,
+            resource: p.resource ? cleanUrl(p.resource) : undefined,
+            createdAt: new Date().toISOString(),
+          };
+          pending.set(rid, {
+            req: authReq,
+            pollToken,
+            challenge: p.code_challenge,
+            state: p.state,
+            expiresAt: Date.now() + 5 * 60_000,
+          });
+          localPrompt = { rid, pollToken };
+          onAuthorizeRequest(authReq);
+        }
+        consentPage(res, p, client, redirectUri, undefined, localPrompt);
+        return true;
+      }
 
       const now = Date.now();
       const ip = req.socket.remoteAddress ?? 'unknown';
@@ -301,17 +409,9 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         consentPage(res, p, client, redirectUri, '批准码不对。');
         return true;
       }
-      const label = remoteLabel(cleanLabel(p.label ?? '') || labelFor(redirectUri, client.name));
-      const scope = normalizeScope(p.scope) || undefined;
-      const resource = p.resource ? cleanUrl(p.resource) : undefined;
-      const code = auth.createCode({ clientId: client.clientId, label, redirectUri, challenge: p.code_challenge, resource, scope });
-      const vault = Vault.open(root);
-      try { vault.activity({ action: 'authorize', detail: `${label}（${client.name ?? client.clientId}，${new URL(redirectUri).host}）` }); } finally { vault.close(); }
-      const u = new URL(redirectUri);
-      u.searchParams.set('code', code);
-      if (p.state) u.searchParams.set('state', p.state);
-      u.searchParams.set('iss', base());
-      res.writeHead(302, { location: u.toString() });
+      if (p.rid) pending.delete(p.rid);
+      const location = buildAuthRedirect(client, redirectUri, p.code_challenge, p.state, p.label, p.scope, p.resource);
+      res.writeHead(302, { location });
       res.end();
       return true;
     }
@@ -366,7 +466,40 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       const live = times.filter((t) => now - t < 10 * 60_000);
       if (live.length) ipFailures.set(ip, live); else ipFailures.delete(ip);
     }
+    for (const [rid, entry] of pending) {
+      if (entry.expiresAt < now) pending.delete(rid);
+    }
   }
 
-  return { handle, sweep };
+  function listPending(): PendingAuthRequest[] {
+    const now = Date.now();
+    return [...pending.values()].filter((e) => !e.redirectTo && e.expiresAt >= now).map((e) => e.req);
+  }
+
+  function resolvePending(id: string, decision: 'approve' | 'deny', customLabel?: string): boolean {
+    const entry = pending.get(id);
+    if (!entry || entry.redirectTo || entry.expiresAt < Date.now()) return false;
+    if (decision === 'deny') {
+      const u = new URL(entry.req.redirectUri);
+      u.searchParams.set('error', 'access_denied');
+      u.searchParams.set('error_description', 'user denied authorization');
+      if (entry.state) u.searchParams.set('state', entry.state);
+      u.searchParams.set('iss', base());
+      entry.redirectTo = u.toString();
+    } else {
+      const client: OAuthClient = {
+        clientId: entry.req.clientId,
+        name: entry.req.clientName,
+        redirectUris: [entry.req.redirectUri],
+        created: entry.req.createdAt,
+      };
+      entry.redirectTo = buildAuthRedirect(
+        client, entry.req.redirectUri, entry.challenge, entry.state, customLabel ?? entry.req.label, entry.req.scope, entry.req.resource,
+      );
+    }
+    entry.expiresAt = Math.min(entry.expiresAt, Date.now() + 30_000);
+    return true;
+  }
+
+  return { handle, sweep, listPending, resolvePending };
 }

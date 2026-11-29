@@ -1,0 +1,42 @@
+{
+  "name": "@zhiwo/desktop",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
+  "description": "Zhiwo 知我 Electron desktop client (Chat home, Governance & Observability, Memory, Connections & Connectors)",
+  "type": "module",
+  "main": "./dist/main/entry.js",
+  "files": [
+    "dist",
+    "build",
+    "electron-builder.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -b && npm run build:renderer",
+    "build:renderer": "vite build --config vite.config.ts",
+    "typecheck:renderer": "tsc -p tsconfig.renderer.json --noEmit",
+    "dev": "vite --config vite.config.ts"
+  },
+  "dependencies": {
+    "@zhiwo/core": "0.1.0",
+    "@zhiwo/server": "0.1.0",
+    "@zhiwo/app-api": "0.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.2.0"
+  }
+}
