@@ -109,7 +109,7 @@ function showCmd({ rest, home }: Ctx): void {
   if (i.heldFor) console.log(`待放行    ${i.heldFor}`);
   console.log(`写入者    ${i.source}`);
   if (i.conflicts.length) console.log(`冲突      ${i.conflicts.join(', ')}`);
-  if (i.needsReview) console.log('待复核    它依据的记录已变化');
+  if (i.needsReview) console.log(`待复核    ${i.reviewReason ?? '它依据的记录已变化'}`);
   if (i.supersedes) console.log(`替代了    ${i.supersedes}`);
   if (i.supersededBy) console.log(`被替代    ${i.supersededBy}`);
   if (i.evidence.length) {
@@ -130,7 +130,10 @@ async function inboxCmd({ o, home }: Ctx): Promise<void> {
   const printList = (title: string, items: Item[], hint: string) => {
     if (!items.length) return;
     console.log(`\n${title}（${items.length}）  ${hint}`);
-    for (const i of items) console.log(`  ${renderItem(i, { max: 120, now })}  [${i.space} · ${i.facet}]`);
+    for (const i of items) {
+      const reason = title === '待复核' && i.reviewReason ? `  ← ${i.reviewReason}` : '';
+      console.log(`  ${renderItem(i, { max: 120, now })}  [${i.space} · ${i.facet}]${reason}`);
+    }
   };
   printList('待放行', box.held, '由不受信任的客户端写入，或内容像指令。确认无误：zhiwo confirm <id>；否则：zhiwo forget <id>');
   printList('假设', box.hypotheses, '对的话：zhiwo confirm <id>；不对：zhiwo retract <id>');

@@ -116,10 +116,11 @@ zhiwo inbox [-i]               # 查看待放行、假设、冲突、待复核�
 zhiwo ui [--port 8789]         # 启动仅限本机 127.0.0.1 访问的网页控制台（收件箱、去重、回执、修订）
 zhiwo compact [--apply]        # 聚合同义/重复记录与待裁决冲突对；--apply 合并保留历史
 zhiwo confirm <id>             # 确认是对的，或放行被扣住的记录
+zhiwo flag <id> "待核实原因"   # 随手标为待核实进收件箱（--clear 取消）
 zhiwo retract <id>             # 标为错的（依赖它的记录会标为待复核）
-zhiwo forget <id> [--hard]     # 软删除；加 --hard 删除文件
+zhiwo forget <id> [--hard]     # 软删除；加 --hard 删除文件；或按 --source/--space/--query 批量预览/遗忘
 zhiwo history <id>             # 查看一条记录的所有修订版本
-zhiwo undo <id> [--to 版本]    # 回到某一版（也能恢复 --hard 删除的文件）
+zhiwo undo <id> [--to 版本]    # 回到某一版（--last-batch 可一键回滚最近一次批量治理）
 zhiwo reads                    # 各个 AI 实际读过哪些记录（含版本号）
 zhiwo timeline 包管理器        # 一个主题随时间怎么变化的
 zhiwo journal [--write]        # 按日期查看 L1 经历/带日期决定（--write 派生 journal/yyyy/mm/dd.md）

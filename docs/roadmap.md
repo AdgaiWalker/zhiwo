@@ -24,6 +24,7 @@
 | 记忆新陈代谢、治理体验与跨端同步补全 | `now.md` 半自动新陈代谢（`zhiwo now --propose` / `--apply`，保留私有块与备份）；同义去重与冲突配对归并（`zhiwo compact`、`mergeDuplicate` / `resolveConflictPair`）；交互式冷启动向导（`zhiwo onboard`）与单键收件箱（`zhiwo inbox -i`）；本地仅回环控制台（`zhiwo ui`）；`zhiwo sync` 跨设备 HTTP 增量同步（`/v1/sync/pull`、`/v1/sync/push`，排除 `vault` 与 `local-only`）；`recall --as-of` 从 `history.sqlite` 还原历史正文与修订号；`extract.ts` 多点分段探测上下文；`compileSession` 统一支持 `pin` 且 `compilePack` 显式截断提示；MCP `forget` 防越权静默删改（非同会话新建即进收件箱待复核）；`sources/` 懒更新 SQLite FTS5 索引、`entityPage` 走全文索引与单字中文词边界、向量批量读取与 `ZHIWO_EMBED_ON_READ` 上限、`batch` 写锁让渡与 JSONL 按大小轮换 | 自动化单元测试、HTTP/UI 安全测试、CLI 端到端测试及 1 万条基准全部通过 |
 | 记忆架构缺口补齐（团队文档分拣、分场合风格卡、L1 日记视图、知识熟练度与自动实体链接） | `internalize` 支持团队文档（`kind: doc`）与无 `--me` 会议妙记（`reported` / `pasted`）按工程与决策信号打分进 `work` / `task` 档参与预算分拣；语言风格卡（`zhiwo voice --context / --all-contexts`）支持按 `applies_to` 场合独立成卡与采样并生成 `pages/voice/<场合>.md`，`write_like_me` 按场合优先匹配；`journal.ts` 与 `zhiwo journal [--write]` 提供 `journal/<yyyy>/<mm>/<dd>.md` L1 经历/带日期决定视图（抽取自动增量刷新）；`knowledge` 记录支持 `proficiency`（`expert`/`familiar`/`learning`）并在统一出口与实体页输出解释深浅标记；`extract()` 抽取期自动建档实体骨架、打 `entity:<slug>` 标签并同步刷新已有 `pages/<实体>.md` | 自动化单元测试、架构守卫测试、CLI 与 App API 端到端测试全部通过 |
 | 桌面客户端应用（D5，`M0～M6`） | `@zhiwo/app-api`（无 UI 依赖应用层）+ `@zhiwo/desktop`（Electron + React 19 + Vite 6）：对话首页与无 LLM 笔记/检索降级、引用记忆抽屉与行内确认/撤回卡片、6 合 1 待办与维护 + 运行与审计（Receipts/Activity/队列重试）、画像/实体/技能/风格/时间流/`--as-of`、7 款本机 AI 工具自动检测（含 `claude-desktop`）与单工具独立通道抽屉、方式 A 内网穿透（Tailscale/Cloudflare）与方式 B 云端同步的 Claude/ChatGPT Connector 向导、OAuth 2.1 一键授权提醒条、`ELECTRON_RUN_AS_NODE=1` CLI 垫片与 `utilityProcess` 后台作业 | 自动化单测 + `ELECTRON_RUN_AS_NODE=1` CLI 与 `node:sqlite` 验证 + 无头 Electron 沙箱预加载 IPC/HTTP/watcher 端到端测试。**未打包签名 `.dmg`/Windows 安装包，未实网验证 Cloudflare/Tailscale 与真实 claude.ai/ChatGPT 网页端** |
+| D1 批量治理与存疑标记（`forget_matching` / `flag_memory`） | 核心引擎 `govern.ts`（`planBatchForget` / `applyBatchForget` / `undoLastBatch`）与 `Vault.flag` / `Vault.unflag`（`review_reason` 注入审查、单向提示隔离、多来源与已确认保护）；MCP 新增 `flag_memory` 与 `forget_matching`（`dry_run` 预览与越权转入收件箱保护）；CLI 新增 `zhiwo flag [--clear]`、`zhiwo forget --source/--space/--facet/--tag/--query/--since/--until [--apply] [--force]` 与 `zhiwo undo --last-batch`；App API 与桌面端治理/记忆抽屉同步落地批量预览、执行与一键回滚 | 自动化单元测试、架构守卫测试、CLI/MCP 与 App API 端到端测试全部通过 |
 | 多来源扩展导入与飞书同步（D3 线下+开放平台） | 新增零依赖 `.docx` XML→Markdown、飞书妙记 `.txt`/`.srt` 按 `--me` 隔离他人发言（默认 `local-only`）、Notion（剥离 UUID 后缀 + 嵌套 ZIP）与 Obsidian Vault 导入（`zhiwo import-docs`）；新增飞书开放平台增量同步（Wiki 知识库、云盘目录、Docx、妙记断点游标 `.zhiwo/feishu.json`，`zhiwo feishu`）；扩展聊天与社交导出支持 DeepSeek（`chat_history.json`，剔除 `THINK`）、Grok、Markdown 对话、Twitter/X（`tweets.js` 按月合并）与微信 JSON/CSV/TXT（默认 `local-only`）；扩展 `zhiwo import` 支持 Mem0 JSON、Claude `projects.json` 与目录级 AI 规则文件自动扫描（`CLAUDE.md`/`.cursorrules`/`AGENTS.md`/`USER.md`）；桌面端补齐导入面板与 `~/Downloads` 自动监听（`ExportDirWatcher`） | 本地与 `fetchImpl` 模拟测试全覆盖（含合成 ZIP/Docx、嵌套 ZIP、飞书游标跳过与 `--force`）。**尚无各平台真实用户完整归档包及线上真实飞书开放平台联调样本** |
 
 ## 接下来（按顺序）
@@ -69,7 +70,7 @@ C1、C2、C3（跨对话 + 按实体归纳）、C4、C6、`glossary.md`、`write
 | D4 | 落盘加密 |
 | D2 | 完整评测 |
 | ~~D5~~ | **核心应用与本机端到端已落地**，见 [client-app.md](client-app.md) 与 [plans/desktop-app.md](plans/desktop-app.md)（仅剩各平台签名发布打包与真实公网 Connector 实测） |
-| D1 | 批量忘记、标记有问题 |
+| ~~D1~~ | **已完成**：批量治理（`forget_matching` / `zhiwo forget --source/--space/... --apply` / `zhiwo undo --last-batch`）与存疑标记（`flag_memory` / `zhiwo flag`） |
 
 ## 已知的不足
 

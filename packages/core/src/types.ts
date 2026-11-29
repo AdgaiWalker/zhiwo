@@ -113,6 +113,8 @@ export interface Item {
   heldFor?: string;
   /** Set when evidence this record depends on was superseded, retracted or forgotten. */
   needsReview?: boolean;
+  /** Optional reason attached when a record was flagged (`flag_memory` / `zhiwo flag`). */
+  reviewReason?: string;
   /** Who wrote it: `user`, `agent:<client>`, `import:<source>`. */
   source: string;
   /** Optional manual override of the computed confidence, 0–1. */

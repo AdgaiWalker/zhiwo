@@ -94,7 +94,8 @@ evidence:
 | `evidence` | `{ref, quote?, at?, untrusted?}` 列表 | 空 | `ref` 可以是 `item:<id>`、`session:…`、`import:…`、`file:…` 或网址。相同的 `ref` 只算一份依据；`untrusted: true` 的依据以及 `item:` / `consolidate:` 依赖关联不计入独立依据、佐证时间或假设晋升；归纳不会把不受信任的依据转成有效依据 |
 | `conflicts` | 记录 id 列表 | 空 | 和哪些记录矛盾。只由你裁决 |
 | `held_for` | `untrusted-client:<客户端>`、`injection:<规则名>` | 无 | 被扣住的原因。有它的记录是假设，攒多少依据都不会生效，只有 `zhiwo confirm` 能放行 |
-| `needs_review` | `true` | 无 | 它依据的记录被替代、撤回或忘记了 |
+| `needs_review` | `true` | 无 | 它依据的记录被替代、撤回或忘记了，或经 `flag_memory` / `zhiwo flag` 标为待核实 |
+| `review_reason` | 字符串 | 无 | 标为待核实的原因说明（只给用户看，绝不原样拼接进 AI 提示词；`confirm` 或 `zhiwo flag --clear` 时清除） |
 | `confidence` | 0～1 | 无 | 手动指定可信度，覆盖计算值 |
 | `confirmed_at` | 时间 | 无 | 你确认的时间 |
 | `event_date` | 日期 | 无 | 事情发生的日期（不是记录的日期） |
@@ -276,6 +277,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `remember` / `held` | 新记录；`held` 表示被扣住 |
 | `support` / `promote` | 加依据；`promote` 表示因此成立 |
 | `confirm` / `retract` / `forget` / `forget-hard` / `undo` | 你的处理 |
+| `flag` / `unflag` / `batch-govern` / `batch-undo` | 标为待核实 / 取消待核实 / 批量遗忘、撤回或标疑 / 一键回滚上次批量操作 |
 | `compact-merge` / `conflict-resolve` | 重复记录归并 / 冲突对裁决（保留替代或两条并存） |
 | `update` / `doc-edit` / `entity-save` | 桌面端编辑记录正文或可见级别 / 保存根文档（`me.md` / `now.md` / `glossary.md`） / 维护实体与生成实体页 |
 | `connect` / `client-policy` | 写入或移除外部 AI 客户端接入配置 / 调整客户端权限策略预设与矩阵 |
@@ -428,11 +430,12 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo show <id>` | 一条记录的依据、可信度、状态、替代关系 |
 | `zhiwo inbox [-i\|--interactive]` | 待你处理的：待放行（被扣住的）、假设、冲突、待复核；加 `-i` 进入单键交互审阅（同时可一并裁决冲突对、归并重复、批技能及应用 `now.proposed.md` 草案） |
 | `zhiwo confirm <id>` | 这条是对的：变为成立，清掉冲突、待复核和扣住状态 |
+| `zhiwo flag <id> [原因...] [--reason 原因] [--clear]` | 随手把一条记录标为待核实（进 `inbox` 而不删除）；加 `--clear` 取消待核实标记 |
 | `zhiwo compact [--space s] [--apply] [--resolve-conflicts]` | 扫描每个 `(space, facet)` 内相同可见级别的完全/高词面/高语义重复记录（排除数值矛盾和不同事件日期）并列出冲突对；`--apply` 批量合并进最佳代表记录（保留历史）；`--resolve-conflicts` 一并保留较新条替代冲突旧条 |
 | `zhiwo trust [<客户端> trusted\|untrusted]` | 查看或设置客户端的信任等级 |
 | `zhiwo scan [--hold]` | 检查已生效的记录里有没有像指令的内容（你确认过的除外）；`--hold` 把它们扣住 |
 | `zhiwo retract <id>` | 这条是错的：标为撤回，引用它作依据的记录标为待复核 |
-| `zhiwo forget <id> [--hard]` | 忘掉（文件保留）；`--hard` 删除文件 |
+| `zhiwo forget (<id...> \| --source p\|--space s\|--facet f\|--tag t\|--query q\|--since d\|--until d [--apply [--wrong\|--hard]]) [--force]` | 忘掉单条（文件保留，加 `--hard` 删除）；传入筛选条件时先预览，加 `--apply` 批量执行（默认跳过你手动确认过与多来源共有记录，可用 `--force` 包含），支持 `--last-batch` 回滚 |
 | `zhiwo extract <文件\|-> [--space s] [--date YYYY-MM-DD] [--dry-run]` | 用 LLM 从对话或文字里抽取记录。`--space` 是项目类内容（事实、决定、约定、笔记）的去处；关于你本人的（语言、行为、知识、思维、偏好、人物）一律进 `personal` |
 | `zhiwo import <文件\|目录\|-> [--from chatgpt\|claude\|muse\|mem0\|rules\|text] [--space s] [--applies-to 场合] [--dry-run]` | 导入其他工具的记忆（含 Mem0 JSON 与 Claude `projects.json`）或项目规则文件；传入目录时自动扫描 `CLAUDE.md`、`AGENTS.md`、`.cursorrules`、`.cursor/rules/*.mdc`、`.windsurfrules`、`copilot-instructions.md`、`USER.md`、`SOUL.md`、`Memory.md` |
 | `zhiwo status` | 资料库位置、记录数、两类模型是否配置 |
@@ -443,7 +446,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens`。标为 `local_only` 的来源在未配置本地 `ZHIWO_LLM_BASE_URL` 时自动跳过 |
 | `zhiwo sources [list\|show\|search\|rm\|extract\|park\|share\|unshare\|local-only\|allow-cloud] [来源\|关键词]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`search` 在原文里找（只在本机，不受可见级别限制）；`extract` / `park` 切换是否抽取；`share` / `unshare` 切换 AI 能否用 `lookup_source` 查到原文；`local-only` / `allow-cloud` 切换是否允许发往云端模型（支持 `--client` 批量设置） |
 | `zhiwo history <id>` | 一条记录的所有版本 |
-| `zhiwo undo <id> [--to 版本号]` | 回到上一版，或 `zhiwo history` 里列出的任意一版 |
+| `zhiwo undo (<id> [--to 版本号] \| --last-batch)` | 回到上一版、`zhiwo history` 里列出的任意一版，或一键回滚最近一次批量治理操作 |
 | `zhiwo log [--security] [--id id] [--limit n]` | 活动日志 |
 | `zhiwo mcp [--client c]` | 启动 MCP 服务（stdio）。由 AI 工具调用 |
 | `zhiwo serve [--port 8787] [--host 127.0.0.1] [--public-url https://…]` | 启动 HTTP 服务，见下方「HTTP 服务」。每次启动打印一个新的批准码 |
@@ -477,6 +480,8 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `extract_memories` | `text` `space?` `date?` `dry_run?` `conversation_id?` | 把一段对话拆成多条并与已有记录比对（强制执行客户端空间权限）。需要 LLM |
 | `reinforce` | `id` `quote?` `confirmed?` `conversation_id?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |
 | `forget` | `id` `wrong?` | 仅当客户端拥有显式 `delete` 权限，或是该客户端在当前同一会话亲手创建且未经过人工确认的记录时直接忘掉/撤回；对于用户手写、用户确认过或过往会话留下的记录，仅标为「待复核」交由用户在 `zhiwo inbox` 中决定 |
+| `flag_memory` | `id` `reason?` | 将已有记录随手标为「待核实」（写 `needs_review` 与脱敏审查后的 `review_reason`，进 `zhiwo inbox` 而不直接删除；需要客户端受信任） |
+| `forget_matching` | `source_prefix?` `space?` `facet?` `tag?` `query?` `since?` `until?` `wrong?` `dry_run?` `limit?` `reason?` | 按来源前缀、空间、维度、标签、关键词或日期范围批量忘记/撤回（保护用户已确认及多来源共有记录）。支持 `dry_run=true` 先预览；无显式 `delete` 权限的受信任客户端仅直接移除当前会话未确认记录，其余自动转为待核实进收件箱 |
 | `get_entity` | `name` | 一个人、项目、工具的页面（按别名合并，经统一出口） |
 | `find_skills` | `query` `limit?` | 在已批准的技能里找适合当前任务的 |
 | `load_skill` | `name` | 取一个已批准技能的全文。未批准的取不到 |

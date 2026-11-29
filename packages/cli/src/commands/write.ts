@@ -1,9 +1,9 @@
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  BASES, FACETS, PROFICIENCIES, applyCompact, defaultSpaceFor, discoverRuleFiles, embedderFromEnv, extract, importDrafts,
-  isBasis, isFacet, isKind, isLlmConfigured, isProficiency, parseImport, planCompact, rememberSemantic,
-  renderItem, resolveProject,
+  BASES, FACETS, PROFICIENCIES, applyBatchForget, applyCompact, defaultSpaceFor, discoverRuleFiles, embedderFromEnv, extract, importDrafts,
+  isBasis, isFacet, isKind, isLlmConfigured, isProficiency, parseImport, planBatchForget, planCompact, rememberSemantic,
+  renderItem, resolveProject, undoLastBatch,
 } from '@zhiwo/core';
 import { fail, openVault, readStdin, type Command, type Ctx } from '../command.js';
 
@@ -48,10 +48,87 @@ function retractCmd({ rest, home }: Ctx): void {
   if (r.flagged.length) console.log(`待复核：${r.flagged.join(', ')}`);
 }
 
-function forgetCmd({ o, rest, home }: Ctx): void {
+function flagCmd({ o, rest, home }: Ctx): void {
   const id = rest[0];
-  if (!id) fail('zhiwo forget <id>');
-  const item = openVault(home).forget(id, { hard: Boolean(o.hard) });
+  if (!id) fail('zhiwo flag <id> [原因...] [--reason 原因] [--clear]');
+  const vault = openVault(home);
+  if (o.clear) {
+    const item = vault.unflag(id);
+    console.log(`已取消待核实标记 ${item.id}：${item.title}`);
+    return;
+  }
+  const reason = (o.reason ?? rest.slice(1).join(' ').trim()) || '用户手动标为待核实';
+  const item = vault.flag(id, reason, new Date(), { scan: false });
+  console.log(`已标为待核实 ${item.id}：${item.title}（${item.reviewReason ?? reason}）`);
+}
+
+function forgetCmd({ o, rest, home }: Ctx): void {
+  const vault = openVault(home);
+  const batchMode = Boolean(o.source || o.space || o.facet || o.tag?.length || o.since || o.until || o.query);
+  if (batchMode) {
+    const limitNum = o.limit === undefined ? undefined : Number(o.limit);
+    if (o.limit !== undefined && (!Number.isInteger(limitNum) || limitNum! <= 0)) fail('--limit 需要正整数');
+    if (o.facet && !isFacet(o.facet)) fail(`--facet 可选：${FACETS.join(', ')}`);
+    const plan = planBatchForget(vault, {
+      sourcePrefix: o.source,
+      space: o.space,
+      facet: o.facet as never,
+      tag: o.tag?.[0],
+      query: o.query ?? rest.join(' ').trim(),
+      since: o.since,
+      until: o.until,
+      includeConfirmed: Boolean(o.force),
+      limit: limitNum,
+    });
+    if (!plan.matched.length) {
+      const skipped = [
+        plan.skippedConfirmed ? `跳过 ${plan.skippedConfirmed} 条已确认记录（加 --force 一并包含）` : '',
+        plan.skippedSharedEvidence ? `跳过 ${plan.skippedSharedEvidence} 条含其他来源独立佐证的记录` : '',
+      ].filter(Boolean).join('；');
+      console.log(`没有匹配到可处理的记录${skipped ? `（${skipped}）` : ''}。`);
+      return;
+    }
+    const now = new Date();
+    console.log(`匹配到 ${plan.matched.length} 条记录：`);
+    for (const item of plan.matched) {
+      console.log(`  ${renderItem(item, { max: 110, now })}  [${item.space} · ${item.facet} · ${item.source}]`);
+    }
+    if (plan.skippedConfirmed) console.log(`（已保护 ${plan.skippedConfirmed} 条你确认过的记录；加 --force 可一并包含）`);
+    if (plan.skippedSharedEvidence) console.log(`（已保留 ${plan.skippedSharedEvidence} 条同时有其他来源佐证的记录）`);
+    if (plan.truncated) console.log(`（另有 ${plan.truncated} 条超出数量上限未列出，可加 --limit 调整）`);
+    if (!o.apply || o['dry-run']) {
+      console.log('\n预览，未写入。确认后加 --apply 执行；执行后可用 zhiwo undo --last-batch 一键回滚。');
+      return;
+    }
+    const mode = o.wrong ? 'retract' : 'forget';
+    const res = applyBatchForget(vault, plan.matched.map((i) => i.id), {
+      mode,
+      hard: Boolean(o.hard),
+      reason: o.reason,
+      scanReason: false,
+    });
+    console.log(`\n已完成批量${o.wrong ? '撤回' : o.hard ? '物理删除' : '忘记'}：${res.removedIds.length} 条${res.dependentFlaggedIds.length ? `，连带待复核 ${res.dependentFlaggedIds.length} 条` : ''}。如需一键回滚：zhiwo undo --last-batch`);
+    return;
+  }
+
+  if (rest.length > 1) {
+    if (!o.apply && o['dry-run']) {
+      console.log(`[dry_run] 将${o.hard ? '物理删除' : o.wrong ? '撤回' : '忘记'} ${rest.length} 条：${rest.join(', ')}`);
+      return;
+    }
+    const res = applyBatchForget(vault, rest, {
+      mode: o.wrong ? 'retract' : 'forget',
+      hard: Boolean(o.hard),
+      reason: o.reason,
+      scanReason: false,
+    });
+    console.log(`已${o.wrong ? '撤回' : o.hard ? '物理删除' : '忘记'} ${res.removedIds.length} 条。如需一键回滚：zhiwo undo --last-batch`);
+    return;
+  }
+
+  const id = rest[0];
+  if (!id) fail('zhiwo forget <id> [--hard] 或 zhiwo forget --source/--space/--query ... --apply');
+  const item = vault.forget(id, { hard: Boolean(o.hard) });
   console.log(`${o.hard ? '已删除' : '已忘记'} ${item.id}：${item.title}`);
 }
 
@@ -142,11 +219,24 @@ async function importCmd({ o, rest, home }: Ctx): Promise<void> {
 }
 
 function undoCmd({ o, rest, home }: Ctx): void {
-  const id = rest[0];
-  if (!id) fail('zhiwo undo <id>');
+  const vault = openVault(home);
+  if (o['last-batch']) {
+    const res = undoLastBatch(vault);
+    console.log(`已回滚最近一次批量治理操作：恢复 ${res.restored.length} 条${res.skipped.length ? `，跳过 ${res.skipped.length} 条` : ''}。`);
+    for (const item of res.restored.slice(0, 10)) console.log(`  ${renderItem(item, { max: 110 })}`);
+    return;
+  }
   const to = o.to === undefined ? undefined : Number(o.to);
   if (to !== undefined && !(Number.isInteger(to) && to > 0)) fail('--to 需要版本号，见 zhiwo history <id>');
-  const item = openVault(home).undo(id, new Date(), { toRev: to });
+  if (rest.length > 1) {
+    if (to !== undefined) fail('--to 仅用于单条记录：zhiwo undo <id> --to <版本号>');
+    const restored = vault.batch(() => rest.map((id) => vault.undo(id)));
+    console.log(`已回滚 ${restored.length} 条记录。`);
+    return;
+  }
+  const id = rest[0];
+  if (!id) fail('zhiwo undo <id> [--to 版本号] 或 zhiwo undo --last-batch');
+  const item = vault.undo(id, new Date(), { toRev: to });
   console.log(`已回到${to ? `第 ${to} 版` : '上一版'}的内容：${renderItem(item, { max: 120 })}（现在是第 ${item.rev} 版；撤销本身也记在历史里）`);
 }
 
@@ -222,6 +312,7 @@ async function compactCmd({ o, home }: Ctx): Promise<void> {
 export const commands: Record<string, Command> = {
   remember: rememberCmd,
   confirm: confirmCmd,
+  flag: flagCmd,
   retract: retractCmd,
   forget: forgetCmd,
   extract: extractCmd,

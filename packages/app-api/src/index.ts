@@ -10,7 +10,7 @@ import {
 } from './connections.js';
 import {
   actGovernance, exportObservabilityLogs, getGovernance, getObservability, getPulse,
-  remediateReceipt, retryFailedCaptures,
+  previewBatchForget, remediateReceipt, retryFailedCaptures, runBatchForget,
 } from './governance.js';
 import {
   acceptVoiceCardSamples, createMemory, exportJournalFiles, forgetMemory, generateVoiceCard, getEntityDetail,
@@ -30,6 +30,8 @@ export function createAppApi(hooks: AppRuntimeHooks = {}) {
     getPulse: () => getPulse(hooks),
     getGovernance: () => getGovernance(hooks),
     actGovernance: (req: Parameters<typeof actGovernance>[1]) => actGovernance(hooks, req),
+    previewBatchForget: (filter: Parameters<typeof previewBatchForget>[1]) => previewBatchForget(hooks, filter),
+    runBatchForget: (input: Parameters<typeof runBatchForget>[1]) => runBatchForget(hooks, input),
     getObservability: (opts?: Parameters<typeof getObservability>[1]) => getObservability(hooks, opts),
     remediateReceipt: (opts: Parameters<typeof remediateReceipt>[1]) => remediateReceipt(hooks, opts),
     retryFailedCaptures: (opts?: Parameters<typeof retryFailedCaptures>[1]) => retryFailedCaptures(hooks, opts),

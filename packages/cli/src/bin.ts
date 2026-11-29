@@ -36,12 +36,14 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
   zhiwo show <id>                    查看一条记录的依据、可信度和状态
   zhiwo inbox [-i|--interactive]     待你处理的：待放行、假设、冲突、待复核（-i 进入单键交互式审阅）
   zhiwo confirm <id>                 确认一条记录是对的（也用来放行被扣住的记录）
+  zhiwo flag <id> [原因] [--clear]   随手把一条记录标为待核实（进 inbox）；--clear 取消标记
   zhiwo compact [--space s] [--apply] [--resolve-conflicts]
                                      聚合同义/重复记录与待裁决冲突对；--apply 合并去重
   zhiwo trust [<客户端> trusted|untrusted]   查看或设置客户端的信任等级
   zhiwo scan [--hold]                检查已生效的记录里有没有像指令的内容；--hold 把它们扣住
   zhiwo retract <id>                 这条记录是错的
-  zhiwo forget <id> [--hard]
+  zhiwo forget (<id...> | --source p|--space s|--facet f|--tag t|--query q|--since d|--until d [--apply [--wrong|--hard]]) [--force]
+                                     忘记单条或按条件批量遗忘/撤回（默认预览，加 --apply 执行）
   zhiwo extract <文件|-> [--space s] [--date YYYY-MM-DD] [--dry-run]   用 LLM 从对话或文字里抽取记录
   zhiwo import <文件|目录|-> [--from chatgpt|claude|muse|mem0|rules|text] [--space s] [--applies-to 场合] [--dry-run]
                                      导入记忆 / 规则文件（支持 Mem0 JSON 与目录扫描 CLAUDE.md/.cursorrules/USER.md 等）
@@ -91,7 +93,7 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 
 历史和审计：
   zhiwo history <id>                 一条记录的所有版本
-  zhiwo undo <id> [--to 版本号]      回到上一版或指定的版本（也能恢复 --hard 删除的记录）
+  zhiwo undo (<id> [--to 版本号] | --last-batch)   回到上一版、指定版本或一键回滚最近批量治理操作（也能恢复 --hard 删除的记录）
   zhiwo log [--security] [--id id] [--limit n]   活动日志
 
 维度 facet: ${FACETS.join(', ')}

@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CONNECT_TARGETS, OpsStore, SkillStore, Vault, VectorCache, applyCompact, applyProposedNow, checkHealth,
-  detectTools, embedConfigFromEnv, embedText, embedderFromEnv, enqueueCapture, ensureEmbedded,
-  failedCaptures, inspectConnection, isLlmConfigured, isLlmLocal, pendingCaptures, pipelineStatus,
-  planCompact, proposeNow, readProposedNow, readReceipts, readsByClient, repairHealth, scanMemoryText,
-  statePath, type CaptureRequest,
+  CONNECT_TARGETS, OpsStore, SkillStore, Vault, VectorCache, applyBatchForget, applyCompact, applyProposedNow,
+  checkHealth, detectTools, embedConfigFromEnv, embedText, embedderFromEnv, enqueueCapture, ensureEmbedded,
+  failedCaptures, getLastBatchSummary, inspectConnection, isLlmConfigured, isLlmLocal, pendingCaptures,
+  pipelineStatus, planBatchForget, planCompact, proposeNow, readProposedNow, readReceipts, readsByClient,
+  repairHealth, scanMemoryText, statePath, undoLastBatch, type BatchForgetFilter, type CaptureRequest,
 } from '@zhiwo/core';
 import { readRawDoc, resolveHomeDir, resolveVaultRoot, withVault } from './context.js';
 import type { AppRuntimeHooks } from './types.js';
@@ -154,6 +154,7 @@ export async function getGovernance(hooks: AppRuntimeHooks) {
       proposedSkills,
       scanHits,
       vectorCoverage,
+      lastBatch: getLastBatchSummary(vault),
     };
   });
 }
@@ -161,12 +162,15 @@ export async function getGovernance(hooks: AppRuntimeHooks) {
 export interface GovernanceActionInput {
   action:
     | 'confirm'
+    | 'flag'
+    | 'unflag'
     | 'retract'
     | 'forget'
     | 'hold'
     | 'resolve-conflict'
     | 'compact-merge'
     | 'compact-all'
+    | 'undo-last-batch'
     | 'approve-skill'
     | 'reject-skill'
     | 'now-propose'
@@ -193,6 +197,12 @@ export async function actGovernance(hooks: AppRuntimeHooks, req: GovernanceActio
       case 'confirm':
         if (!req.id) throw new Error('id is required');
         return { ok: true, item: vault.confirm(req.id) };
+      case 'flag':
+        if (!req.id) throw new Error('id is required');
+        return { ok: true, item: vault.flag(req.id, req.reason || '手动标为待核实', new Date(), { scan: false }) };
+      case 'unflag':
+        if (!req.id) throw new Error('id is required');
+        return { ok: true, item: vault.unflag(req.id) };
       case 'retract':
         if (!req.id) throw new Error('id is required');
         return { ok: true, ...vault.retract(req.id) };
@@ -213,6 +223,8 @@ export async function actGovernance(hooks: AppRuntimeHooks, req: GovernanceActio
         const plan = await planCompact(vault, { embedder: embedderFromEnv() });
         return { ok: true, ...applyCompact(vault, plan) };
       }
+      case 'undo-last-batch':
+        return { ok: true, ...undoLastBatch(vault) };
       case 'approve-skill':
         if (!req.slug) throw new Error('slug is required');
         return { ok: true, skill: new SkillStore(vault).approve(req.slug) };
@@ -417,6 +429,31 @@ export function exportObservabilityLogs(hooks: AppRuntimeHooks, opts: { kind: 'a
     }
     return list.map((a) => JSON.stringify(a)).join('\n');
   } finally { v.close(); }
+}
+
+export async function previewBatchForget(hooks: AppRuntimeHooks, filter: BatchForgetFilter) {
+  return withVault(hooks, (vault) => planBatchForget(vault, filter));
+}
+
+export async function runBatchForget(
+  hooks: AppRuntimeHooks,
+  input: BatchForgetFilter & { mode?: 'forget' | 'retract' | 'flag'; hard?: boolean; reason?: string },
+) {
+  return withVault(hooks, (vault) => {
+    const plan = planBatchForget(vault, input);
+    const res = applyBatchForget(vault, plan.matched.map((i) => i.id), {
+      mode: input.mode,
+      hard: input.hard,
+      reason: input.reason,
+      scanReason: false,
+    });
+    return {
+      ...res,
+      matchedCount: plan.matched.length,
+      skippedConfirmed: plan.skippedConfirmed,
+      skippedSharedEvidence: plan.skippedSharedEvidence,
+    };
+  });
 }
 
 /** Avoid unused-import lint across helper joins. */

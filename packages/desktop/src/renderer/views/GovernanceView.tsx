@@ -19,6 +19,14 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
   const [receiptClient, setReceiptClient] = useState<string>('');
   const [skippedIds, setSkippedIds] = useState<Set<string>>(new Set());
   const [showFindings, setShowFindings] = useState(false);
+  const [batchSource, setBatchSource] = useState('');
+  const [batchSpace, setBatchSpace] = useState('');
+  const [batchFacet, setBatchFacet] = useState('');
+  const [batchQuery, setBatchQuery] = useState('');
+  const [batchSince, setBatchSince] = useState('');
+  const [batchUntil, setBatchUntil] = useState('');
+  const [batchIncludeConfirmed, setBatchIncludeConfirmed] = useState(false);
+  const [batchPlan, setBatchPlan] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
@@ -61,6 +69,51 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
     try {
       await rpc('actGovernance', payload);
       setNotice(label);
+      await loadGov();
+      onRefreshPulse();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const batchFilterPayload = () => ({
+    sourcePrefix: batchSource.trim() || undefined,
+    space: batchSpace.trim() || undefined,
+    facet: batchFacet.trim() || undefined,
+    query: batchQuery.trim() || undefined,
+    since: batchSince.trim() || undefined,
+    until: batchUntil.trim() || undefined,
+    includeConfirmed: batchIncludeConfirmed,
+  });
+
+  const handlePreviewBatch = async () => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const plan = await rpc<any>('previewBatchForget', batchFilterPayload());
+      setBatchPlan(plan);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunBatch = async (mode: 'forget' | 'retract' | 'flag') => {
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      const res = await rpc<any>('runBatchForget', { ...batchFilterPayload(), mode });
+      setBatchPlan(null);
+      setNotice(
+        mode === 'flag'
+          ? `已将 ${res.flaggedIds?.length ?? 0} 条记录标为待核实`
+          : `已批量${mode === 'retract' ? '撤回' : '忘记'} ${res.removedIds?.length ?? 0} 条记录`,
+      );
       await loadGov();
       onRefreshPulse();
     } catch (e) {
@@ -238,7 +291,11 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
                       <div className="between">
                         <div className="row">
                           <span className={`pill ${c.kind === 'held' ? 'bad' : c.kind === 'hypothesis' ? 'warn' : ''}`}>
-                            {c.kind === 'held' ? `已扣留：${c.item.heldFor || '待审核'}` : c.kind === 'hypothesis' ? `新观察假设 · 依据 ${c.item.evidence?.length ?? 1} 条` : '依据变更待复核'}
+                            {c.kind === 'held'
+                              ? `已扣留：${c.item.heldFor || '待审核'}`
+                              : c.kind === 'hypothesis'
+                                ? `新观察假设 · 依据 ${c.item.evidence?.length ?? 1} 条`
+                                : (c.item.reviewReason ? '标为待核实' : '依据变更待复核')}
                           </span>
                           <strong>{c.item.title}</strong>
                           <span className="muted">{c.item.space} · {FACET_LABELS[c.item.facet] ?? c.item.facet}</span>
@@ -247,16 +304,75 @@ export function GovernanceView({ initialSub, onRefreshPulse }: GovernanceViewPro
                           <button className="btn ok sm" disabled={busy} onClick={() => void runGovAction('已放行确认', { action: 'confirm', id: c.id })}>
                             {c.kind === 'held' ? '放行确认 (c)' : c.kind === 'hypothesis' ? '确认成立 (c)' : '保留确认 (c)'}
                           </button>
+                          {c.kind === 'review' && (
+                            <button className="btn sm" disabled={busy} onClick={() => void runGovAction('已取消待核实标记', { action: 'unflag', id: c.id })}>取消标记</button>
+                          )}
                           <button className="btn sm" disabled={busy} onClick={() => void runGovAction('已标为撤回', { action: 'retract', id: c.id })}>撤回 (r)</button>
                           <button className="btn danger sm" disabled={busy} onClick={() => void runGovAction('已遗忘', { action: 'forget', id: c.id })}>遗忘 (f)</button>
                           <button className="btn sm" onClick={() => setSkippedIds((p) => new Set([...p, c.id]))}>跳过 (s)</button>
                         </div>
                       </div>
                       <div>{c.item.body}</div>
+                      {c.kind === 'review' && c.item.reviewReason && (
+                        <div className="muted">存疑原因：{c.item.reviewReason}</div>
+                      )}
                       {c.item.evidence?.length > 0 && (
                         <div className="muted">最新依据：{c.item.evidence[c.item.evidence.length - 1]?.quote || c.item.evidence[c.item.evidence.length - 1]?.ref}</div>
                       )}
                     </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card col">
+              <div className="between">
+                <div>
+                  <strong>批量治理与一键回滚</strong>
+                  <div className="muted">误导入整批文档或来源时，按来源前缀、空间、维度、日期范围或关键词先预览再批量遗忘/撤回/标疑。</div>
+                </div>
+                {gov?.lastBatch && (
+                  <button
+                    className="btn sm"
+                    disabled={busy}
+                    onClick={() => void runGovAction(`已回滚最近批量操作（${gov.lastBatch.count} 条）`, { action: 'undo-last-batch' })}
+                  >一键回滚上次批量操作 ({gov.lastBatch.count})</button>
+                )}
+              </div>
+              <div className="grid-3">
+                <input className="input" placeholder="来源前缀（如 feishu / import:rules）" value={batchSource} onChange={(e) => setBatchSource(e.target.value)} />
+                <input className="input" placeholder="空间（如 work / projects/app）" value={batchSpace} onChange={(e) => setBatchSpace(e.target.value)} />
+                <select className="input" value={batchFacet} onChange={(e) => setBatchFacet(e.target.value)}>
+                  <option value="">全部维度</option>
+                  {Object.entries(FACET_LABELS).map(([k, v]) => <option key={k} value={k}>{v} ({k})</option>)}
+                </select>
+              </div>
+              <div className="grid-3">
+                <input className="input" placeholder="关键词" value={batchQuery} onChange={(e) => setBatchQuery(e.target.value)} />
+                <input className="input" placeholder="起始日期 YYYY-MM-DD" value={batchSince} onChange={(e) => setBatchSince(e.target.value)} />
+                <input className="input" placeholder="截止日期 YYYY-MM-DD" value={batchUntil} onChange={(e) => setBatchUntil(e.target.value)} />
+              </div>
+              <div className="between">
+                <label className="row" style={{ cursor: 'pointer' }}>
+                  <input type="checkbox" checked={batchIncludeConfirmed} onChange={(e) => setBatchIncludeConfirmed(e.target.checked)} />
+                  <span className="muted">包含用户已确认记录</span>
+                </label>
+                <div className="row">
+                  <button className="btn sm" disabled={busy} onClick={() => void handlePreviewBatch()}>预览匹配项</button>
+                  <button className="btn sm" disabled={busy || !batchPlan?.matched?.length} onClick={() => void handleRunBatch('flag')}>批量标待核实</button>
+                  <button className="btn sm" disabled={busy || !batchPlan?.matched?.length} onClick={() => void handleRunBatch('retract')}>批量撤回</button>
+                  <button className="btn danger sm" disabled={busy || !batchPlan?.matched?.length} onClick={() => void handleRunBatch('forget')}>批量遗忘</button>
+                </div>
+              </div>
+              {batchPlan && (
+                <div className="card-flat col">
+                  <div className="muted">
+                    匹配 {batchPlan.matched?.length ?? 0} 条
+                    {batchPlan.skippedConfirmed ? ` · 已保护已确认 ${batchPlan.skippedConfirmed} 条` : ''}
+                    {batchPlan.skippedSharedEvidence ? ` · 已跳过多来源共同佐证 ${batchPlan.skippedSharedEvidence} 条` : ''}
+                  </div>
+                  {(batchPlan.matched ?? []).slice(0, 12).map((m: any) => (
+                    <div key={m.id} className="muted">- {m.title} ({m.id} · {m.space} · {m.source})</div>
                   ))}
                 </div>
               )}

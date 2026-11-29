@@ -113,7 +113,7 @@ export function renderItem(item: Item, opts: { max?: number; now?: Date } = {}):
     opts.now && standing(item, opts.now) === 'fading' ? '久未佐证' : '',
     item.status === 'superseded' ? `已被替代${item.validTo ? `（${item.validTo.slice(0, 10)} 起）` : ''}` : '',
     item.conflicts.length ? '与其他记录有冲突' : '',
-    item.needsReview ? '依据已变化，待复核' : '',
+    item.needsReview ? (item.reviewReason ? '存疑，待复核' : '依据已变化，待复核') : '',
     item.appliesTo.length ? `场合：${item.appliesTo.join('、')}` : '',
   ].filter(Boolean);
   const meta = [item.id, item.validFrom ? `自 ${item.validFrom.slice(0, 10)}` : '',

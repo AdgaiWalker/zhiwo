@@ -1,5 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { BASES, FACETS, KINDS, PROFICIENCIES, VISIBILITIES, canServe, policyCovers, LlmNotConfiguredError, extract, isLlmConfigured, defaultSpaceFor, policyCoversSpace, redact, rememberSemantic, renderItem } from '@zhiwo/core';
+import { BASES, FACETS, KINDS, PROFICIENCIES, VISIBILITIES, applyBatchForget, canServe, policyCovers, LlmNotConfiguredError, extract, isLlmConfigured, defaultSpaceFor, planBatchForget, policyCoversSpace, redact, rememberSemantic, renderItem } from '@zhiwo/core';
 import { z } from 'zod';
 import { cleanConversationId } from '../conversation.js';
 import { fail, text, type ToolContext } from './context.js';
@@ -186,6 +186,99 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
     vault.flag(id, reason);
     vault.receipt({ client, tool: 'forget', ids: [id] });
     return text(`已把 ${id}（${found.item.title}）标为待复核，需要用户本人用 zhiwo ${wrong ? 'retract' : 'forget'} ${id} 或在 zhiwo inbox 里确认后才会移除。`);
+  });
+
+  server.registerTool('flag_memory', {
+    title: 'Flag a record for human review',
+    description: '怀疑一条已有记录过时、不准确、或与近期事实不符但还不确定是否该删除时，随手标为「待核实」，让用户在 zhiwo inbox 里裁决，不会直接删除。',
+    inputSchema: {
+      id: z.string().min(1).describe('记录 id'),
+      reason: z.string().max(200).optional().describe('存疑原因，如「新项目已切换为 pnpm」'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ id, reason }) => {
+    if (!can.propose) return noWrite('flag_memory');
+    if (!can.write) return deny('flag_memory', `客户端 ${client} 未受信任，不能把已有记录标为待核实。`);
+    const found = vault.get(id);
+    if (!found || !canServe(policy, found.item)) return fail(`没有找到 ${id}。`);
+    if (!['active', 'hypothesis'].includes(found.item.status)) {
+      return fail(`${id} 当前状态为 ${found.item.status}，不能标为待核实。`);
+    }
+    const cleanReason = reason?.trim() ? `agent:${client}：${reason.trim()}` : `agent:${client} 标为待核实`;
+    const updated = vault.flag(id, cleanReason, new Date(), { scan: true });
+    vault.receipt({ client, tool: 'flag_memory', ids: [id] });
+    return text(`已标为待核实 ${id}（${updated.title}）${updated.reviewReason ? `：${updated.reviewReason}` : ''}。用户会在 zhiwo inbox 里确认或调整。`);
+  });
+
+  server.registerTool('forget_matching', {
+    title: 'Batch forget or retract matching records',
+    description: '按来源前缀（如 import:rules、feishu）、空间、维度、标签、关键词或日期范围批量遗忘/撤回记录。强烈建议先传 dry_run=true 预览匹配条数与摘要；对用户手写、已确认或跨会话留下的记录，会自动转为待核实进收件箱。',
+    inputSchema: {
+      source_prefix: z.string().max(120).optional().describe('来源前缀，如 feishu、import:rules、agent:claude-code、source:feishu:doc-1'),
+      space: z.string().max(120).optional().describe('只限定某个空间，如 work、projects/app'),
+      facet: z.enum(FACETS).optional().describe('只限定某个维度'),
+      tag: z.string().max(80).optional().describe('按标签筛选，如 entity:acme'),
+      query: z.string().max(200).optional().describe('按标题/正文/标签关键词匹配'),
+      since: z.string().max(40).optional().describe('起始日期（含，YYYY-MM-DD）'),
+      until: z.string().max(40).optional().describe('截止日期（含，YYYY-MM-DD）'),
+      wrong: z.boolean().optional().describe('设为 true 表示这些记录是错的（撤回 retracted），默认忘记（forgotten）'),
+      dry_run: z.boolean().optional().describe('设为 true 只预览匹配项，不做任何修改'),
+      limit: z.number().int().min(1).max(100).optional().describe('最多处理条数（默认 50，上限 100）'),
+      reason: z.string().max(200).optional().describe('批量清理或待核实的原因说明'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async (args) => {
+    if (!can.delete) {
+      return deny('forget_matching', `客户端 ${client} 不能批量删除或撤回记录。请让用户运行 zhiwo forget --source/--space ... --apply。`);
+    }
+    try {
+      const limit = Math.min(args.limit ?? 50, 100);
+      const plan = planBatchForget(vault, {
+        sourcePrefix: args.source_prefix,
+        space: args.space,
+        facet: args.facet,
+        tag: args.tag,
+        query: args.query,
+        since: args.since,
+        until: args.until,
+        limit,
+      }, { policy });
+      if (!plan.matched.length) {
+        const extra = [
+          plan.skippedConfirmed ? `跳过 ${plan.skippedConfirmed} 条用户已确认记录` : '',
+          plan.skippedSharedEvidence ? `跳过 ${plan.skippedSharedEvidence} 条同时有其他来源佐证的记录` : '',
+        ].filter(Boolean).join('，');
+        return text(`没有匹配到可处理的记录${extra ? `（${extra}）` : ''}。`);
+      }
+      if (args.dry_run) {
+        const now = new Date();
+        const lines = plan.matched.map((i) => `${renderItem(i, { max: 100, now })} [${i.space} · ${i.facet} · ${i.source}]`);
+        return text([
+          `[dry_run] 共匹配 ${plan.matched.length} 条记录（未修改）：`,
+          plan.skippedConfirmed ? `已保护用户确认记录 ${plan.skippedConfirmed} 条` : '',
+          plan.skippedSharedEvidence ? `已保留含独立佐证记录 ${plan.skippedSharedEvidence} 条` : '',
+          plan.truncated ? `另有 ${plan.truncated} 条超出 limit(${limit}) 未列出` : '',
+          ...lines,
+        ].filter(Boolean).join('\n'));
+      }
+      const cwdNow = await resolveActiveCwd();
+      const res = applyBatchForget(vault, plan.matched.map((i) => i.id), {
+        mode: args.wrong ? 'retract' : 'forget',
+        reason: args.reason,
+        client,
+        sessionRef: currentSessionRef(cwdNow),
+        policy,
+      });
+      const receiptIds = [...res.removedIds, ...res.flaggedIds];
+      if (receiptIds.length) vault.receipt({ client, tool: 'forget_matching', ids: receiptIds });
+      const parts: string[] = [];
+      if (res.removedIds.length) parts.push(`已${args.wrong ? '撤回' : '忘记'} ${res.removedIds.length} 条`);
+      if (res.flaggedIds.length) parts.push(`已将 ${res.flaggedIds.length} 条既有/他人写入记录标为待核实（需用户在 zhiwo inbox 确认）`);
+      if (res.dependentFlaggedIds.length) parts.push(`连带待复核 ${res.dependentFlaggedIds.length} 条`);
+      return text(parts.join('；') || '没有修改任何记录。');
+    } catch (err) {
+      return fail((err as Error).message);
+    }
   });
 
   server.registerTool('checkpoint', {

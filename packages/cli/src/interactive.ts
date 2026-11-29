@@ -128,7 +128,7 @@ export async function runInteractiveInbox(vault: Vault, io: InteractiveIO): Prom
 
   for (const item of box.review) {
     if (quit || handledConflict.has(item.id)) continue;
-    io.print(`\n[待复核] ${renderItem(item, { max: 200, now })} (${item.space} · ${item.facet})`);
+    io.print(`\n[待复核] ${renderItem(item, { max: 200, now })} (${item.space} · ${item.facet})${item.reviewReason ? `\n  原因：${item.reviewReason}` : ''}`);
     const ans = (await io.ask('操作 [c]确认有效 [r]撤回 [f]忘记 [s]跳过 [q]退出: ')).toLowerCase();
     if (ans === 'q') { quit = true; break; }
     if (ans === 'c') { vault.confirm(item.id); res.confirmed += 1; }

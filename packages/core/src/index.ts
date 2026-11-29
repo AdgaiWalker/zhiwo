@@ -34,6 +34,8 @@ export { discoverRuleFiles, extract, importDrafts, parseImport } from './extract
 export type * from './extract.js';
 export { planDocImport, readFeishuConfig, runDocImport, saveFeishuConfig, syncFeishu } from './feishu.js';
 export type * from './feishu.js';
+export { applyBatchForget, getLastBatchSummary, planBatchForget, undoLastBatch } from './govern.js';
+export type * from './govern.js';
 export { BUILTIN_TRUSTED, permissionsOf, scanMemoryText } from './guard.js';
 export type * from './guard.js';
 export type * from './history.js';

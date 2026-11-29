@@ -562,6 +562,7 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                         {item.proficiency && (
                           <span className="pill">{PROFICIENCY_LABELS[item.proficiency] ?? item.proficiency}</span>
                         )}
+                        {item.needsReview && <span className="pill warn">待核实</span>}
                         <span className={`pill ${item.visibility === 'vault' ? 'warn' : 'muted'}`}>
                           {VISIBILITY_LABELS[item.visibility] ?? item.visibility}
                         </span>
@@ -637,6 +638,10 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
               <button className="btn sm" onClick={() => setDetail(null)}>关闭</button>
             </div>
 
+            {detail.item.needsReview && (
+              <div className="pill warn">待核实：{detail.item.reviewReason || '依据已变化，待复核'}</div>
+            )}
+
             <div className="col">
               <input className="input" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
               <textarea className="input" rows={5} value={editBody} onChange={(e) => setEditBody(e.target.value)} />
@@ -675,6 +680,19 @@ export function MemoryView({ onRefreshPulse }: MemoryViewProps) {
                   disabled={busy}
                   onClick={() => void runMemAction(pinnedSet.has(detail.item.id) ? '已取消置顶' : '已置顶', () => rpc('pinMemory', { id: detail.item.id, unpin: pinnedSet.has(detail.item.id) }))}
                 >{pinnedSet.has(detail.item.id) ? '取消置顶' : '置顶此记忆'}</button>
+                <button
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() => void runMemAction(
+                    detail.item.needsReview ? '已取消待核实标记' : '已标为待核实',
+                    async () => {
+                      await rpc('actGovernance', detail.item.needsReview
+                        ? { action: 'unflag', id: detail.item.id }
+                        : { action: 'flag', id: detail.item.id, reason: '桌面端手动标为待核实' });
+                      await openDetail(detail.item.id);
+                    },
+                  )}
+                >{detail.item.needsReview ? '取消待核实' : '标为待核实'}</button>
                 <button
                   className="btn danger sm"
                   disabled={busy}

@@ -83,6 +83,12 @@ export const FLAGS = {
   team: { type: 'boolean' },
   proficiency: { type: 'string' },
   'all-contexts': { type: 'boolean' },
+  until: { type: 'string' },
+  query: { type: 'string' },
+  wrong: { type: 'boolean' },
+  reason: { type: 'string' },
+  clear: { type: 'boolean' },
+  'last-batch': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 

@@ -72,7 +72,7 @@
 
 | # | 做什么 | 说明 |
 | --- | --- | --- |
-| D1 | 批量忘记（`forget_matching`）、标记有问题（`flag_memory`） | 小功能，导入一批不想要的内容后有用 |
+| D1 | **已完成**：批量忘记/撤回与一键回滚（`forget_matching` / `zhiwo forget --source/--space ... --apply` / `zhiwo undo --last-batch`）、存疑标记（`flag_memory` / `zhiwo flag`） | 小功能，导入一批不想要的内容后有用 |
 | D2 | 评测（`bench/`） | 采集和抽取接上真实模型后再搬，是开源时证明效果的依据 |
 | D3 | **已完成核心与桌面导入/同步**：推特归档（`tweets.js`）、微信导出（JSON/CSV/TXT，默认 `local_only`）、飞书（本地 `.docx`/妙记 `.txt`/`.srt` + 开放平台增量同步）、Notion（嵌套 ZIP / UUID 清洗）、Obsidian Vault 与 Mem0/AI 规则文件导入 | 依赖 A1、A3；微信及飞书妙记默认 `local_only` 仅本地模型处理 |
 | D4 | 落盘加密 | `sources/` 开始存聊天原文时再加；`encryption.ts` 可参考 |

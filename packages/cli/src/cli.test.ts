@@ -225,7 +225,7 @@ describe('mcp server over stdio', () => {
     try {
       expect(client.getInstructions()).toContain('Zhiwo');
       const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(tools).toEqual(['checkpoint', 'explain_usage', 'extract_memories', 'find_skills', 'forget', 'get_context', 'get_entity', 'get_me', 'load_skill', 'lookup_source', 'recall',
+      expect(tools).toEqual(['checkpoint', 'explain_usage', 'extract_memories', 'find_skills', 'flag_memory', 'forget', 'forget_matching', 'get_context', 'get_entity', 'get_me', 'load_skill', 'lookup_source', 'recall',
         'reinforce', 'remember', 'save_skill', 'timeline']);
 
       const saved = await client.callTool({
@@ -793,4 +793,99 @@ describe('expanded importers: rules, docs/minutes & feishu CLI', () => {
     expect(vOut).toContain(join('pages', 'voice', 'writing-twitter.md'));
     expect(readFileSync(join(vault, 'pages', 'voice', 'writing-twitter.md'), 'utf8')).toContain('writing/twitter');
   });
+
+  it('supports D1 flag_memory / zhiwo flag, batch zhiwo forget + undo --last-batch, and MCP forget_matching', async () => {
+    const flaggedRem = run(['remember', 'D1 单条核实测试偏好用 Bun', '--facet', 'preference']);
+    const flagId = /(\d{8}-[0-9a-f]{8})/.exec(flaggedRem)![1]!;
+    expect(run(['flag', flagId, '版本已迁移需复核'])).toContain('已标为待核实');
+    expect(run(['show', flagId])).toContain('版本已迁移需复核');
+    expect(run(['inbox'])).toContain('版本已迁移需复核');
+    expect(run(['flag', flagId, '--clear'])).toContain('已取消待核实标记');
+    expect(run(['show', flagId])).not.toContain('版本已迁移需复核');
+
+    // Seed imported noisy records under a distinct source prefix & space.
+    const v = Vault.open(vault);
+    let imp1 = '';
+    let imp2 = '';
+    try {
+      imp1 = v.remember({
+        body: '误导入规则：使用 deprecated API foo',
+        facet: 'convention',
+        space: 'projects/noisy-import',
+        source: 'import:rules',
+        evidence: [{ ref: 'import:rules:/tmp/noisy/CLAUDE.md' }],
+      }).item.id;
+      imp2 = v.remember({
+        body: '误导入规则：使用 deprecated API bar',
+        facet: 'convention',
+        space: 'projects/noisy-import',
+        source: 'import:rules',
+        evidence: [{ ref: 'import:rules:/tmp/noisy/USER.md' }],
+      }).item.id;
+    } finally {
+      v.close();
+    }
+
+    // Preview only without --apply
+    const preview = run(['forget', '--source', 'import:rules:/tmp/noisy', '--space', 'projects/noisy-import']);
+    expect(preview).toContain('匹配到 2 条');
+    expect(preview).toContain('预览，未写入');
+
+    // Apply batch forget & verify one-step rollback via --last-batch
+    const applied = run(['forget', '--source', 'import:rules:/tmp/noisy', '--space', 'projects/noisy-import', '--apply']);
+    expect(applied).toContain('已完成批量忘记：2 条');
+    expect(run(['recall', 'deprecated API foo', '--space', 'projects/noisy-import'])).toContain('没有找到');
+
+    const rolled = run(['undo', '--last-batch']);
+    expect(rolled).toContain('恢复 2 条');
+    expect(run(['show', imp1])).toContain('deprecated API foo');
+    expect(run(['show', imp2])).toContain('deprecated API bar');
+
+    // MCP tools: flag_memory & forget_matching (trusted vs untrusted)
+    const connectAs = async (name: string) => {
+      const transport = new StdioClientTransport({
+        command: process.execPath, args: [BIN, 'mcp', '--client', name, '--home', vault], cwd: tmp, stderr: 'pipe',
+      });
+      const c = new Client({ name: 'zhiwo-d1-test', version: '0.0.0' });
+      await c.connect(transport);
+      return c;
+    };
+    const cc = await connectAs('claude-code');
+    const web = await connectAs('some-web-client');
+    try {
+      const flagRes = await cc.callTool({ name: 'flag_memory', arguments: { id: imp1, reason: '疑似旧接口已下线' } });
+      expect(JSON.stringify(flagRes.content)).toContain('已标为待核实');
+      expect(run(['show', imp1])).toContain('疑似旧接口已下线');
+
+      // Trusted same-session creation + dry_run + execute forget_matching
+      const mineRes = await cc.callTool({
+        name: 'remember',
+        arguments: { content: '同会话临时误写的一条测试', facet: 'note', space: 'projects/noisy-import', tags: ['mcp-temp'] },
+      });
+      expect(JSON.stringify(mineRes.content)).toContain('projects/noisy-import');
+
+      const dry = await cc.callTool({
+        name: 'forget_matching',
+        arguments: { space: 'projects/noisy-import', dry_run: true },
+      });
+      expect(JSON.stringify(dry.content)).toContain('[dry_run]');
+
+      const execBatch = await cc.callTool({
+        name: 'forget_matching',
+        arguments: { space: 'projects/noisy-import', reason: '清理 noisy-import' },
+      });
+      const execText = JSON.stringify(execBatch.content);
+      expect(execText).toContain('已忘记 1 条');
+      expect(execText).toContain('待核实');
+
+      // Untrusted client cannot flag existing memories or batch forget
+      const deniedFlag = await web.callTool({ name: 'flag_memory', arguments: { id: flagId, reason: 'untrusted' } });
+      expect(deniedFlag.isError).toBe(true);
+      const deniedBatch = await web.callTool({ name: 'forget_matching', arguments: { space: 'projects/noisy-import' } });
+      expect(deniedBatch.isError).toBe(true);
+    } finally {
+      await cc.close();
+      await web.close();
+    }
+  }, 30_000);
 });

@@ -764,7 +764,7 @@ export class Vault {
     if (!['active', 'hypothesis'].includes(found.item.status)) throw new Error(`item ${id} is ${found.item.status}`);
     const ts = now.toISOString();
     const item: Item = {
-      ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, heldFor: undefined, updated: ts,
+      ...found.item, status: 'active', confirmedAt: ts, conflicts: [], needsReview: undefined, reviewReason: undefined, heldFor: undefined, updated: ts,
     };
     this.write(item, join(this.root, found.path), 'confirm');
     this.activity({ action: 'confirm', ids: [id], detail: found.item.heldFor ? `放行（${found.item.heldFor}）` : undefined });
@@ -856,13 +856,42 @@ export class Vault {
     return this.locked(() => this.confirmUnlocked(id, now));
   }
 
-  /** Mark a record for the user to look at again (e.g. a trait that newer records contradict). */
-  flag(id: string, reason: string, now = new Date()): Item {
+  /** Mark a record for the user to look at again (e.g. a trait that newer records contradict, or `flag_memory`). */
+  flag(id: string, reason: string, now = new Date(), opts: { scan?: boolean } = {}): Item {
     return this.locked(() => {
       const found = this.mustGet(id);
-      const item: Item = { ...found.item, needsReview: true, updated: now.toISOString() };
+      if (!['active', 'hypothesis'].includes(found.item.status)) {
+        throw new Error(`item ${id} is ${found.item.status}`);
+      }
+      let clean = reason.replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (opts.scan !== false && clean && scanMemoryText(clean).length > 0) {
+        clean = '[原因含可疑指令，已省略]';
+      }
+      const item: Item = {
+        ...found.item,
+        needsReview: true,
+        reviewReason: clean || undefined,
+        updated: now.toISOString(),
+      };
       this.write(item, join(this.root, found.path), 'needs-review');
-      this.activity({ action: 'flag', ids: [id], detail: reason });
+      this.activity({ action: 'flag', ids: [id], detail: clean || undefined });
+      return item;
+    });
+  }
+
+  /** Clear the needs-review flag without marking the record as user-confirmed. */
+  unflag(id: string, now = new Date()): Item {
+    return this.locked(() => {
+      const found = this.mustGet(id);
+      if (!found.item.needsReview && !found.item.reviewReason) return found.item;
+      const item: Item = {
+        ...found.item,
+        needsReview: undefined,
+        reviewReason: undefined,
+        updated: now.toISOString(),
+      };
+      this.write(item, join(this.root, found.path), 'unflag');
+      this.activity({ action: 'unflag', ids: [id] });
       return item;
     });
   }

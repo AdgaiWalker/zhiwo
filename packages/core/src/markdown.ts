@@ -72,6 +72,7 @@ export function parseItem(text: string, space: string): Item | null {
     conflicts: strList(data.conflicts),
     heldFor: str(data.held_for),
     needsReview: data.needs_review === true ? true : undefined,
+    reviewReason: data.needs_review === true ? str(data.review_reason) : undefined,
     source: str(data.source) ?? 'user',
     confidence: typeof data.confidence === 'number' ? data.confidence : undefined,
     created: str(data.created) ?? new Date(0).toISOString(),
@@ -113,7 +114,10 @@ export function serializeItem(item: Item): string {
   }
   if (item.conflicts.length) data.conflicts = item.conflicts;
   if (item.heldFor) data.held_for = item.heldFor;
-  if (item.needsReview) data.needs_review = true;
+  if (item.needsReview) {
+    data.needs_review = true;
+    if (item.reviewReason) data.review_reason = item.reviewReason;
+  }
   if (item.confidence !== undefined) data.confidence = item.confidence;
   if (item.confirmedAt) data.confirmed_at = item.confirmedAt;
   if (item.eventDate) data.event_date = item.eventDate;

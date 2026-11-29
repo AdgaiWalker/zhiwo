@@ -374,5 +374,34 @@ describe('@zhiwo/app-api', () => {
     const jExp = await api.exportJournalFiles({ date: '2026-07-08' });
     expect(jExp.days).toBe(1);
     expect(existsSync(join(vaultDir, 'journal', '2026', '07', '08.md'))).toBe(true);
+
+    // 6. D1 flag/unflag, previewBatchForget, runBatchForget, and undo-last-batch
+    const bad1 = await api.createMemory({
+      body: '误导入条目一',
+      facet: 'convention',
+      space: 'work',
+      tags: ['bad-batch'],
+    });
+    const bad2 = await api.createMemory({
+      body: '误导入条目二',
+      facet: 'convention',
+      space: 'work',
+      tags: ['bad-batch'],
+    });
+    await api.actGovernance({ action: 'flag', id: bad1.item.id, reason: '待核对来源' });
+    expect((await api.getMemoryDetail(bad1.item.id)).item.reviewReason).toBe('待核对来源');
+    await api.actGovernance({ action: 'unflag', id: bad1.item.id });
+    expect((await api.getMemoryDetail(bad1.item.id)).item.needsReview).toBeUndefined();
+
+    const batchPlan = await api.previewBatchForget({ tag: 'bad-batch', space: 'work' });
+    expect(batchPlan.matched).toHaveLength(2);
+    const batchRes = await api.runBatchForget({ tag: 'bad-batch', space: 'work', mode: 'forget', reason: '误导入测试' });
+    expect(batchRes.removedIds).toHaveLength(2);
+    expect((await api.getGovernance()).lastBatch?.count).toBe(2);
+
+    await api.actGovernance({ action: 'undo-last-batch' });
+    expect((await api.getGovernance()).lastBatch).toBeNull();
+    expect((await api.getMemoryDetail(bad1.item.id)).item.status).toBe('active');
+    expect((await api.getMemoryDetail(bad2.item.id)).item.status).toBe('active');
   });
 });
