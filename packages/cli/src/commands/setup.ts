@@ -15,7 +15,7 @@ function initCmd({ home }: Ctx): void {
 function connectCmd({ o, rest, home }: Ctx): void {
   if (o.remote) { console.log(remoteGuide((o.url ?? 'http://127.0.0.1:8787').replace(/\/+$/, ''))); return; }
   if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-    const wanted: string[] = rest.includes('all') ? installedTargets() : rest;
+  const wanted: string[] = rest.includes('all') ? installedTargets() : rest;
   // The dsh plugin ships next to this CLI (workspace) or as an installed package.
   const dshPluginPath = (() => {
     try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }

@@ -38,7 +38,8 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   said something must quote it or is downgraded to an inference; a supersede executes only through the four
   evidence gates in `extract.ts`, otherwise it is recorded as a conflict.
 - **Writes are held, not trusted.** An active record is injected into every later session, so the write path
-  is the injection boundary. Untrusted clients (the default for everything but the built-in local tools) only
+  is the injection boundary. Untrusted clients (the default for everything but the built-in local tools:
+  `cli`, `claude-code`, `codex`, `cursor`, `gemini-cli`, `antigravity`, `dsh` — `LOCAL_TOOLS` in `core/tools.ts` plus the CLI) only
   ever produce held hypotheses, cannot supersede, confirm or delete, and their evidence cannot promote. Text
   not typed by the user is scanned (`guard.ts`) and held on a hit whichever client wrote it. Only
   `vault.confirm` — reachable from the CLI, never from an untrusted MCP client — releases a held record. Any
@@ -47,8 +48,8 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   read-modify-write, and re-reads the record inside it: several processes share one vault. Index sync must
   stay read-only unless something changed, and write only inside the lock in an IMMEDIATE transaction.
 - **Sources are redacted before they touch the disk** (`redact.ts`) and keep only what was said: no tool output,
-  no injected tags. A source's id is the session FILE name, never the id recorded inside it (both tools reuse
-  inner ids across files). Ingest is append-only; a rewrite keeps the previous file as `.gen<N>`.
+  no injected tags. A source's id is the session FILE name, never the id recorded inside it (`claude-code`,
+  `codex`, `cursor`, `gemini-cli`, `antigravity`, `dsh` are supported). Ingest is append-only; a rewrite keeps the previous file as `.gen<N>`.
 - **History before change.** `Vault.write` stores the version being replaced in `history.sqlite` before touching
   the file; any new mutation must go through `write` (with an action name) and log to the activity log.
 - **Hooks only enqueue.** A capture hook writes `.zhiwo/queue/` and spawns a detached `zhiwo process`; parsing
@@ -109,6 +110,7 @@ nowhere else; a test fails if one is missing there.
 ```bash
 npm install
 npm run build        # tsc -b, 0 errors required
+npm run typecheck    # tsc -b packages/cli packages/dsh-plugin, 0 errors required
 npm test             # vitest; CLI tests run the built dist, so build first
 npx tsc -p tsconfig.test.json   # type-check the tests (vitest does not); CI runs it
 npm run eval         # extraction sample set against a REAL configured LLM; not part of CI

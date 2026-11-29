@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { Vault, isLlmConfigured } from '@zhiwo/core';
 import { spawnWorker } from '../ops.js';
 import { exportCommand, serveCommand, tokenCommand } from '../remote.js';
@@ -11,7 +12,8 @@ async function mcpCmd({ o, home }: Ctx): Promise<void> {
 
 async function serveCmd({ o, home }: Ctx): Promise<void> {
   if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-  const { bin } = selfLaunch();
+  // The worker is started from the real file, as before: only generated configs and hooks use the stable launcher path.
+  const bin = realpathSync(selfLaunch().bin);
   await serveCommand(home, o, print, () => spawnWorker(home, { node: process.execPath, bin }));
 }
 
@@ -19,7 +21,8 @@ async function proxyCmd({ o, home }: Ctx): Promise<void> {
   if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
   if (typeof o.upstream !== 'string' || !/^https?:\/\//.test(o.upstream)) fail('需要 --upstream <真实接口地址>，例如 https://api.openai.com/v1 或 https://api.anthropic.com/v1');
   const { startProxy } = await import('@zhiwo/server');
-  const { bin } = selfLaunch();
+  // The worker is started from the real file, as before: only generated configs and hooks use the stable launcher path.
+  const bin = realpathSync(selfLaunch().bin);
   const name = (o.client ?? 'proxy').toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
   let pending: NodeJS.Timeout | null = null;
   const p = await startProxy({
