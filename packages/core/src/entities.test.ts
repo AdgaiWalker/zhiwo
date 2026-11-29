@@ -67,4 +67,15 @@ describe('entities', () => {
     const llm: LlmCall = async () => ({ entities: [{ name: 'Cloudflare', kind: 'org', aliases: ['CF'] }, { name: '不存在', kind: 'person' }] });
     expect(await suggestEntities(vault, { llm })).toEqual([{ name: 'Cloudflare', kind: 'org', aliases: ['CF'], records: 3 }]);
   });
+
+  it('never leaks vault-visibility items in entity suggestions and finds alias neighbours via search', async () => {
+    for (let i = 0; i < 4; i += 1) {
+      vault.remember({ body: `私密对象 SecretCorp 第 ${i} 条`, facet: 'note', space: 'personal', source: 'user', visibility: 'vault' });
+    }
+    expect((await suggestEntities(vault, { llm: null })).map((x) => x.name)).not.toContain('SecretCorp');
+
+    new EntityStore(vault).save({ name: 'Fastify', kind: 'tool', aliases: ['fastify-fw'] });
+    vault.remember({ body: '用 Fastify 做后端 API', facet: 'decision', space: 'personal', source: 'user' });
+    expect(entityNeighbours(vault, 'fastify-fw 的路由怎么配', { statuses: ['active'] }).map((h) => h.item.body)).toContain('用 Fastify 做后端 API');
+  });
 });

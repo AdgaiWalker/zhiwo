@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /**
@@ -15,9 +15,10 @@ import { dirname } from 'node:path';
  * `Vault`'s API synchronous.
  *
  * A crashed holder must not wedge the vault: a lock is taken over when its
- * process is gone, or when it is older than STALE_MS whatever its owner.
+ * process is gone, or when a live holder exceeds MAX_LIVE_MS (PID reuse guard).
  */
-const STALE_MS = 30_000;
+const MAX_LIVE_MS = 10 * 60_000;
+const UNREADABLE_STALE_MS = 5_000;
 const WAIT_MS = 15_000;
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
@@ -29,15 +30,26 @@ function alive(pid: number): boolean {
   }
 }
 
-function stale(path: string, staleMs: number): boolean {
+function stale(path: string, maxLiveMs: number): boolean {
   try {
     const age = Date.now() - statSync(path).mtimeMs;
-    if (age > staleMs) return true;
     const pid = Number.parseInt(readFileSync(path, 'utf8'), 10);
-    return Number.isFinite(pid) && pid > 0 && !alive(pid);
+    if (Number.isFinite(pid) && pid > 0) {
+      if (!alive(pid)) return true;
+      return age > maxLiveMs;
+    }
+    return age > UNREADABLE_STALE_MS;
   } catch {
     return false; // vanished between the failed open and now: just retry
   }
+}
+
+/** Refresh a held lock's mtime during long batches so it stays visibly active. */
+export function touchLock(path: string): void {
+  try {
+    const now = new Date();
+    utimesSync(path, now, now);
+  } catch { /* ignore */ }
 }
 
 function tryCreate(path: string): boolean {
@@ -92,7 +104,7 @@ export function withFileLock<T>(path: string, fn: () => T, opts: { waitMs?: numb
   let wait = 2;
   for (;;) {
     if (tryCreate(path)) break;
-    if (stale(path, STALE_MS)) { rmSync(path, { force: true }); continue; }
+    if (stale(path, MAX_LIVE_MS)) { rmSync(path, { force: true }); continue; }
     if (opts.waitMs === 0) throw new LockBusyError(path);
     if (Date.now() > deadline) throw new Error(`Zhiwo vault is locked by another process (${path}). If nothing is running, delete that file.`);
     sleep(wait);

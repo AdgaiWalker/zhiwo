@@ -61,10 +61,12 @@ export const TRAIT_MIN_CONVERSATIONS = 3;
 export const TRAIT_MIN_MONTHS = 2;
 const LINK_REF = /^(item|consolidate):/;
 
+const trustedEvidence = (item: Pick<Item, 'evidence'>) => item.evidence.filter((e) => !e.untrusted);
+
 export function traitSpread(item: Pick<Item, 'evidence' | 'created'>): { conversations: number; months: number } {
   const refs = new Set<string>();
   const months = new Set<string>();
-  for (const e of item.evidence) {
+  for (const e of trustedEvidence(item)) {
     if (LINK_REF.test(e.ref)) continue;
     refs.add(e.ref);
     months.add((e.at ?? item.created).slice(0, 7));
@@ -81,14 +83,14 @@ export function traitEstablished(item: Pick<Item, 'evidence' | 'created'>): bool
   return s.conversations >= TRAIT_MIN_CONVERSATIONS && s.months >= TRAIT_MIN_MONTHS;
 }
 
-/** Distinct evidence refs — the same source cited twice is one piece of evidence. */
+/** Distinct trusted evidence refs — the same source cited twice is one piece of evidence. */
 export function independentEvidence(item: Pick<Item, 'evidence'>): number {
-  return new Set(item.evidence.map((e) => e.ref)).size;
+  return new Set(trustedEvidence(item).map((e) => e.ref)).size;
 }
 
-/** The most recent moment the record was supported. */
+/** The most recent moment the record was supported by trusted evidence or user confirmation. */
 export function lastSupportedAt(item: Item): number {
-  const times = [item.confirmedAt, item.created, ...item.evidence.map((e) => e.at)]
+  const times = [item.confirmedAt, item.created, ...trustedEvidence(item).map((e) => e.at)]
     .filter((t): t is string => !!t)
     .map((t) => Date.parse(t))
     .filter((t) => Number.isFinite(t));
@@ -137,6 +139,31 @@ export function appliesIn(appliesTo: string[], context: string | undefined): boo
   return appliesTo.some((a) => context === a || context.startsWith(`${a}/`) || a.startsWith(`${context}/`));
 }
 
+function believedFrom(item: Item): string {
+  if (item.validFrom) return item.validFrom;
+  if (item.basis === 'stated' || item.basis === 'corrected') return item.created;
+  const guessedTrait = isGuessedTrait(item);
+  const sorted = trustedEvidence(item)
+    .filter((e) => !guessedTrait || !LINK_REF.test(e.ref))
+    .sort((a, b) => (a.at ?? item.created).localeCompare(b.at ?? item.created));
+  const refs = new Set<string>();
+  const months = new Set<string>();
+  let byEvidence: string | undefined;
+  for (const e of sorted) {
+    refs.add(e.ref);
+    const t = e.at ?? item.created;
+    months.add(t.slice(0, 7));
+    if (guessedTrait) {
+      if (refs.size >= TRAIT_MIN_CONVERSATIONS && months.size >= TRAIT_MIN_MONTHS) { byEvidence = t; break; }
+    } else if (refs.size >= PROMOTE_AT_EVIDENCE) {
+      byEvidence = t;
+      break;
+    }
+  }
+  const candidates = [byEvidence, item.confirmedAt].filter((t): t is string => !!t).sort();
+  return candidates[0] ?? item.created;
+}
+
 /**
  * Whether a record held at time `at`: it existed and was believed then, and had
  * not yet been replaced. Retracted, forgotten and held records never qualify —
@@ -144,7 +171,7 @@ export function appliesIn(appliesTo: string[], context: string | undefined): boo
  */
 export function wasValidAt(item: Item, at: Date): boolean {
   if (item.heldFor || (item.status !== 'active' && item.status !== 'superseded')) return false;
-  const from = Date.parse(item.validFrom ?? item.created);
+  const from = Date.parse(believedFrom(item));
   if (Number.isFinite(from) && from > at.getTime()) return false;
   return !item.validTo || Date.parse(item.validTo) > at.getTime();
 }

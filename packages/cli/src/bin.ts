@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BASES, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
+  BASES, BUILTIN_TRUSTED, FACETS, LLM_CONFIG, Vault, SkillStore, importSkillDir, EntityStore, ENTITY_KINDS, entityPage, writeEntityPage, suggestEntities, checkHealth, repairHealth, analyzeVoice, writeVoiceCard, acceptVoiceSamples, VectorCache, hasPendingWork, pendingCaptures, pipelineStatus, extract, importDrafts, isLlmConfigured, parseImport, compileContext, compileMe, compileSession, confidence, defaultHome, deliver,
   embedConfigFromEnv, embedderFromEnv, recallAsOf, timeline, whenOf, ensureEmbedded, hybridRecall, isBasis, isFacet, isKind, rememberSemantic,
   renderItem, resolveProject, sanitizeQuery, scanMemoryText, servedFilter, standing, type Item,
 } from '@zhiwo/core';
@@ -87,6 +87,25 @@ const HELP = `zhiwo — 知我：让每个 AI 都知道你是谁
 依据 basis: ${BASES.join(', ')}（observed / inferred 先作为假设，不会给 AI）
 空间 space: personal | work | projects/<slug>
 `;
+
+function stableExecPaths(): { node: string; bin: string } {
+  let node = process.execPath;
+  try {
+    const real = realpathSync(node);
+    for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
+      if (existsSync(candidate) && realpathSync(candidate) === real) { node = candidate; break; }
+    }
+  } catch { /* keep process.execPath */ }
+  let bin = fileURLToPath(import.meta.url);
+  try {
+    const real = realpathSync(bin);
+    bin = real;
+    for (const candidate of ['/opt/homebrew/bin/zhiwo', '/usr/local/bin/zhiwo']) {
+      if (existsSync(candidate) && realpathSync(candidate) === real) { bin = candidate; break; }
+    }
+  } catch { /* keep bin */ }
+  return { node, bin };
+}
 
 /**
  * Every command is one short-lived process: sync the index once when it opens,
@@ -190,9 +209,16 @@ async function main(argv: string[]): Promise<void> {
     case 'connect': {
       if (o.remote) { console.log(remoteGuide((o.url ?? 'http://127.0.0.1:8787').replace(/\/+$/, ''))); return; }
       if (!Vault.exists(home)) fail(`没有找到资料库 ${home}，先运行 zhiwo init`);
-      // `all` = the tools installed here; Gemini CLI only when it has a config directory.
+      // `all` = the tools installed here; Gemini CLI / Antigravity / dsh only when their config directory exists.
+      const hasAntigravity = () => existsSync(join(homedir(), '.gemini', 'antigravity'))
+        || existsSync(join(homedir(), '.gemini', 'antigravity-cli'))
+        || existsSync(join(homedir(), '.gemini', 'antigravity-ide'))
+        || existsSync(join(homedir(), '.gemini', 'config'));
+      const hasGeminiCli = () => existsSync(join(homedir(), '.gemini', 'settings.json'))
+        || existsSync(join(homedir(), '.gemini', 'tmp'));
       const wanted = rest.includes('all')
-        ? TARGETS.filter((t) => (t !== 'gemini-cli' || existsSync(join(homedir(), '.gemini')))
+        ? TARGETS.filter((t) => (t !== 'gemini-cli' || hasGeminiCli())
+          && (t !== 'antigravity' || hasAntigravity())
           && (t !== 'dsh' || existsSync(process.env.DSH_HOME || join(homedir(), '.dsh'))))
         : rest;
       // The dsh plugin ships next to this CLI (workspace) or as an installed package.
@@ -200,13 +226,13 @@ async function main(argv: string[]): Promise<void> {
         try { return fileURLToPath(import.meta.resolve('@zhiwo/dsh-plugin')); } catch { return ''; }
       })();
       if (!wanted.length) fail(`指定要接入的工具：${TARGETS.join(' | ')} | all`);
-      const bin = realpathSync(fileURLToPath(import.meta.url));
+      const { node, bin } = stableExecPaths();
       const dryRun = Boolean(o['dry-run']);
       for (const t of wanted) {
         if (!(TARGETS as readonly string[]).includes(t)) fail(`不支持的工具：${t}`);
         console.log(`\n[${t}]${dryRun ? '（dry run，未写入）' : ''}`);
         if (t === 'dsh' && !dshPluginPath) fail('找不到 @zhiwo/dsh-plugin（npm i -g @zhiwo/dsh-plugin 后再试）');
-        for (const c of connect(t as Target, { node: process.execPath, bin, home }, { dryRun, dshPluginPath })) {
+        for (const c of connect(t as Target, { node, bin, home }, { dryRun, dshPluginPath })) {
           console.log(`  ${c.file}: ${c.action}`);
           if (c.preview) console.log(`    ${c.preview}`);
         }
@@ -539,7 +565,7 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       if (name) fail('zhiwo trust <客户端> trusted|untrusted');
-      const names = new Set(['claude-code', 'codex', 'cursor', ...Object.keys(vault.config().clients)]);
+      const names = new Set([...BUILTIN_TRUSTED, 'gemini-cli', 'dsh', 'claude-ai', 'chatgpt', 'grok', ...Object.keys(vault.config().clients)]);
       console.log('客户端的信任等级（没列出的客户端一律 untrusted）：\n');
       for (const n of names) {
         const p = vault.policy(n);
@@ -774,33 +800,39 @@ async function main(argv: string[]): Promise<void> {
         // Never fail or slow the host tool: any error is swallowed.
         try {
           if (Vault.exists(home)) {
-            hookCapture(home, client, readStdin(), { node: process.execPath, bin: realpathSync(fileURLToPath(import.meta.url)) });
+            hookCapture(home, client, readStdin(), stableExecPaths());
           }
         } catch (err) {
           if (process.env.ZHIWO_DEBUG) console.error(err);
         }
+        if (client === 'antigravity') process.stdout.write('{"decision":"allow"}');
+        else if (client === 'gemini-cli') process.stdout.write('{}');
         return;
       }
       if (rest[0] !== 'session-start') fail('未知的 hook：session-start 或 capture');
-      // A hook must never break the host tool: on any error, print nothing and exit 0.
+      // A hook must never break the host tool: on any error, print nothing (or {} for Antigravity) and exit 0.
       try {
-        if (process.env.ZHIWO_OFF) return;
+        if (process.env.ZHIWO_OFF) {
+          if (client === 'antigravity') process.stdout.write('{}');
+          return;
+        }
         const payload = (() => { try { return JSON.parse(readStdin() || '{}'); } catch { return {}; } })();
-        const cwd = payload.cwd ?? payload.workspace_roots?.[0] ?? process.cwd();
+        const cwd = payload.cwd ?? payload.workspacePaths?.[0] ?? payload.workspace_roots?.[0] ?? process.cwd();
         const vault = openVault(home);
         const s = compileSession(vault, vault.policy(client), { cwd });
-        // Work left over from earlier sessions (a Codex session's last part closes only after 30
-        // idle minutes, with no hook firing then): give the worker a chance now. Cheap: it exits
-        // at once if another worker runs or there is nothing to do.
-        if (isLlmConfigured() && pipelineStatus(vault).pending > 0) {
-          spawnWorker(home, { node: process.execPath, bin: realpathSync(fileURLToPath(import.meta.url)) });
+        // Work left over from earlier sessions (pending captures or closed windows): give the worker a chance now.
+        if (pendingCaptures(vault.root).length > 0 || (isLlmConfigured() && hasPendingWork(vault))) {
+          spawnWorker(home, stableExecPaths());
         }
         const out = client === 'cursor'
           ? { additional_context: s.text }
-          : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
+          : client === 'antigravity'
+            ? { injectSteps: s.text ? [{ systemMessage: { systemMessage: s.text } }] : [] }
+            : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: s.text } };
         process.stdout.write(JSON.stringify(out));
       } catch (err) {
         if (process.env.ZHIWO_DEBUG) console.error(err);
+        if (client === 'antigravity') process.stdout.write('{}');
       }
       return;
     }

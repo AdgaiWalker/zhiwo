@@ -49,10 +49,17 @@ function parseError(message: string): Error & { statusCode: number } {
 // Frontmatter subset parser
 // ---------------------------------------------------------------------------
 
-/** Strip one level of matching quotes from a scalar. */
+/** Strip one level of matching quotes from a scalar (decoding JSON escapes when double-quoted). */
 function unquote(value: string): string {
   const v = value.trim();
-  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(v);
+      if (typeof parsed === 'string') return parsed;
+    } catch { /* fall back to literal slice */ }
+    return v.slice(1, -1);
+  }
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) {
     return v.slice(1, -1);
   }
   return v;
@@ -230,17 +237,23 @@ export interface SkillMdFields {
   license?: string;
 }
 
+function yamlScalar(value: string): string {
+  const v = String(value ?? '');
+  if (!v || /[:#\n\r\t[\]{}&*!|>'"%@`]|^\s|\s$|^[-?]/.test(v)) return JSON.stringify(v);
+  return v;
+}
+
 export function buildSkillMd(fields: SkillMdFields): string {
-  const lines: string[] = ['---', `name: ${fields.name}`, `description: ${fields.description}`];
+  const lines: string[] = ['---', `name: ${yamlScalar(fields.name)}`, `description: ${yamlScalar(fields.description)}`];
   const list = (key: string, values?: string[]): void => {
-    if (values && values.length > 0) lines.push(`${key}: [${values.join(', ')}]`);
+    if (values && values.length > 0) lines.push(`${key}: [${values.map(yamlScalar).join(', ')}]`);
   };
   list('host', fields.hostCompat);
   list('required-tools', fields.requiredTools);
   list('allowed-tools', fields.allowedTools);
   list('tags', fields.tags);
-  if (fields.version) lines.push(`version: ${fields.version}`);
-  if (fields.license) lines.push(`license: ${fields.license}`);
+  if (fields.version) lines.push(`version: ${yamlScalar(fields.version)}`);
+  if (fields.license) lines.push(`license: ${yamlScalar(fields.license)}`);
   lines.push('---', '', fields.body, '');
   return lines.join('\n');
 }

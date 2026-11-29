@@ -6,7 +6,7 @@ import { completeJSON, isLlmConfigured } from './lib/llmClient.js';
 import type { Embedder } from './lib/embedClient.js';
 import { OpsStore, processSources, remainingWork, sourceKey, type ProcessOptions, type ProcessResult } from './pipeline.js';
 import type { Source } from './sources.js';
-import { SELF_FACETS, type Facet, type Item } from './types.js';
+import { PROCESSABLE, SELF_FACETS, SERVABLE, type Facet, type Item } from './types.js';
 import type { Vault } from './vault.js';
 import { TRAIT_MIN_CONVERSATIONS } from './lifecycle.js';
 
@@ -210,8 +210,9 @@ export async function consolidate(
   try {
     for (const facet of opts.facets ?? CONSOLIDATE_FACETS) {
       const r: ConsolidateResult = { facet, created: 0, established: 0, reinforced: 0, rejected: 0, flagged: 0 };
-      const live = vault.list({ spaces: ['personal'], facets: [facet], statuses: ['active', 'hypothesis'], limit: 2000 })
-        .map((h) => h.item).filter((i) => !i.heldFor);
+      const live = vault.list({
+        spaces: ['personal'], facets: [facet], statuses: ['active', 'hypothesis'], visibilities: [...PROCESSABLE], limit: 2000,
+      }).map((h) => h.item).filter((i) => !i.heldFor);
       const records = live.filter((i) => i.kind !== 'trait')
         .sort((a, b) => spreadOf([b]).conversations.size - spreadOf([a]).conversations.size || b.created.localeCompare(a.created))
         .slice(0, MAX_RECORDS_SHOWN);
@@ -234,12 +235,17 @@ export async function consolidate(
         if (!content) { r.rejected += 1; continue; }
         const spread = spreadOf(supports);
         // Its evidence: the conversations behind it, plus a link to each supporting record so that
-        // retracting one of them marks the trait for review.
+        // retracting one of them marks the trait for review. Omit quotes from non-servable (`derive`) records.
         const evidence = [
-          ...[...spread.refs].map(([ref, at]) => ({
-            ref, at, quote: supports.find((x) => x.evidence.some((e) => e.ref === ref))?.body.slice(0, 200),
-          })),
-          ...supports.map((x) => ({ ref: `item:${x.id}`, at: x.created, quote: x.body.slice(0, 120) })),
+          ...[...spread.refs].map(([ref, at]) => {
+            const hit = supports.find((x) => x.evidence.some((e) => e.ref === ref));
+            const quote = hit && SERVABLE.has(hit.visibility) ? hit.body.slice(0, 200) : undefined;
+            return { ref, at, ...(quote ? { quote } : {}) };
+          }),
+          ...supports.map((x) => {
+            const quote = SERVABLE.has(x.visibility) ? x.body.slice(0, 120) : undefined;
+            return { ref: `item:${x.id}`, at: x.created, ...(quote ? { quote } : {}) };
+          }),
         ];
 
         if (existing) {

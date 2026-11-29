@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -98,20 +98,73 @@ export function appendActivity(path: string, a: Omit<Activity, 'ts'> & { ts?: st
   appendFileSync(path, `${JSON.stringify(entry)}\n`);
 }
 
+/**
+ * Read a JSONL file newest-line-first in bounded chunks, stopping as soon as
+ * `visit` returns `false`. Malformed lines are skipped.
+ */
+export function readJsonlTail<T>(path: string, visit: (entry: T) => boolean): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    if (size === 0) return;
+    const CHUNK = 65_536;
+    let end = size;
+    let carry: Buffer = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - CHUNK);
+      const len = end - start;
+      const chunk = Buffer.allocUnsafe(len);
+      let off = 0;
+      while (off < len) {
+        const n = readSync(fd, chunk, off, len - off, start + off);
+        if (n <= 0) break;
+        off += n;
+      }
+      const slice = off === len ? chunk : chunk.subarray(0, off);
+      const buf = carry.length ? Buffer.concat([slice, carry]) : slice;
+      let complete: Buffer;
+      if (start > 0) {
+        const nl = buf.indexOf(0x0a);
+        if (nl === -1) {
+          carry = buf;
+          end = start;
+          continue;
+        }
+        carry = buf.subarray(0, nl);
+        complete = buf.subarray(nl + 1);
+      } else {
+        complete = buf;
+        carry = Buffer.alloc(0);
+      }
+      const lines = complete.toString('utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i]!.trim();
+        if (!line) continue;
+        let parsed: T;
+        try { parsed = JSON.parse(line) as T; } catch { continue; }
+        if (!visit(parsed)) return;
+      }
+      end = start;
+    }
+  } catch {
+    /* file absent or unreadable */
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /** Newest first. */
 export function readActivity(path: string, filter: { security?: boolean; id?: string; limit?: number; since?: string } = {}): Activity[] {
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { return []; }
+  const limit = filter.limit ?? 100;
+  if (limit <= 0) return [];
   const out: Activity[] = [];
-  const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0 && out.length < (filter.limit ?? 100); i -= 1) {
-    if (!lines[i]) continue;
-    let a: Activity;
-    try { a = JSON.parse(lines[i]!); } catch { continue; }
-    if (filter.security && !a.security) continue;
-    if (filter.id && !a.ids?.includes(filter.id)) continue;
-    if (filter.since && a.ts < filter.since) break;
+  readJsonlTail<Activity>(path, (a) => {
+    if (filter.since && a.ts < filter.since) return false;
+    if (filter.security && !a.security) return true;
+    if (filter.id && !a.ids?.includes(filter.id)) return true;
     out.push(a);
-  }
+    return out.length < limit;
+  });
   return out;
 }

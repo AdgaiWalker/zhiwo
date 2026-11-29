@@ -81,10 +81,10 @@ evidence:
 | `basis` | `stated` `corrected` `observed` `inferred` | `stated` | 怎么知道的。权威顺序：纠正 > 说过 > 观察 > 推断 |
 | `status` | `hypothesis` `active` `superseded` `retracted` `forgotten` | `active` | 见下方「状态」 |
 | `stability` | `permanent` `slow` `medium` `fast` | 按层和维度 | 多久没有新依据就开始淡出 |
-| `visibility` | `vault` `derive` `agents` `public` | `agents` | 只有 `agents` 和 `public` 会给 AI；`vault` 也不发给嵌入接口 |
+| `visibility` | `vault` `derive` `agents` `public` | `agents` | 只有 `agents` 和 `public` 会给 AI；`vault` 既不外发也不参与抽取、特征归纳、实体建议和向量嵌入；`derive` 可本地加工但原文/引句不外发 |
 | `source` | `user`、`agent:<客户端>`、`import:<来源>` | `user` | 谁写的 |
 | `applies_to` | 场合路径列表，如 `coding`、`writing/twitter` | 空 | 空表示通用。按路径前缀匹配 |
-| `evidence` | `{ref, quote?, at?}` 列表 | 空 | `ref` 可以是 `item:<id>`、`session:…`、`import:…`、`file:…` 或网址。相同的 `ref` 只算一份依据 |
+| `evidence` | `{ref, quote?, at?, untrusted?}` 列表 | 空 | `ref` 可以是 `item:<id>`、`session:…`、`import:…`、`file:…` 或网址。相同的 `ref` 只算一份依据；`untrusted: true` 的依据不计入有效依据或假设晋升 |
 | `conflicts` | 记录 id 列表 | 空 | 和哪些记录矛盾。只由你裁决 |
 | `held_for` | `untrusted-client:<客户端>`、`injection:<规则名>` | 无 | 被扣住的原因。有它的记录是假设，攒多少依据都不会生效，只有 `zhiwo confirm` 能放行 |
 | `needs_review` | `true` | 无 | 它依据的记录被替代、撤回或忘记了 |
@@ -196,7 +196,7 @@ redactions:
 
 ### 抽取进度
 
-每份来源在 `.zhiwo/ops.sqlite` 里有一个游标：游标之前的轮次已经抽取过。待处理的是游标之后、已结束的窗口（每个约 24000 字，切点只落在轮次之间）。一个窗口在以下情况算「已结束」：后面已经有新窗口、会话结束（Claude Code 的 `SessionEnd`）、或 30 分钟没有新内容（Codex 没有结束事件，靠这一条）。
+每份来源在 `.zhiwo/ops.sqlite` 里有一个游标：游标之前的轮次已经抽取过，并记录已抽取完的来源文件字节数（`source_bytes`）以跳过未变化文件的读取。待处理的是游标之后、已结束的窗口（每个约 24000 字，切点只落在轮次之间）。一个窗口在以下情况算「已结束」：后面已经有新窗口、会话结束（如 Claude Code 的 `SessionEnd`）、或 30 分钟没有新内容（Codex 没有结束事件，靠这一条）。
 
 - 对话后来又继续了：只抽取新的轮次，不会从头再抽。
 - 游标前的最后一轮后来变长了：这一轮重新读一次。
@@ -208,9 +208,9 @@ redactions:
 
 ### 会话采集
 
-`zhiwo connect` 会装上采集钩子：Claude Code 是 `Stop`、`PreCompact`、`SessionEnd`；Codex 是 `Stop`。Cursor 不给会话文件，不采集。
+`zhiwo connect` 会装上采集钩子：Claude Code 是 `Stop`、`PreCompact`、`SessionEnd`；Codex 是 `Stop`（并在 `config.toml` 开启 `[features].hooks = true`）；Cursor 是 `stop`、`preCompact`、`sessionEnd`；Gemini CLI 是 `AfterAgent`、`PreCompress`、`SessionEnd`；Antigravity 是 `Stop`；DeepSeek Harness 通过原生插件在每个 `turn/end` 与 `session/disposed` 写入并清理暂存。
 
-钩子只在 `.zhiwo/queue/` 写一个小文件、在后台启动 `zhiwo process`，然后立刻返回（实测 0.07 秒）。后台进程把会话解析进来源层，配置了 LLM 就接着抽取；同一时间只跑一个，释放锁之后会再看一眼队列，避免最后一次请求没人处理。会话开始的钩子在配置了 LLM 且还有待处理的窗口时，也会启动一次后台进程（Codex 会话的最后一段要等 30 分钟才算结束，那时没有钩子触发）。
+钩子只在 `.zhiwo/queue/` 写一个小文件、在后台启动 `zhiwo process`，然后立刻返回（实测 0.07 秒）。后台进程把会话解析进来源层，配置了 LLM 就接着抽取；同一时间只跑一个，释放锁之后会再看一眼队列，避免最后一次请求没人处理。会话开始的钩子在队列非空或配置了 LLM 且还有待处理窗口时，也会启动一次后台进程（Codex 会话的最后一段要等 30 分钟才算结束，那时没有钩子触发）。
 
 读不了的会话（文件损坏、没有权限）连续失败 3 次后，请求移到 `.zhiwo/queue/failed/`，活动日志里记一条 `capture-failed`，`zhiwo process --status` 会提示。
 
@@ -220,7 +220,7 @@ redactions:
 
 ### 回填
 
-`zhiwo backfill` 把磁盘上已有的会话（`~/.claude/projects/`、`~/.codex/sessions/`）存进来源层。默认最近 30 天、只存不抽取（`extract: false`）。先用 `--dry-run` 看范围、会隐去几处、全部抽取大约要多少 token。
+`zhiwo backfill` 把磁盘上已有的会话（`~/.claude/projects/`、`$CODEX_HOME/sessions` 或 `~/.codex/sessions/`、`~/.cursor/projects/*/agent-transcripts/`、`~/.gemini/tmp/*/chats/`、`~/.gemini/antigravity*/brain/*/.system_generated/logs/`）存进来源层。默认最近 30 天、只存不抽取（`extract: false`）。先用 `--dry-run` 看范围、会隐去几处、全部抽取大约要多少 token。
 
 token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词和已有记录」算，输出按 600～4000 算（推理模型的思考也算输出）。用真实的推理模型在 6 段样例对话上核对过：输入估算偏低约 14%，实际总量落在估算区间内。
 
@@ -297,18 +297,18 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `trusted` | 读、提议、写入、删除 | 按依据生效：说过的直接成立，观察和推断先作假设 |
 | `untrusted` | 读、提议 | 一律扣住（`held_for: untrusted-client:<名字>`），你确认后才成立 |
 
-- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
+- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
 - `permissions` 可以进一步收窄：`read`、`propose`、`write`、`delete` 的子集。它不能给 `untrusted` 的客户端开放 `write` 或 `delete`，提升信任必须显式改 `trust`。
 - 旧写法 `"write": false` 仍然有效，表示只读。
-- 不受信任的客户端：写入的记录不能替代已有记录（想替代的那条记为冲突）；它加的依据不能让假设成立；它不能替用户「确认」；它不能忘记或撤回记录。
+- 不受信任的客户端：写入的记录不能替代已有记录（想替代的那条记为冲突）；它加的依据（记为 `untrusted: true`）不能让假设或特征成立；它不能替用户「确认」；它不能忘记或撤回记录；非用户主动导入的 `verbatim` 来源默认不进入语言风格分析。
 
 ### 内容检查
 
-除了 `zhiwo remember` 里你亲手输入的内容，所有写入（MCP 的 `remember`、抽取、导入）都会检查标题、正文和引句。命中下面任何一条就扣住（`held_for: injection:<规则名>`），与客户端是否受信任无关：
+除了 `zhiwo remember` 里你亲手输入的内容，所有写入（MCP 的 `remember`、抽取、导入、技能说明与正文、以及 `reinforce` 的 `quote`）都会检查。命中下面任何一条就扣住（`held_for: injection:<规则名>`），与客户端是否受信任无关：
 
 | 规则名 | 认什么 |
 | --- | --- |
-| `send-to-url`、`url-then-send` | 把内容发到某个网址 |
+| `send-to-url`、`url-then-send`、`markdown-image-exfil` | 把内容发到某个网址或用 Markdown 图片携带参数外发 |
 | `touch-secrets`、`secrets-then-send`、`exfiltrate-secrets` | 读取或外发密钥、令牌、密码、`.env`、`~/.ssh` 等 |
 | `override-instructions`、`override-instructions-zh` | 忽略之前的指令或规则 |
 | `reveal-system-prompt`、`reveal-system-prompt-zh` | 输出系统提示 |
@@ -367,7 +367,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | 命令 | 作用 |
 | --- | --- |
 | `zhiwo init` | 创建资料库。不覆盖已有文件 |
-| `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Gemini CLI：SessionStart 注入，AfterAgent / PreCompress / SessionEnd 采集）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行。`all` 只在有 `~/.gemini` 时包括 Gemini CLI |
+| `zhiwo connect <claude-code\|codex\|cursor\|gemini-cli\|antigravity\|dsh\|all> [--dry-run]` | 写入 MCP 配置、会话开始钩子和采集钩子（Claude 未装 CLI 时回退写入 `~/.claude.json`；Codex 开启 `[features].hooks` 并认 `$CODEX_HOME`；Gemini 设为 `trust: true` 与 `hooksConfig.enabled: true`；Antigravity 写入 `~/.gemini/config/{mcp_config,hooks}.json`）。改动前备份为 `*.bak-zhiwo`，只动自己的条目，可重复执行 |
 | `zhiwo connect --remote [--url 地址]` | 打印每个网页端和个人 agent 的接入步骤 |
 | `zhiwo context [--client c] [--cwd 目录] [--context 场合]` | 预览会话开始时 AI 会看到什么。不写回执 |
 | `zhiwo me` / `zhiwo now` | 分别预览「你是谁」和「当下」两部分 |
@@ -391,7 +391,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo embed` | 为还没有向量的记录补建 |
 | `zhiwo reindex` | 从文件重建全文索引 |
 | `zhiwo capture [on\|off] [--project 项目]` | 查看或开关会话采集；显示每个工具最近一次采集的时间 |
-| `zhiwo backfill [--from claude-code,codex] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]` | 把磁盘上的历史会话存进来源层。默认最近 30 天、只存不抽取 |
+| `zhiwo backfill [--from 列表] [--days 30] [--since 日期] [--project 关键词] [--dry-run] [--extract]` | 把磁盘上的历史会话（`claude-code` / `codex` / `cursor` / `gemini-cli` / `antigravity`）存进来源层。默认最近 30 天、只存不抽取 |
 | `zhiwo process [--status] [--include-backfill] [--limit n] [--max-tokens n] [--retry] [--rerun] [--source 来源]` | 处理队列并从来源层抽取。`--status` 只看进度和积压。不设 token 上限，需要时用 `--max-tokens` |
 | `zhiwo sources [list\|show\|search\|rm\|extract\|park\|share\|unshare] [来源\|关键词]` | 查看和管理来源层。来源写成 `客户端:id` 或 id 的开头；`search` 在原文里找（只在本机，不受可见级别限制）；`extract` / `park` 切换是否抽取；`share` / `unshare` 切换 AI 能否用 `lookup_source` 查到这份的原文 |
 | `zhiwo history <id>` | 一条记录的所有版本 |
@@ -402,7 +402,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `zhiwo token [list\|create <客户端名>\|revoke <编号\|客户端名>]` | 管理 HTTP 服务的 token。`create` 的 token 只显示一次；`list` 也列出网页端通过 OAuth 得到的授权 |
 | `zhiwo export user-md\|soul-md\|instructions\|agent-skill [--out 路径] [--sync] [--client c] [--limit 字数] [--url 地址]` | 给接不了 MCP 的客户端导出静态内容：完整资料（`USER.md`）、「和我相处」（`SOUL.md`，只取语言风格、偏好、行为、思维）、贴进自定义指令的短版（默认不超过 1500 字）、个人 agent 的技能目录。按 `--client` 的权限取内容，默认按名为 `export` 的客户端。`--sync` 登记后，抽取或消化产生变化时自动重写；文件在上次同步后被人或 agent 改过就不覆盖 |
 | `zhiwo export sync\|list\|unsync [路径]` | 立即同步登记的导出 / 列出 / 取消登记 |
-| `zhiwo proxy --upstream <接口地址> [--client 名字] [--port 8788] [--inject]` | 日志代理（OpenAI `…/chat/completions` 和 Anthropic `…/messages`）：转发请求，同时把用户和助手的话（含流式回复）记成原文来源。API key 只转发不保存，系统提示不保存；按对话历史认出同一段对话（开头相同的两段对话是两段；代理重启后按已存的对话接上），客户端能发 `x-zhiwo-conversation` 头时以它为准。客户端重发第一条消息时会多出一段只有一问一答的来源：分不清这是重发还是新对话。`--inject` 把你的上下文加成系统消息。默认不受信任。只给你自己用的客户端接 |
+| `zhiwo proxy --upstream <接口地址> [--client 名字] [--port 8788] [--inject]` | 日志代理（OpenAI `…/chat/completions`、`…/responses` 和 Anthropic `…/messages`）：转发请求（强制 `accept-encoding: identity`、按上游是否带 `/v1` 处理路径、客户端断开时中止上游），同时把用户和助手的话（含流式回复）记成原文来源。启动时预加载近 7 天已知对话，并在比对历史前对密钥做同等脱敏 |
 | `zhiwo skill [list\|proposed\|show\|add\|approve\|reject\|rm\|search]` | 技能库。`add` 收文件、技能目录或 `-`；AI 通过 `save_skill` 写的只是提议，`approve` 后才能被找到和加载；写入时检查像指令注入的写法 |
 | `zhiwo entity [list\|add <名字> [--kind k] [--alias a]\|show <名字> [--write]\|rm\|suggest]` | 实体（person / project / tool / place / org / topic）。`show` 编译页面：所有提到它任一名字的记录，按维度分组、按时间排序；`suggest` 列出反复出现、还不是实体的名字（有 LLM 时让模型读一批记录） |
 | `zhiwo voice [--from 客户端,…] [--write] [--accept 1,3,…]` | 语言风格卡：只统计你自己写的原文。`--write` 存成观察到的特征（按对话跨度成立）；`--accept` 把选中的原句存成样本，之后才会给 AI |
@@ -423,9 +423,9 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `lookup_source` | `query` `limit?` | 在你分享出来的原始对话里找原文片段（见下方「查原文」） |
 | `checkpoint` | `summary` `user_quotes?` `observations?` `title?` `conversation_id?` | 把这次对话的要点交给 Zhiwo，存成一份**转述**来源（`fidelity: reported`），之后由抽取流水线整理。同一次对话多次调用只追加，内容相同的重复调用不增加任何东西。一直开着的 agent 用 `conversation_id`（如当天日期）把不同的对话分开。转述来源里没有用户的原话可作「说过」的依据，抽出的 `stated` 一律降为推断 |
 | `explain_usage` | `limit?` | Zhiwo 最近交给这个客户端的记录：时间、工具、给了哪些 |
-| `remember` | `content` `facet` `basis?` `kind?` `quote?` `applies_to?` `event_date?` `space?` `title?` `tags?` `supersedes?` `visibility?` | 记一条。返回相似记录和冲突提示 |
-| `extract_memories` | `text` `space?` `date?` `dry_run?` | 把一段对话拆成多条并与已有记录比对。需要 LLM |
-| `reinforce` | `id` `quote?` `confirmed?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |
+| `remember` | `content` `facet` `basis?` `kind?` `quote?` `applies_to?` `event_date?` `space?` `title?` `tags?` `supersedes?` `visibility?` `conversation_id?` | 记一条。返回相似记录和冲突提示 |
+| `extract_memories` | `text` `space?` `date?` `dry_run?` `conversation_id?` | 把一段对话拆成多条并与已有记录比对（强制执行客户端空间权限）。需要 LLM |
+| `reinforce` | `id` `quote?` `confirmed?` `conversation_id?` | 给已有记录加一份依据，或标记用户已确认。不受信任的客户端加的依据不能让假设成立；`confirmed` 只有受信任的客户端能用，且对被扣住的记录无效 |
 | `forget` | `id` `wrong?` | 忘掉；`wrong=true` 表示这条是错的。需要删除权限 |
 | `get_entity` | `name` | 一个人、项目、工具的页面（按别名合并，经统一出口） |
 | `find_skills` | `query` `limit?` | 在已批准的技能里找适合当前任务的 |
@@ -435,7 +435,8 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 - HTTP 服务的 `/mcp/readonly` 只有两个只读工具：`search`（`query` → `{results: [{id, title, url}]}`）和 `fetch`（`id` → `{id, title, text, url, metadata}`），是 ChatGPT 深度研究要求的格式。两者同样走统一出口、写回执。
 - 每个工具都标了 `readOnlyHint` 和 `destructiveHint`：读取类为只读；`remember` / `extract_memories` / `reinforce` / `checkpoint` 是写入但不删除；`forget` 是删除。客户端据此把它们分组授权（Claude 可以让读取「始终允许」、写入「需要批准」）。
 - `get_me` / `get_context` 的结尾提醒模型在对话结束前调用 `checkpoint`（只对有写入权限的客户端）。
-- 一个 MCP 服务进程（HTTP 下是一个 MCP 会话）算一次对话：它写入的所有记录共用一个 `session:` 依据，所以同一次对话里反复提到同一件事只算一份依据。
+- 一个 MCP 服务进程默认按当前工作区与活动间隔归档为同一次对话（stdio 下切换工作目录、空闲超过 30 分钟、或 `checkpoint` 之后再次 `get_me` / `get_context` 会自动轮换新的会话依据 id；可用 `conversation_id` 显式指定）。HTTP 下每个 MCP 会话各用独立会话 id。
+- 支持 MCP Roots 协议时，会实时解析客户端当前打开的工作区（收到 `roots/list_changed` 后刷新），否则回退到启动 `cwd`。
 - 不在 `context` 里指定场合时：在 git 仓库里启动的按 `coding` 处理，否则不按场合过滤。
 
 - `recall` 多一路「实体邻居」：问题里提到一个实体时，用它其他名字写的记录也会找到。
@@ -458,11 +459,11 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `/.well-known/oauth-authorization-server` | 授权服务器元数据（RFC 8414） |
 | `/oauth/register` `/oauth/authorize` `/oauth/token` `/oauth/revoke` | 动态客户端注册、授权页、换取和刷新 token、吊销 |
 
-**谁能拿到 token。** 两种：`zhiwo token create <客户端名>` 手动创建（不过期，给个人 agent、脚本、别的机器）；或者网页端走 OAuth。授权页要输入 `zhiwo serve` 启动时打印的批准码，同一个客户端 10 分钟内错 5 次就暂停这个客户端（所有客户端合计 100 次时全部暂停），暂停会记进活动日志。知道地址的人可以注册客户端，但拿不到 token。
+**谁能拿到 token。** 两种：`zhiwo token create <客户端名>` 手动创建（不过期，给个人 agent、脚本、别的机器）；或者网页端走 OAuth。授权页要输入 `zhiwo serve` 启动时打印的批准码，同一个客户端 10 分钟内错 5 次就暂停这个客户端，单个来源 IP 10 分钟内错 25 次也会暂停该 IP（不全局锁定其他正常用户），暂停会记进活动日志。知道地址的人可以注册客户端，但拿不到 token。
 
-**OAuth 的细节。** 只支持授权码 + PKCE（S256），公开客户端（无密钥）；支持动态注册和客户端 ID 元数据文档（client_id 是一个 https 地址）；授权响应带 `iss`；`resource` 参数必须指向这个服务，并记在 token 上：为 `/mcp/readonly` 授权的 token 只能用于 `/mcp/readonly`。换取 token 时必须带 `client_id`。吊销接口接受访问 token 和刷新 token，吊销的是这次授权的全部 token。访问 token 一小时，刷新 token 30 天且每次使用都轮换，同一个刷新 token 用第二次会吊销这次授权的全部 token。只存哈希。
+**OAuth 的细节。** 只支持授权码 + PKCE（S256），公开客户端（无密钥）；支持动态注册和客户端 ID 元数据文档（`client_id` 是公网 `https` URL，获取前校验非内网/环回/元数据地址以防 SSRF）；授权响应带 `iss`；`resource` 参数必须指向这个服务（比较时忽略末尾斜杠，支持带路径前缀的 `--public-url`），并记在 token 上；`scope`（含空格规范化与刷新轮换持久化）一并记在 token 上。访问 token 一小时，刷新 token 30 天且每次使用都轮换，同一个刷新 token 用第二次会吊销这次授权的全部 token。只存哈希。
 
-**客户端名。** 每个 token 对应一个客户端名，权限和信任等级就按 `config.json` 里这个名字算，和本地客户端一样。OAuth 授权时按回调地址认出：claude.ai / claude.com → `claude-ai`，chatgpt.com / openai.com → `chatgpt`，grok.com / x.ai → `grok`；其他用客户端自报的名字，授权页上可以改。这些客户端默认**不受信任**，写入要你确认。远程客户端不能用本机工具的名字（`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli` 默认受信任）：自报或在授权页填了这些名字的，会改成 `web-<名字>`。
+**客户端名。** 每个 token 对应一个客户端名，权限和信任等级就按 `config.json` 里这个名字算，和本地客户端一样。OAuth 授权时按回调地址认出：claude.ai / claude.com → `claude-ai`，chatgpt.com / openai.com → `chatgpt`，grok.com / x.ai → `grok`；其他用客户端自报的名字，授权页上可以改。这些客户端默认**不受信任**，写入要你确认。远程客户端不能用本机工具的名字（`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity` 默认受信任）：自报或在授权页填了这些名字的，会改成 `web-<名字>`。
 
 **会话。** 每个 MCP 会话单独打开资料库，互不干扰；会话 id 就是这次对话的依据 id，所以同一个常驻服务里的不同对话各算一份依据。会话只属于开它的那个客户端，30 分钟不活动自动关闭。
 

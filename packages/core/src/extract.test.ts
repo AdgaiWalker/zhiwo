@@ -202,6 +202,21 @@ describe('extract', () => {
     expect(seen.prompt).toContain('只记架构决定');
     expect(seen.prompt).not.toContain('隐藏的备注');
   });
+
+  it('never leaks vault-visibility items into prompts and enforces opts.policy on spaces', async () => {
+    vault.remember({ body: '默认用 pnpm 秘密配置', facet: 'preference', space: 'personal', source: 'user', visibility: 'vault' });
+    const seen: { prompt?: string } = {};
+    await extract(vault, '用户：我习惯用 pnpm 吗', { ...base, space: 'personal', llm: llmReturning([], seen) });
+    expect(seen.prompt).not.toContain('秘密配置');
+
+    const limited: ClientPolicy = { name: 'limited', spaces: ['work'], facets: ['*'], write: true };
+    const rLimited = await extract(vault, '用户：记住我喜欢早起', {
+      ...base, space: 'personal', policy: limited,
+      llm: llmReturning([{ content: '喜欢早起', facet: 'preference', basis: 'stated', source_excerpt: '我喜欢早起' }]),
+    });
+    expect(rLimited.created).toBe(0);
+    expect(vault.list({ statuses: ['active', 'hypothesis'] })).toHaveLength(1); // still only the vault item
+  });
 });
 
 describe('import', () => {

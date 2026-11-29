@@ -2,6 +2,10 @@
   "name": "@zhiwo/dsh-plugin",
   "version": "0.1.0",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QingJ01/zhiwo.git"
+  },
   "description": "Zhiwo for DeepSeek Harness: your context in every session, every turn kept",
   "type": "module",
   "main": "./dist/index.js",
@@ -16,6 +20,9 @@
     "dist",
     "README.md"
   ],
+  "dependencies": {
+    "@zhiwo/core": "0.1.0"
+  },
   "engines": {
     "node": ">=22.13"
   },

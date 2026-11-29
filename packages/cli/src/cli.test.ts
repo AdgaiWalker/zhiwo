@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connect } from './connect.js';
+import { connect, quoteArg, upsertCodexToml } from './connect.js';
 
 /** These tests run the BUILT cli (npm run build first) with a fake HOME. */
 const BIN = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
@@ -78,16 +78,54 @@ describe('connect', () => {
     expect(toml).toContain('model = "x"');
     const hooks = JSON.parse(readFileSync(join(home, '.codex', 'hooks.json'), 'utf8'));
     expect(hooks.hooks.SessionStart).toHaveLength(1);
+    expect(hooks.hooks.SessionStart[0].matcher).toBe('startup|resume|clear|compact');
     expect(hooks.hooks.Stop[0].hooks[0].command).toContain('hook capture --client codex');
+    expect(toml).toMatch(/\[features\]\nhooks = true/);
+    // Updates hooks = false in an existing [features] table without duplicating keys or stripping sibling flags.
+    const updatedToml = upsertCodexToml('[features]\nfoo = true\nhooks = false\n', '/n', ['mcp']);
+    expect(updatedToml).toContain('foo = true\nhooks = true');
+    expect(updatedToml.match(/hooks\s*=/g)).toHaveLength(1);
   });
 
-  it('merges cursor mcp.json', () => {
+  it('merges cursor mcp.json and capture hooks', () => {
     const file = join(home, '.cursor', 'mcp.json');
     mkdirSync(join(home, '.cursor'), { recursive: true });
     writeFileSync(file, JSON.stringify({ mcpServers: { other: { command: 'o' } } }));
     connect('cursor', launch());
     const doc = JSON.parse(readFileSync(file, 'utf8'));
     expect(Object.keys(doc.mcpServers).sort()).toEqual(['other', 'zhiwo']);
+    const hooks = JSON.parse(readFileSync(join(home, '.cursor', 'hooks.json'), 'utf8'));
+    expect(Object.keys(hooks.hooks).sort()).toEqual(['preCompact', 'sessionEnd', 'sessionStart', 'stop']);
+    expect(hooks.hooks.stop[0].command).toContain('hook capture --client cursor');
+  });
+
+  it('connects Antigravity (~/.gemini/config/{mcp_config,hooks}.json) and falls back to ~/.claude.json when claude CLI is missing', () => {
+    connect('antigravity', launch());
+    const mcp = JSON.parse(readFileSync(join(home, '.gemini', 'config', 'mcp_config.json'), 'utf8'));
+    expect(mcp.mcpServers.zhiwo).toEqual({
+      command: '/usr/bin/node',
+      args: ['/opt/zhiwo/bin.js', 'mcp', '--client', 'antigravity', '--home', vault],
+    });
+    const hooks = JSON.parse(readFileSync(join(home, '.gemini', 'config', 'hooks.json'), 'utf8'));
+    expect(hooks.zhiwo.SessionStart[0].command).toContain('hook session-start --client antigravity');
+    expect(hooks.zhiwo.Stop[0].command).toContain('hook capture --client antigravity');
+
+    // Gemini CLI gets trust: true and hooksConfig.enabled: true.
+    connect('gemini-cli', launch());
+    const gem = JSON.parse(readFileSync(join(home, '.gemini', 'settings.json'), 'utf8'));
+    expect(gem.mcpServers.zhiwo.trust).toBe(true);
+    expect(gem.hooksConfig.enabled).toBe(true);
+
+    // Claude CLI unavailable -> writes ~/.claude.json directly.
+    connect('claude-code', launch(), { runClaude: () => { throw new Error('ENOENT'); } });
+    const claudeJson = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'));
+    expect(claudeJson.mcpServers.zhiwo.args).toEqual(expect.arrayContaining(['mcp', '--client', 'claude-code']));
+  });
+
+  it('quotes args safely for both POSIX and win32', () => {
+    expect(quoteArg("/opt/my node/bin", 'linux')).toBe("'/opt/my node/bin'");
+    expect(quoteArg('C:\\Program Files\\node.exe', 'win32')).toBe('"C:\\Program Files\\node.exe"');
+    expect(quoteArg('/usr/bin/node', 'linux')).toBe('/usr/bin/node');
   });
 
   it('adds Gemini CLI to settings.json, keeping other settings', () => {
@@ -138,6 +176,12 @@ describe('hook session-start', () => {
     expect(cc.hookSpecificOutput.additionalContext).toContain('回答先给结论');
     const cursor = JSON.parse(run(['hook', 'session-start', '--client', 'cursor'], '{}'));
     expect(cursor.additional_context).toContain('<zhiwo>');
+    const ag = JSON.parse(run(['hook', 'session-start', '--client', 'antigravity'], JSON.stringify({ workspacePaths: [tmp] })));
+    expect(ag.injectSteps[0].systemMessage.systemMessage).toContain('回答先给结论');
+    const agMissing = execFileSync(process.execPath, [BIN, 'hook', 'session-start', '--client', 'antigravity', '--home', join(tmp, 'missing')], {
+      encoding: 'utf8', input: '{}',
+    });
+    expect(JSON.parse(agMissing)).toEqual({});
   });
 
   it('never fails the host tool, even without a vault', () => {
@@ -332,6 +376,13 @@ describe('session capture end to end', () => {
     expect(execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'claude-code', '--home', join(tmp, 'missing')], {
       encoding: 'utf8', input: 'not json',
     })).toBe('');
+    expect(JSON.parse(execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'gemini-cli', '--home', vault], {
+      encoding: 'utf8', input: '{}', env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' },
+    }))).toEqual({});
+    expect(JSON.parse(execFileSync(process.execPath, [BIN, 'hook', 'capture', '--client', 'antigravity', '--home', vault], {
+      encoding: 'utf8', input: JSON.stringify({ conversationId: 'ag-1', transcriptPath: f, workspacePaths: [tmp], hookEventName: 'Stop' }),
+      env: { ...process.env, HOME: home, ZHIWO_NO_SPAWN: '1' },
+    }))).toEqual({ decision: 'allow' });
   });
 
   it('zhiwo process moves queued sessions into the sources layer (no LLM: store only)', () => {

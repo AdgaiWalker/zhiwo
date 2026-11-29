@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  EXTRACT_VERSION, OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, pendingCaptures, pipelineStatus, planBackfill,
+  EXTRACT_VERSION, OpsStore, Vault, drainCaptureQueue, enqueueCapture, failedCaptures, hasPendingWork, pendingCaptures, pipelineStatus, planBackfill,
   spaceForCwd,
   processSources, runBackfill, servedFilter, type ClientPolicy, type LlmCall, type Turn,
 } from './index.js';
@@ -281,5 +281,21 @@ describe('backfill', () => {
     expect(wider.totals.sessions).toBe(2);
     expect((await planBackfill({ clients: ['claude-code'], home, since: 0, project: 'nomatch' })).totals.sessions).toBe(0);
     expect(readdirSync(join(vault.root, 'sources'))).toHaveLength(1);
+  });
+
+  it('hasPendingWork tracks pending captures and byte-size fast-path caught-up sources, and end event cleans dsh staging', async () => {
+    expect(hasPendingWork(vault)).toBe(false);
+    const dshDir = join(vault.root, '.zhiwo', 'transcripts', 'dsh');
+    mkdirSync(dshDir, { recursive: true });
+    const stage = join(dshDir, 'sess-end.jsonl');
+    writeFileSync(stage, `${JSON.stringify({ role: 'user', text: '默认用 pnpm', at: '2026-11-28T10:00:00Z' })}\n`);
+    enqueueCapture(vault.root, { client: 'dsh', sessionId: 'sess-end', transcriptPath: stage, cwd: root, event: 'end', at: '2026-11-28T10:00:00Z' });
+    expect(hasPendingWork(vault)).toBe(true);
+    await drainCaptureQueue(vault);
+    expect(readdirSync(dshDir)).toEqual([]); // staging cleaned after end ingest
+    expect(hasPendingWork(vault)).toBe(true);
+    await processSources(vault, { llm: async () => ({ memories: [{ content: '默认用 pnpm', facet: 'preference', basis: 'stated', source_excerpt: '默认用 pnpm' }] }) });
+    expect(hasPendingWork(vault)).toBe(false);
+    expect(pipelineStatus(vault)).toMatchObject({ sources: 1, caughtUp: 1, pending: 0 });
   });
 });

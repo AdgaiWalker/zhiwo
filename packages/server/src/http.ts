@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { isIP, type AddressInfo } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BUILTIN_TRUSTED, DATA_NOTICE, Vault, isValidSpace, compileContext, compileMe, permissionsOf, type Embedder, type Turn } from '@zhiwo/core';
 import { AuthStore, cleanLabel, pkceMatches, sameSecret, type OAuthClient, type TokenInfo } from './auth.js';
@@ -42,6 +43,8 @@ export interface HttpOptions {
   onIngest?: (sourceRef: string) => void;
   /** Sessions idle longer than this are closed. */
   sessionIdleMs?: number;
+  /** DNS lookup override for validating dynamic client metadata URLs (tests). */
+  lookup?: (host: string) => Promise<{ address: string }[]>;
 }
 
 export interface HttpHandle {
@@ -87,9 +90,57 @@ async function readParams(req: IncomingMessage): Promise<Record<string, string>>
 }
 
 const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...corsHeaders(), ...headers });
   res.end(JSON.stringify(body));
 };
+
+function isPrivateIp(ip: string): boolean {
+  const noZone = ip.replace(/^\[|\]$/g, '').split('%')[0]!.toLowerCase();
+  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(noZone);
+  const clean = hexMapped
+    ? (() => {
+        const hi = parseInt(hexMapped[1]!, 16);
+        const lo = parseInt(hexMapped[2]!, 16);
+        return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+      })()
+    : noZone.replace(/^::ffff:/, '');
+  const ver = isIP(clean);
+  if (ver === 4) {
+    const [a, b, c] = clean.split('.').map(Number) as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a === 169 && b === 254) return true; // link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (ver === 6) {
+    if (clean === '::' || clean === '::1' || /^(0*:)+0*1?$/.test(clean)) return true;
+    if (/^(fe[89ab][0-9a-f]|fc|fd)/i.test(clean)) return true;
+    return false;
+  }
+  return true;
+}
+
+export async function isSafePublicUrl(
+  raw: string,
+  resolveHost: (host: string) => Promise<{ address: string }[]> = (h) => lookup(h, { all: true }),
+): Promise<boolean> {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (isIP(host)) return !isPrivateIp(host);
+  try {
+    const addrs = await resolveHost(host);
+    return addrs.length > 0 && addrs.every((a) => !isPrivateIp(a.address));
+  } catch {
+    return false;
+  }
+}
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -138,23 +189,33 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   const approvalCode = opts.approvalCode ?? randomBytes(5).toString('hex').slice(0, 8);
   const sessions = new Map<string, Session>();
   const cimd = new Map<string, { client: OAuthClient; at: number }>();
-  /** Wrong approval codes, per client id, plus a global ceiling: one client cannot lock out the others. */
+  /** Wrong approval codes, per client id and per caller IP so one attacker IP cannot lock out others. */
   const failures = new Map<string, number[]>();
-  let allFailures: number[] = [];
+  const ipFailures = new Map<string, number[]>();
+  const MAX_IP_FAILURES = 25;
   let registrations: number[] = [];
+  const cleanUrl = (u: string) => u.replace(/\/+$/, '');
+  const normalizeScope = (s?: string) => (s ?? '').trim().replace(/\s+/g, ' ');
   /** The two resources this server protects; anything else is not ours. */
-  const ourResource = (r: string) => [`${base}/mcp`, `${base}/mcp/readonly`].includes(r.replace(/\/+$/, ''));
-  let base = (opts.publicUrl ?? '').replace(/\/+$/, '');
+  const ourResource = (r: string) => [cleanUrl(`${base}/mcp`), cleanUrl(`${base}/mcp/readonly`)].includes(cleanUrl(r));
+  let base = cleanUrl(opts.publicUrl ?? '');
   const idleMs = opts.sessionIdleMs ?? 30 * 60_000;
+  const baseParts = () => {
+    const u = new URL(base);
+    return { origin: u.origin, path: u.pathname.replace(/\/+$/, '') };
+  };
 
-  const resourceMeta = (path: string) => `${base}/.well-known/oauth-protected-resource${path}`;
+  const resourceMeta = (path: string) => {
+    const { origin, path: prefix } = baseParts();
+    return `${origin}/.well-known/oauth-protected-resource${prefix}${path}`;
+  };
   const unauthorized = (res: ServerResponse, path: string, why = 'missing or invalid token') => {
     json(res, 401, { error: 'invalid_token', error_description: why }, {
       'www-authenticate': `Bearer realm="zhiwo", resource_metadata="${resourceMeta(path)}", error="invalid_token"`,
     });
   };
   /** A token issued for the read-only resource reaches nothing else. */
-  const readonlyOnly = (t: TokenInfo) => Boolean(t.resource && t.resource.replace(/\/+$/, '').endsWith('/mcp/readonly'));
+  const readonlyOnly = (t: TokenInfo) => Boolean(t.resource && cleanUrl(t.resource).endsWith('/mcp/readonly'));
   const forbidden = (res: ServerResponse, why: string) => json(res, 403, { error: 'insufficient_scope', error_description: why });
   const bearer = (req: IncomingMessage): TokenInfo | null => {
     const h = String(req.headers.authorization ?? '');
@@ -167,12 +228,13 @@ export async function startHttpServer(opts: HttpOptions): Promise<HttpHandle> {
   async function resolveClient(clientId: string): Promise<OAuthClient | null> {
     const registered = auth.getClient(clientId);
     if (registered) return registered;
-    // Client ID metadata document: the client id IS an https URL describing the client.
+    // Client ID metadata document: the client id IS a public https URL describing the client.
     if (!/^https:\/\/[^/]+\/./.test(clientId)) return null;
+    if (!(await isSafePublicUrl(clientId, opts.lookup))) return null;
     const cached = cimd.get(clientId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.client;
     try {
-      const r = await fetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(5000) });
+      const r = await fetch(clientId, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(3000) });
       if (!r.ok) return null;
       const text = await r.text();
       if (text.length > 20_000) return null;
@@ -236,6 +298,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
   // ------------------------------------------------------------ MCP sessions
 
   async function handleMcp(req: IncomingMessage, res: ServerResponse, path: string, token: TokenInfo) {
+    for (const [k, v] of Object.entries(corsHeaders())) res.setHeader(k, v);
     const profile = path === '/mcp/readonly' ? 'readonly' : 'full';
     const sid = req.headers['mcp-session-id'];
     let body: unknown;
@@ -341,7 +404,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       const now = compileContext(vault, policy, { project: p, context, exclude: me.ids });
       const text = [me.text, now.text].filter(Boolean).join('\n\n');
       if (url.searchParams.get('format') === 'text') {
-        res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', ...corsHeaders() });
         res.end(text ? `${DATA_NOTICE}\n\n${text}` : '');
         return;
       }
@@ -353,25 +416,35 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', base);
-    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const rawPath = url.pathname.replace(/\/+$/, '') || '/';
+    const prefix = baseParts().path;
+    const stripPrefix = (p: string) => (prefix && (p === prefix || p.startsWith(`${prefix}/`)) ? (p.slice(prefix.length) || '/') : p);
+    const path = stripPrefix(rawPath);
 
     if (req.method === 'OPTIONS') { res.writeHead(204, corsHeaders()); res.end(); return; }
 
     if (path === '/' || path === '/health') { json(res, 200, { name: 'zhiwo', mcp: `${base}/mcp` }); return; }
 
     // RFC 9728 — per resource path, plus the bare form some clients try first.
-    if (path.startsWith('/.well-known/oauth-protected-resource')) {
-      const rest = path.slice('/.well-known/oauth-protected-resource'.length);
+    const prmPrefix = '/.well-known/oauth-protected-resource';
+    const matchedPrm = rawPath.startsWith(prmPrefix) ? rawPath : path.startsWith(prmPrefix) ? path : '';
+    if (matchedPrm) {
+      const rest = stripPrefix(matchedPrm.slice(prmPrefix.length));
       json(res, 200, {
         resource: `${base}${rest === '/mcp/readonly' ? '/mcp/readonly' : '/mcp'}`,
         authorization_servers: [base],
         bearer_methods_supported: ['header'],
         scopes_supported: ['zhiwo'],
         resource_name: 'Zhiwo',
-      }, corsHeaders());
+      });
       return;
     }
-    if (path.startsWith('/.well-known/oauth-authorization-server') || path.startsWith('/.well-known/openid-configuration')) {
+    if (
+      rawPath.startsWith('/.well-known/oauth-authorization-server')
+      || rawPath.startsWith('/.well-known/openid-configuration')
+      || path.startsWith('/.well-known/oauth-authorization-server')
+      || path.startsWith('/.well-known/openid-configuration')
+    ) {
       json(res, 200, {
         issuer: base,
         authorization_endpoint: `${base}/oauth/authorize`,
@@ -435,14 +508,16 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
       if (req.method !== 'POST') { consentPage(res, p, client, redirectUri); return; }
 
       const now = Date.now();
+      const ip = req.socket.remoteAddress ?? 'unknown';
       const recent = (failures.get(client.clientId) ?? []).filter((t) => now - t < 10 * 60_000);
-      allFailures = allFailures.filter((t) => now - t < 10 * 60_000);
-      if (recent.length >= 5 || allFailures.length >= 100) { consentPage(res, p, client, redirectUri, '尝试太多次，请 10 分钟后再试。'); return; }
+      const recentIp = (ipFailures.get(ip) ?? []).filter((t) => now - t < 10 * 60_000);
+      if (recent.length >= 5 || recentIp.length >= MAX_IP_FAILURES) { consentPage(res, p, client, redirectUri, '尝试太多次，请 10 分钟后再试。'); return; }
       if (!sameSecret((p.approval_code ?? '').trim(), approvalCode)) {
         recent.push(now);
         failures.set(client.clientId, recent);
-        allFailures.push(now);
-        if (recent.length === 5 || allFailures.length === 100) {
+        recentIp.push(now);
+        ipFailures.set(ip, recentIp);
+        if (recent.length === 5 || recentIp.length === MAX_IP_FAILURES) {
           const v = Vault.open(opts.root);
           try { v.activity({ action: 'denied', detail: `授权页批准码连续输错，已暂停 10 分钟（${client.name ?? client.clientId}）` }); } finally { v.close(); }
         }
@@ -450,7 +525,9 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
         return;
       }
       const label = remoteLabel(cleanLabel(p.label ?? '') || labelFor(redirectUri, client.name));
-      const code = auth.createCode({ clientId: client.clientId, label, redirectUri, challenge: p.code_challenge, resource: p.resource, scope: p.scope });
+      const scope = normalizeScope(p.scope) || undefined;
+      const resource = p.resource ? cleanUrl(p.resource) : undefined;
+      const code = auth.createCode({ clientId: client.clientId, label, redirectUri, challenge: p.code_challenge, resource, scope });
       const vault = Vault.open(opts.root);
       try { vault.activity({ action: 'authorize', detail: `${label}（${client.name ?? client.clientId}，${new URL(redirectUri).host}）` }); } finally { vault.close(); }
       const u = new URL(redirectUri);
@@ -464,26 +541,27 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
 
     if (path === '/oauth/token' && req.method === 'POST') {
       const p = await readParams(req);
-      const err = (error: string, d: string) => json(res, 400, { error, error_description: d }, corsHeaders());
+      const err = (error: string, d: string) => json(res, 400, { error, error_description: d });
       if (p.grant_type === 'authorization_code') {
         const code = p.code ? auth.takeCode(p.code) : null;
         if (!code) { err('invalid_grant', 'code is invalid, used or expired'); return; }
         if (!p.client_id) { err('invalid_request', 'client_id is required'); return; }
         if (p.client_id !== code.clientId) { err('invalid_grant', 'code was issued to another client'); return; }
         if (p.redirect_uri && p.redirect_uri !== code.redirectUri) { err('invalid_grant', 'redirect_uri mismatch'); return; }
-        if (p.resource && (!ourResource(p.resource) || (code.resource && p.resource !== code.resource))) {
+        if (p.resource && (!ourResource(p.resource) || (code.resource && cleanUrl(p.resource) !== cleanUrl(code.resource)))) {
           err('invalid_target', 'resource is not this server, or differs from the authorization request');
           return;
         }
         if (!p.code_verifier || !pkceMatches(p.code_verifier, code.challenge)) { err('invalid_grant', 'PKCE verification failed'); return; }
-        const resource = p.resource ?? code.resource;
-        json(res, 200, { ...auth.issuePair(code.label, code.clientId, undefined, resource), scope: code.scope ?? 'zhiwo' }, corsHeaders());
+        const resource = p.resource ? cleanUrl(p.resource) : code.resource;
+        const scope = normalizeScope(code.scope) || 'zhiwo';
+        json(res, 200, { ...auth.issuePair(code.label, code.clientId, undefined, resource, scope), scope });
         return;
       }
       if (p.grant_type === 'refresh_token') {
         const r = p.refresh_token && p.client_id ? auth.refresh(p.refresh_token, p.client_id) : null;
         if (!r) { err('invalid_grant', 'refresh token is invalid, revoked or expired'); return; }
-        json(res, 200, { ...r, scope: 'zhiwo' }, corsHeaders());
+        json(res, 200, { ...r, scope: r.scope ?? 'zhiwo' });
         return;
       }
       err('unsupported_grant_type', 'use authorization_code or refresh_token');
@@ -539,6 +617,10 @@ ${error ? `<p class="err">${esc(error)}</p>` : ''}
     for (const [id, times] of failures) {
       const live = times.filter((t) => now - t < 10 * 60_000);
       if (live.length) failures.set(id, live); else failures.delete(id);
+    }
+    for (const [ip, times] of ipFailures) {
+      const live = times.filter((t) => now - t < 10 * 60_000);
+      if (live.length) ipFailures.set(ip, live); else ipFailures.delete(ip);
     }
     for (const [id, s] of sessions) if (now - s.lastSeen > idleMs) { sessions.delete(id); void s.transport.close(); }
   }, Math.min(idleMs, 60_000));

@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  Vault, jsonArrayElements, listZip, openZipEntry, parseChatGPT, parseClaudeExport, parseGenericChats, pipelineStatus, planChatImport, readAgentDocs,
+  Vault, findExports, jsonArrayElements, listZip, openZipEntry, parseChatGPT, parseClaudeExport, parseGeminiActivity, parseGenericChats, pipelineStatus, planChatImport, readAgentDocs,
   processSources, readExport, runChatImport, type LlmCall,
 } from './index.js';
 
@@ -271,5 +271,21 @@ describe('non-speakers in generic exports', () => {
     expect(c.turns.map((t) => [t.role, t.text])).toEqual([['assistant', '早上好'], ['user', '早']]);
     const onlySystem = parseGenericChats([{ id: 's2', messages: [{ role: 'tool', text: '{"ok":true}' }, { role: 'assistant', text: '好了' }] }])[0]!;
     expect(onlySystem.turns.map((t) => t.role)).toEqual(['assistant']);
+  });
+
+  it('strips Chinese Takeout Gemini prefixes and watches sharded conversations-0.json exports', () => {
+    const convs = parseGeminiActivity([{
+      header: 'Gemini Apps', title: '向 Gemini 发送了提示：写一个快排', time: '2026-11-28T10:00:00Z',
+      products: ['Gemini Apps'], safeHtmlItem: [{ html: '<p>好的</p>' }],
+    }]);
+    expect(convs[0]!.turns[0]!.text).toBe('写一个快排');
+
+    const dl = join(root, 'downloads');
+    const unpacked = join(dl, 'chatgpt-export');
+    mkdirSync(unpacked, { recursive: true });
+    writeFileSync(join(unpacked, 'conversations-0.json'), '[]');
+    const found = findExports(dl, { now: Date.now() + 60_000 });
+    expect(found).toHaveLength(1);
+    expect(found[0]!.kinds).toContain('conversations');
   });
 });

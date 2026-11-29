@@ -48,11 +48,12 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | 产品 | 读 | 写 | 状态 |
 | --- | --- | --- | --- |
 | Claude Code | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 已完成 |
-| Codex | 本地 MCP + 会话开始钩子注入 | W1 + W2 | 已完成（钩子没在真实 Codex 里跑过） |
-| Cursor | 本地 MCP + 会话开始钩子（Cursor 有时不把内容交给模型） | W6；钩子只能提醒模型调用 `checkpoint`，拿不到原文 | 读已完成 |
-| DeepSeek Harness（dsh） | 原生插件往系统提示里注入上下文；它的 MCP 客户端也能连我们（每个 MCP 服务器一个插件） | W1b：插件直接拿到每轮对话原文；它还能桥接运行已有的 Claude Code / Codex `hooks.json`，所以 W1 的钩子可能直接可用 | 待验证；目前是开发者预览版，插件接口可能变 |
-| Gemini CLI | 本地 MCP（`zhiwo connect gemini-cli`） | W6 | 已完成 |
-| 其他支持 MCP 的本地工具（Windsurf、Cline、Cherry Studio 等） | 本地 MCP：command `zhiwo`，args `mcp --client <名字>` | W6；能改接口地址的可用 W5 | 手动配置 |
+| Codex | 本地 MCP + 会话开始钩子注入（`$CODEX_HOME`、`[features].hooks = true`） | W1 + W2 | 已完成 |
+| Cursor | 本地 MCP + `sessionStart` 钩子 | W1（`stop` / `preCompact` / `sessionEnd`）+ W2（`~/.cursor/projects/*/agent-transcripts/`）+ W6 | 已完成 |
+| Gemini CLI | 本地 MCP（`zhiwo connect gemini-cli`，`trust: true`）+ `SessionStart` 钩子 | W1（`AfterAgent` / `PreCompress` / `SessionEnd`）+ W2 + W6 | 已完成 |
+| Antigravity | 本地 MCP（`~/.gemini/config/mcp_config.json`）+ `SessionStart` 钩子 | W1（`Stop`）+ W2（`~/.gemini/antigravity*/brain/*/.system_generated/logs/`）+ W6 | 已完成 |
+| DeepSeek Harness（dsh） | 原生插件 `@zhiwo/dsh-plugin` 同步/异步往系统提示里注入上下文；MCP 客户端连我们 | W1b：插件脱敏后记下每轮对话并触发采集队列；结束时清理暂存 | 已完成 |
+| 其他支持 MCP 的本地工具（Windsurf、Cline、Cherry Studio 等） | 本地 MCP：command `zhiwo`，args `mcp --client <名字>` | W6；能改接口地址的可用 W5（支持 OpenAI `/chat/completions`、`/responses` 和 Anthropic `/messages`） | 手动配置 |
 
 ### 网页端和应用
 
@@ -113,9 +114,11 @@ MCP 是「AI 调用工具」的协议：**服务器看不到对话，只能收�
 | 客户端 | MCP 配置 | 写入 | 聊天原文 |
 | --- | --- | --- | --- |
 | Claude Code | `zhiwo connect claude-code` | 能，本机受信任 | 钩子带 `transcript_path`（已做） |
-| Codex（CLI、IDE、ChatGPT 桌面 App 共用 `~/.codex/config.toml`） | `zhiwo connect codex` | 能 | Stop / SessionEnd 钩子带 `transcript_path`（已做）。官方提醒会话文件格式不是稳定接口；SessionEnd 钩子最多 3 秒；**Codex 云端不跑本地钩子** |
-| Gemini CLI | `zhiwo connect gemini-cli`（`~/.gemini/settings.json` 的 `mcpServers`；`trust: true` 才跳过确认） | 能，每次确认 | **所有钩子都带 `transcript_path`**（会话 JSON），有 SessionEnd、PreCompress、AfterAgent——**我们还没接** |
-| DeepSeek Harness | `zhiwo connect dsh`：在 `$DSH_HOME/cordis.patch.yml` 的标记之间加原生插件 `@zhiwo/dsh-plugin` 和 MCP 客户端行 | 能 | **原生插件**：监听 `session/event`，只记人输入的消息和每轮最终回复，走和 Claude Code 一样的采集流程；`agent/created` 时经 `ctx.systemPrompt.context` 注入上下文。（它自带的钩子桥接拿不到原文。）没在真实 dsh 里跑过 |
+| Codex（CLI、IDE、ChatGPT 桌面 App 共用 `$CODEX_HOME` / `~/.codex/config.toml`） | `zhiwo connect codex` | 能 | Stop 钩子 + `[features].hooks = true`（已做）；**Codex 云端不跑本地钩子** |
+| Cursor | `zhiwo connect cursor` | 能，本机受信任 | `stop` / `preCompact` / `sessionEnd` 钩子 + `agent-transcripts` 解析与回填（已做） |
+| Gemini CLI | `zhiwo connect gemini-cli`（`~/.gemini/settings.json` 的 `mcpServers`；设为 `trust: true`） | 能，本机受信任 | `AfterAgent`、`PreCompress`、`SessionEnd` 钩子 + `.project_root` 与会话 JSON 解析（已做） |
+| Antigravity | `zhiwo connect antigravity`（`~/.gemini/config/{mcp_config,hooks}.json`） | 能，本机受信任 | `Stop` 钩子 + `transcript_full.jsonl` / `transcript.jsonl` 解析（已做） |
+| DeepSeek Harness | `zhiwo connect dsh`：在 `$DSH_HOME/cordis.patch.yml` 的标记之间加原生插件 `@zhiwo/dsh-plugin` 和 MCP 客户端行 | 能 | **原生插件**：监听 `session/event`，脱敏并只记人输入的消息和每轮最终回复，走和 Claude Code 一样的采集流程；`agent/created` 与同步兜底经 `ctx.systemPrompt.context` 注入上下文 |
 
 ### 结论
 

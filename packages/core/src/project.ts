@@ -28,7 +28,8 @@ export function slugify(input: string): string {
 export function slugFromRemote(url: string): string | null {
   const ref = parseRepoKey(normalizeRepoKey(url));
   if (!ref) return null;
-  return slugify(`${ref.owner}-${ref.name}`) || null;
+  const slug = ref.host === 'github.com' ? `${ref.owner}-${ref.name}` : `${ref.host}-${ref.owner}-${ref.name}`;
+  return slugify(slug) || null;
 }
 
 export interface ProjectInfo {

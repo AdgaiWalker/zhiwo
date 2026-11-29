@@ -3,7 +3,7 @@ import {
 } from './delivery.js';
 import type { Hit, SearchFilter } from './index-db.js';
 import { resolveProject, type ProjectInfo } from './project.js';
-import { SELF_FACETS, SERVABLE, type ClientPolicy, type Item } from './types.js';
+import { SELF_FACETS, SERVABLE, WORK_KINDS, type ClientPolicy, type Item } from './types.js';
 import type { Vault } from './vault.js';
 
 /**
@@ -69,10 +69,14 @@ export interface CompileOptions {
 }
 
 function selfSections(vault: Vault, policy: ClientPolicy, now: Date, perFacet = 8): Section[] {
-  return SELF_FACETS.map((facet) => ({
+  const entries = [
+    ...SELF_FACETS.map((facet) => ({ facet, max: perFacet })),
+    ...WORK_KINDS.map((facet) => ({ facet, max: facet === 'note' ? Math.min(perFacet, 5) : perFacet })),
+  ];
+  return entries.map(({ facet, max }) => ({
     title: FACET_LABEL[facet]!,
     hits: vault.list(servedFilter(policy, { spaces: ['personal', 'work'], facets: [facet], limit: 200 }))
-      .sort(byConfidence(now)).slice(0, perFacet),
+      .sort(byConfidence(now)).slice(0, max),
   }));
 }
 

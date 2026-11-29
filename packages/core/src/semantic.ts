@@ -284,8 +284,13 @@ export async function hybridRecall(
   const cache = VectorCache.for(vault);
   try {
     const candidates = vault.list({ ...filter, limit: 5000 }).filter((h) => embeddable(h.item));
-    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item))).pending;
+    pending = (await ensureEmbedded(cache, embedder, candidates.map((h) => h.item), 20)).pending;
     const [q] = await embedder.embed([query]);
+    const scoreCandidates = (vec: Float32Array) => candidates
+      .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
+      .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
+      .map(({ h, v }) => ({ ...h, score: dot(vec, v) }))
+      .sort((a, b) => b.score - a.score);
     let scored: Hit[];
     if (cache.indexed) {
       // Nearest neighbours inside SQLite, then only those this filter allows.
@@ -295,17 +300,19 @@ export async function hybridRecall(
         const live = new Set(vault.list({ statuses: ['active', 'hypothesis'], limit: 1_000_000 }).map((h) => h.item.id));
         if (cache.size(embedder.id, q!.length) > live.size) cache.prune(embedder.id, live);
       }
-      // The table holds every record ever indexed — other spaces, forgotten ones — so asking for only as many
-      // neighbours as there are candidates could let disallowed records crowd allowed ones out. Ask for all
-      // rows (up to sqlite-vec's limit), then keep what this filter allows.
-      scored = cache.nearest(embedder.id, q!, Math.min(VEC_MAX_K, Math.max(cache.size(embedder.id, q!.length), limit)))
-        .flatMap(({ rid, sim }) => { const h = allowedIds.get(rid); return h ? [{ ...h, score: sim }] : []; });
+      const totalVecs = cache.size(embedder.id, q!.length);
+      if (totalVecs > VEC_MAX_K && candidates.length < VEC_MAX_K) {
+        // Global top-k could crowd out a smaller filtered subspace (e.g. a single project): score candidates directly.
+        scored = scoreCandidates(q!);
+      } else {
+        // The table holds every record ever indexed — other spaces, forgotten ones — so asking for only as many
+        // neighbours as there are candidates could let disallowed records crowd allowed ones out. Ask for all
+        // rows (up to sqlite-vec's limit), then keep what this filter allows.
+        scored = cache.nearest(embedder.id, q!, Math.min(VEC_MAX_K, Math.max(totalVecs, limit)))
+          .flatMap(({ rid, sim }) => { const h = allowedIds.get(rid); return h ? [{ ...h, score: sim }] : []; });
+      }
     } else {
-      scored = candidates
-        .map((h) => ({ h, v: cache.get(embedder.id, embedText(h.item)) }))
-        .filter((x): x is { h: Hit; v: Float32Array } => !!x.v)
-        .map(({ h, v }) => ({ ...h, score: dot(q!, v) }))
-        .sort((a, b) => b.score - a.score);
+      scored = scoreCandidates(q!);
     }
     const cut = vectorCut(scored.map((x) => x.score));
     vector = scored.filter((x) => x.score >= cut).slice(0, limit);

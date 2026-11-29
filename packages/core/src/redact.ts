@@ -31,10 +31,15 @@ export function secretName(name: string): boolean {
 
 const RULES: { kind: string; re: RegExp; keep?: (m: string, ...g: string[]) => string; when?: (m: string, ...g: string[]) => boolean }[] = [
   { kind: 'private-key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g },
+  { kind: 'zhiwo-token', re: /\bzw[par]_[A-Za-z0-9_-]{20,}/g },
   { kind: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{16,}/g },
+  { kind: 'openrouter-key', re: /\bsk-or-v1-[A-Za-z0-9]{32,}/g },
   { kind: 'openai-key', re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g },
+  { kind: 'huggingface-token', re: /\bhf_[A-Za-z0-9]{30,}/g },
+  { kind: 'gitlab-token', re: /\bglpat-[A-Za-z0-9_-]{20,}/g },
   { kind: 'github-token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g },
   { kind: 'slack-token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
+  { kind: 'telegram-token', re: /\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/g },
   { kind: 'aws-key', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
   { kind: 'google-key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { kind: 'cloudflare-token', re: /\bcf(?:ut|at|k)_[A-Za-z0-9_-]{20,}/g },
@@ -50,7 +55,7 @@ const RULES: { kind: string; re: RegExp; keep?: (m: string, ...g: string[]) => s
     // spaces; an unquoted one runs to whitespace. Auth scheme words are left to
     // the bearer rule.
     kind: 'secret-assignment',
-    re: /\b([A-Za-z][A-Za-z0-9_.-]*["']?\s*[:=]\s*)(?!(?:Bearer|Basic|Token)\b|\[已隐去)("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{6,})/g,
+    re: /\b([A-Za-z][A-Za-z0-9_.-]*["']?\s*[:=]\s*)(?!(?:Bearer|Basic|Token)\b|\[已隐去)("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;})\]>]{6,})/g,
     keep: (_m, p) => `${p}`,
     when: (_m, p) => secretName(p.replace(/["']?\s*[:=]\s*$/, '')),
   },

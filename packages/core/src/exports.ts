@@ -158,7 +158,7 @@ export function parseClaudeExport(raw: unknown): ExportedConversation | null {
 
 const GEMINI_GAP_MS = 30 * 60_000;
 /** "Prompted …" in the account's language. Only the known ones are stripped; others stay in the text. */
-const GEMINI_PROMPT_PREFIX = /^(Prompted|Asked|Said|Searched for|已提示|已询问|提问了|已发送提示|已发送|询问了|プロンプト|질문)\s*[:：]?\s*/i;
+const GEMINI_PROMPT_PREFIX = /^(Prompted|Asked|Said|Searched for|向\s*Gemini\s*(?:发送了提示|提问了?|询问了?)|已提示|已询问|提问了|已发送提示|已发送|询问了|提示了|プロンプト|질문)\s*[:：]?\s*/i;
 
 /** Whether one Takeout activity entry is a Gemini prompt. */
 export function isGeminiActivity(raw: unknown): boolean {

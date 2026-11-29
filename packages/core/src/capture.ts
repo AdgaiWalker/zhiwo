@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { resolveProject, slugFromRemote } from './project.js';
 import { safeSourceName, type IngestResult } from './sources.js';
 import {
@@ -160,6 +160,10 @@ export async function drainCaptureQueue(vault: Vault, opts: { home?: string } = 
       }
       out.ingested.push(r);
       done();
+      if (req.client === 'dsh' && req.event === 'end') {
+        const dshDir = resolve(join(vault.root, '.zhiwo', 'transcripts', 'dsh')) + sep;
+        if (resolve(path).startsWith(dshDir)) rmSync(path, { force: true });
+      }
     } catch (err) {
       const reason = (err as Error).message.slice(0, 200);
       out.skipped.push({ request: file, reason });

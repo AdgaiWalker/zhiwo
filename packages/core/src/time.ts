@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readJsonlTail } from './history.js';
 import { deliver, type Delivery } from './delivery.js';
 import type { Embedder } from './lib/embedClient.js';
 import { hybridRecall } from './semantic.js';
@@ -33,20 +33,17 @@ export interface ReceiptFilter {
 
 /** Newest first. Malformed lines are skipped. */
 export function readReceipts(vault: Vault, filter: ReceiptFilter = {}): Receipt[] {
-  let text = '';
-  try { text = readFileSync(join(vault.root, '.zhiwo', 'receipts.jsonl'), 'utf8'); } catch { return []; }
+  const limit = filter.limit ?? 100;
+  if (limit <= 0) return [];
   const out: Receipt[] = [];
-  const lines = text.split('\n');
-  for (let i = lines.length - 1; i >= 0 && out.length < (filter.limit ?? 100); i -= 1) {
-    if (!lines[i]) continue;
-    let r: Receipt;
-    try { r = JSON.parse(lines[i]!); } catch { continue; }
-    if (filter.since && r.ts < filter.since) break;
-    if (filter.client && r.client !== filter.client) continue;
-    if (filter.tool && r.tool !== filter.tool) continue;
-    if (filter.id && !r.ids.includes(filter.id)) continue;
+  readJsonlTail<Receipt>(join(vault.root, '.zhiwo', 'receipts.jsonl'), (r) => {
+    if (filter.since && r.ts < filter.since) return false;
+    if (filter.client && r.client !== filter.client) return true;
+    if (filter.tool && r.tool !== filter.tool) return true;
+    if (filter.id && !r.ids.includes(filter.id)) return true;
     out.push(r);
-  }
+    return out.length < limit;
+  });
   return out;
 }
 
