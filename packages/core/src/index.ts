@@ -53,6 +53,8 @@ export type * from './semantic.js';
 export { SkillStore, importSkillDir } from './skills.js';
 export type * from './skills.js';
 export type * from './sources.js';
+export { openDatabase } from './sqlite.js';
+export type * from './sqlite.js';
 export { READ_TOOLS, parseAsOf, readReceipts, readsByClient, recallAsOf, searchSources, timeline, whenOf } from './time.js';
 export type * from './time.js';
 export { ANTIGRAVITY_DIRS, LOCAL_TOOLS, toolHome } from './tools.js';

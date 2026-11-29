@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { openDatabase, type DatabaseSync } from './sqlite.js';
 import { LockBusyError } from './lock.js';
 import { parseItem } from './markdown.js';
 import type { Item } from './types.js';
@@ -84,9 +84,7 @@ export class VaultIndex {
     /** Told about files changed or removed outside Zhiwo (hand edits), with the version the index last saw. */
     private readonly onExternalChange?: (previous: Item, rel: string, removed: boolean) => void,
   ) {
-    mkdirSync(dirname(dbPath), { recursive: true });
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;');
+    this.db = openDatabase(dbPath, { busyTimeoutMs: 3000 });
     // Creating or rebuilding the schema is a write: do it under the vault lock, and re-check inside it.
     const versionOf = () => (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     if (versionOf() !== SCHEMA_VERSION) {

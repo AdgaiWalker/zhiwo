@@ -26,7 +26,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 0 基础 | `types` `tools` `layout` `lock` `fsutil` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
+| 0 基础 | `types` `tools` `layout` `lock` `fsutil` `sqlite` `redact` `zip` `history` `templates` `lib/*` | 不依赖 core 里的其他模块 |
 | 1 格式 | `lifecycle` `markdown` `project` `sources` `transcripts` `index-db` `guard` `config` | 记录和来源怎么读写、怎么判断成立 |
 | 2 资料库 | `vault` `capture` | 所有对记录的读写；写入都在写锁里并留修订历史 |
 | 3 出口 | `delivery` `compile` `semantic` | 交给 AI 的唯一出口 `deliver()`、会话上下文编译、向量检索 |
@@ -50,6 +50,7 @@ cli ──▶ server ──▶ core ◀── dsh-plugin（跑在别的工具进
 | 客户端给的对话 id 怎么变成来源 id | `cleanConversationId()`（`server/conversation.ts`） | MCP `checkpoint`、接入 API、代理 |
 | `.zhiwo/` 这个目录名、写锁的路径 | `statePath()` / `writeLockPath()`（`layout.ts`） | 所有读写状态文件的模块 |
 | 客户端策略怎么从配置算出来、配置怎么改 | `config.ts`（`policyFor`、`updateConfig`）。改配置的函数不对包外导出 | 只有 `Vault.policy` / `setTrust` / `setCapture`（加写锁、记活动日志） |
+| 怎么打开 SQLite 文件（WAL、遇到别的进程在写就等） | `openDatabase()`（`core/sqlite.ts`） | 索引、向量缓存、修订历史、流水线进度、server 的凭据库 |
 | 先写临时文件再改名的原子写入 | `atomicWrite()`（`fsutil.ts`） | 记录、来源、采集队列、配置 |
 | 本机有哪些工具（`connect` 的目标、可采集的客户端、默认可信的客户端） | `LOCAL_TOOLS`（`core/tools.ts`） | `cli/connect.ts`、`core/transcripts.ts`、`core/guard.ts` |
 | 每个工具的目录在哪 | `toolHome` / `ANTIGRAVITY_DIRS`（`core/tools.ts`） | `cli/connect.ts`、`core/transcripts.ts`、dsh 插件 |

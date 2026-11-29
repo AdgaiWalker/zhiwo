@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase, type DatabaseSync } from './sqlite.js';
 import type { Hit, SearchFilter } from './index-db.js';
 import type { Embedder } from './lib/embedClient.js';
 import type { Item } from './types.js';
@@ -57,9 +55,8 @@ export class VectorCache {
   readonly indexed: boolean;
 
   constructor(path: string) {
-    mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path, { allowExtension: true });
-    this.db.exec(`PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;
+    this.db = openDatabase(path, { busyTimeoutMs: 3000, allowExtension: true });
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS vectors (key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL);`);
     this.indexed = loadVec(this.db);
     this.db.enableLoadExtension(false);

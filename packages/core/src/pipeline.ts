@@ -1,6 +1,6 @@
-import { mkdirSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDatabase, type DatabaseSync } from './sqlite.js';
 import { pendingCaptures } from './capture.js';
 import { estimateTokens } from './delivery.js';
 import { buildExtractionPrompt, extract, type LlmCall } from './extract.js';
@@ -98,9 +98,8 @@ export class OpsStore {
   private readonly db: DatabaseSync;
 
   constructor(path: string) {
-    mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
+    this.db = openDatabase(path);
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS cursors (
         source TEXT PRIMARY KEY, cursor INTEGER NOT NULL, version TEXT NOT NULL, last_hash TEXT,
         source_bytes INTEGER, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, updated TEXT NOT NULL

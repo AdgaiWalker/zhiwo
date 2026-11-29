@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase, type DatabaseSync } from './sqlite.js';
 
 /**
  * Revision history and the activity log (plan step 1, M2; backlog A4 + A9).
@@ -39,9 +39,8 @@ export class History {
   private readonly db: DatabaseSync;
 
   constructor(path: string) {
-    mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
+    this.db = openDatabase(path);
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS revisions (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, rev INTEGER NOT NULL, hash TEXT NOT NULL,
         ts TEXT NOT NULL, actor TEXT NOT NULL, via TEXT NOT NULL, action TEXT NOT NULL, text TEXT NOT NULL,

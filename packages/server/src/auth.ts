@@ -1,7 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
-import { statePath } from '@zhiwo/core';
+import { openDatabase, statePath, type DatabaseSync } from '@zhiwo/core';
 
 /**
  * Credentials for the HTTP server (`zhiwo serve`), in `.zhiwo/auth.sqlite`.
@@ -64,10 +62,7 @@ export class AuthStore {
   private readonly db: DatabaseSync;
 
   constructor(root: string) {
-    mkdirSync(statePath(root), { recursive: true });
-    this.db = new DatabaseSync(statePath(root, 'auth.sqlite'));
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    this.db.exec('PRAGMA journal_mode = WAL');
+    this.db = openDatabase(statePath(root, 'auth.sqlite'));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS tokens (
         hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, label TEXT NOT NULL,

@@ -169,6 +169,11 @@ describe('one implementation per rule', () => {
       homes: ['packages/core/src/tools.ts'],
     },
     { rule: 'a tool\'s own home override → toolHome', pattern: /env\.(CODEX_HOME|DSH_HOME)/, homes: ['packages/core/src/tools.ts'] },
+    {
+      rule: 'opening a SQLite file (WAL, wait for a busy writer) → openDatabase',
+      pattern: /new DatabaseSync\(|from 'node:sqlite'/,
+      homes: ['packages/core/src/sqlite.ts'],
+    },
     { rule: 'the capture kill switch → captureOffByEnv', pattern: /env\.ZHIWO_CAPTURE_OFF/, homes: ['packages/core/src/config.ts'] },
     { rule: 'write-then-rename → atomicWrite', piece: (s) => s === '.tmp', homes: ['packages/core/src/fsutil.ts'] },
     {
