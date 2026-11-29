@@ -45,10 +45,13 @@ export const VAULT_README = `# Zhiwo vault
 这是你的 Zhiwo 资料库，全部是普通 Markdown 文件，可以用任何编辑器或 Obsidian 打开。
 
 - \`me.md\`：你写给 AI 的自我介绍（只有你会改）
-- \`now.md\`：当下在忙什么
+- \`now.md\`：当下在忙什么（分稳定背景 / 进行中 / 最近变化，只有你会改）
 - \`glossary.md\`：你的缩写、代号和常用术语（只有你会改）
 - \`spaces/personal\`：个人
 - \`spaces/work\`：职业身份和工作方式（不绑定具体仓库）
 - \`spaces/projects/<仓库>\`：工程项目的决定、约定和事实
-- \`.zhiwo/\`：索引和读取回执，可以删除，会自动重建（回执除外）
+- \`sources/\`：对话原文（已脱敏，默认不给 AI 也不进 git）
+- \`skills/\`：技能库（\`.proposed/\` 里是 AI 提议、等你批准的）
+- \`entities/\`：人物、项目、工具等实体定义
+- \`.zhiwo/\`：索引、状态与配置。其中 \`index.sqlite\`、\`vectors.sqlite\`、\`ops.sqlite\` 是可删重建的缓存；\`config.json\`、\`.env\`、\`history.sqlite\`、\`activity.jsonl\`、\`receipts.jsonl\`、\`auth.sqlite\` 不可重建，请勿删除
 `;

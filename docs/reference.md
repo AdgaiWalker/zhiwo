@@ -301,7 +301,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 | `trusted` | 读、提议、写入、删除 | 按依据生效：说过的直接成立，观察和推断先作假设 |
 | `untrusted` | 读、提议 | 一律扣住（`held_for: untrusted-client:<名字>`），你确认后才成立 |
 
-- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
+- 没写 `trust` 时：`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity`、`dsh` 是 `trusted`，其余一律 `untrusted`。用 `zhiwo trust <客户端> trusted|untrusted` 修改。
 - `permissions` 可以进一步收窄：`read`、`propose`、`write`、`delete` 的子集。它不能给 `untrusted` 的客户端开放 `write` 或 `delete`，提升信任必须显式改 `trust`。
 - 旧写法 `"write": false` 仍然有效，表示只读。
 - 不受信任的客户端：写入的记录不能替代已有记录（想替代的那条记为冲突）；它加的依据（记为 `untrusted: true`）不能让假设或特征成立；它不能替用户「确认」；它不能忘记或撤回记录；非用户主动导入的 `verbatim` 来源默认不进入语言风格分析。
@@ -474,7 +474,7 @@ token 估算：每个窗口的输入按「对话内容 + 约 1400 的提示词�
 
 **OAuth 的细节。** 只支持授权码 + PKCE（S256），公开客户端（无密钥）；支持动态注册和客户端 ID 元数据文档（`client_id` 是公网 `https` URL，获取前校验非内网/环回/元数据地址以防 SSRF）；授权响应带 `iss`；`resource` 参数必须指向这个服务（比较时忽略末尾斜杠，支持带路径前缀的 `--public-url`），并记在 token 上；`scope`（含空格规范化与刷新轮换持久化）一并记在 token 上。访问 token 一小时，刷新 token 30 天且每次使用都轮换，同一个刷新 token 用第二次会吊销这次授权的全部 token。只存哈希。
 
-**客户端名。** 每个 token 对应一个客户端名，权限和信任等级就按 `config.json` 里这个名字算，和本地客户端一样。OAuth 授权时按回调地址认出：claude.ai / claude.com → `claude-ai`，chatgpt.com / openai.com → `chatgpt`，grok.com / x.ai → `grok`；其他用客户端自报的名字，授权页上可以改。这些客户端默认**不受信任**，写入要你确认。远程客户端不能用本机工具的名字（`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity` 默认受信任）：自报或在授权页填了这些名字的，会改成 `web-<名字>`。
+**客户端名。** 每个 token 对应一个客户端名，权限和信任等级就按 `config.json` 里这个名字算，和本地客户端一样。OAuth 授权时按回调地址认出：claude.ai / claude.com / anthropic.com → `claude-ai`，chatgpt.com / openai.com → `chatgpt`，grok.com / x.ai → `grok`，meta.ai / meta.com → `meta-ai`，doubao.com / volcengine.com / bytedance.com → `doubao`，deepseek.com → `deepseek`；其他用客户端自报的名字，授权页上可以改。这些客户端默认**不受信任**，写入要你确认。远程客户端不能用本机工具的名字（`cli`、`claude-code`、`codex`、`cursor`、`gemini-cli`、`antigravity`、`dsh` 默认受信任）：自报或在授权页填了这些名字的，会改成 `web-<名字>`。
 
 **会话。** 每个 MCP 会话单独打开资料库，互不干扰；会话 id 就是这次对话的依据 id，所以同一个常驻服务里的不同对话各算一份依据。会话只属于开它的那个客户端，30 分钟不活动自动关闭。
 

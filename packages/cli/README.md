@@ -1,17 +1,19 @@
 # zhiwo
 
-知我的命令行。
+知我的命令行与本地客户端接入器。
 
 ```bash
-zhiwo init                 # 创建资料库
-zhiwo connect all          # 接入 Claude Code、Codex、Cursor
-zhiwo context              # 预览 AI 在会话开始时会看到什么
-zhiwo status               # 资料库和模型配置
+zhiwo init                 # 创建资料库（默认 ~/zhiwo）
+zhiwo connect all          # 接入 Claude Code、Codex、Cursor、Gemini CLI、Antigravity、dsh
+zhiwo context              # 预览 AI 在会话开始时会看到什么（加 --pack 预览 L5 工作集）
+zhiwo status               # 查看资料库与模型配置
 ```
 
 全部命令见 [docs/reference.md](../../docs/reference.md)，用法见[仓库 README](../../README.md)。
 
-- `src/bin.ts`：解析参数、分发命令。
-- `src/commands/*.ts`：命令，按组分文件，各自登记。加命令的步骤见 [docs/architecture.md](../../docs/architecture.md)。
-- `src/command.ts`：选项表和命令共用的工具函数。
-- `src/connect.ts`：往各个 AI 工具的配置里写入 MCP 服务和会话开始钩子。改动前备份，只动自己的条目，可重复执行。
+- `src/bin.ts`：解析参数、`HELP` 列表、分发命令。
+- `src/commands/*.ts`：命令组（`setup` / `read` / `write` / `library` / `ingest` / `serve`），按组登记到 `COMMANDS`；加命令步骤见 [docs/architecture.md](../../docs/architecture.md)。
+- `src/command.ts`：`FLAGS` 选项表、`selfLaunch()` 与命令共用工具函数。
+- `src/ops.ts`：来源层、回填、导入、流水线处理、历史与导出同步等长命令体实现。
+- `src/remote.ts`：`zhiwo serve`、`zhiwo connect --remote`、`zhiwo token` 与静态导出（`USER.md` / `SOUL.md` / `instructions` / `agent-skill`）实现。
+- `src/connect.ts`：往本机 6 个 AI 客户端配置写入 MCP 服务、钩子或插件，改动前备份为 `*.bak-zhiwo`，只替换自己的条目。

@@ -21,7 +21,7 @@ Porting notes from the predecessor (the author's private project Rememly): [docs
   `spaces/**`. Never store state only in SQLite. Exceptions, each deliberate: receipts (append-only),
   `history.sqlite` (past versions), and `auth.sqlite` — the HTTP server's credentials (hashed tokens,
   OAuth clients), which must never be Markdown in the vault. None of these is a rebuildable index.
-- **Zhiwo never rewrites `me.md` or `now.md`.** They are the user's; automated processes may only propose.
+- **Zhiwo never rewrites `me.md`, `now.md` or `glossary.md`.** They are the user's; automated processes may only propose.
 - **One way out.** Everything handed to an AI goes through `deliver()` in `packages/core/src/delivery.ts`
   (policy → lifecycle → situation → budget → receipt). Never render items for a client around it, and never
   write a receipt for candidates — only for what was delivered.
@@ -117,7 +117,7 @@ npm run eval         # extraction sample set against a REAL configured LLM; not 
 ZHIWO_PERF=1 npx vitest run packages/core/src/perf.test.ts   # 10k-record scale test (CI runs it on Ubuntu)
 ```
 
-Tests that touch home-directory config or session files must set `HOME` (or pass `home`) to a temp dir, and
-must never contain a real credential — fixtures use obviously fake values. Tests that touch home-directory config must set `HOME` to a temp dir and must never shell out to real
+Tests that touch home-directory config or session files must set `HOME` (or pass `home`) to a temp dir,
+must never contain a real credential (fixtures use obviously fake values), and must never shell out to real
 tool CLIs (`connect` takes an injectable `runClaude`). Tests never call a real model: inject a fake
 `Embedder` / `fetchImpl`.
