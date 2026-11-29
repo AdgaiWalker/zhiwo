@@ -48,6 +48,8 @@ describe('config.ts', () => {
     writeFileSync(configPath(root), JSON.stringify({ version: 1 }));
     readConfig(root).clients.leak = { trust: 'trusted' };
     captureConfigOf(readConfig(root)).excludeProjects.push('leak');
+    readConfig(root).defaultPolicy.spaces!.push('leak');
+    expect(readConfig(root).defaultPolicy.spaces).toEqual(['*']);
     expect(readConfig(root).clients).toEqual({});
     expect(captureConfigOf(readConfig(root)).excludeProjects).toEqual([]);
   });

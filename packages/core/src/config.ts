@@ -51,8 +51,11 @@ export function initConfig(root: string): string | null {
 export function readConfig(root: string): VaultConfig {
   try {
     const raw = JSON.parse(readFileSync(configPath(root), 'utf8'));
-    // Nothing of DEFAULT_CONFIG is handed out by reference: a caller changing what it got must not change the defaults.
-    return { ...DEFAULT_CONFIG, ...raw, clients: { ...raw.clients }, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy } };
+    // A deep copy: nothing of DEFAULT_CONFIG is handed out by reference, so a caller changing what it got
+    // cannot change the defaults. A `clients` that is not an object reads as no clients.
+    return structuredClone({
+      ...DEFAULT_CONFIG, ...raw, clients: { ...raw.clients }, defaultPolicy: { ...DEFAULT_CONFIG.defaultPolicy, ...raw.defaultPolicy },
+    });
   } catch {
     return structuredClone(DEFAULT_CONFIG);
   }

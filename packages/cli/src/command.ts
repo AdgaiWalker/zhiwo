@@ -133,3 +133,14 @@ export function selfLaunch(): { node: string; bin: string } {
   } catch { /* keep bin */ }
   return { node, bin };
 }
+
+/**
+ * How a long-running command (`serve`, `proxy`) starts the background worker:
+ * this Node and the real file of `bin.js`. If that file cannot be resolved
+ * (a single-file bundle has no `bin.js` beside it) the path is used as it is —
+ * the command must still start; only spawning the worker would fail later.
+ */
+export function workerLaunch(): { node: string; bin: string } {
+  const { bin } = selfLaunch();
+  try { return { node: process.execPath, bin: realpathSync(bin) }; } catch { return { node: process.execPath, bin }; }
+}
